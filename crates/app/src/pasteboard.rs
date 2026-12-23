@@ -6,6 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
 use objc2_foundation::{NSArray, NSData, NSString};
+use std::path::Path;
 
 /// Larger copies are left alone: they would only fill the disk.
 const MAX_BYTES: usize = 100_000_000;
@@ -42,8 +43,10 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
     if all.iter().any(|t| uti::PRIVATE.contains(&t.as_str())) {
         return None;
     }
-    let has_files = all.iter().any(|t| t == uti::FILE_URL);
-    if has_files && !settings.save_files {
+    let items = board.pasteboardItems()?;
+    let files = items.iter().filter(|i| i.types().iter().any(|t| t.to_string() == uti::FILE_URL)).count();
+    // A single file is read anyway: it may be a screenshot, which is a picture.
+    if files > 1 && !settings.save_files {
         return None;
     }
     let origin = if all.iter().any(|t| t == REMOTE) {
@@ -54,11 +57,14 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
 
     let mut capture = Capture { app_id: origin.id, app_name: origin.name, ..Default::default() };
     let mut total = 0;
-    for (index, item) in board.pasteboardItems()?.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         let types: Vec<String> = item.types().iter().map(|t| t.to_string()).collect();
         let offers = |t: &str| types.iter().any(|o| o == t);
         // One image format is enough, and asking for more makes apps render them.
-        let image = uti::IMAGES.into_iter().find(|t| offers(t)).filter(|_| settings.save_images && !has_files);
+        // The one that Finder adds to a file is its icon, not its contents.
+        let icon = |t: &str| t == uti::TIFF && offers("com.apple.icns");
+        let useful = |t: &&str| settings.save_images && files < 2 && !icon(t);
+        let image = uti::IMAGES.into_iter().find(|t| offers(t)).filter(useful);
         let wanted = uti::STORED.into_iter().filter(|t| !is_image(t)).chain(image).chain([uti::CHROMIUM_SOURCE]);
         for t in wanted.filter(|t| offers(t)) {
             let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
@@ -69,7 +75,18 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
             capture.reps.push(Representation { item: index as u32, uti: t.into(), data: data.to_vec() });
         }
     }
-    Some(capture)
+    (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture)
+}
+
+/// Screenshot tools delete their files after a while. Apps look at the file
+/// first, so one that is gone would hide the picture, which is still here.
+pub fn without_lost_file(reps: Vec<Representation>) -> Vec<Representation> {
+    let mut capture = Capture { reps, ..Default::default() };
+    // Checking that a file exists needs no permission, unlike opening it.
+    if capture.is_picture_file() && capture.files().iter().any(|f| !Path::new(f).exists()) {
+        capture.reps.retain(|r| is_image(&r.uti));
+    }
+    capture.reps
 }
 
 /// Replaces the pasteboard contents and returns the new change count, so the

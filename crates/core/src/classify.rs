@@ -68,10 +68,11 @@ impl Capture {
         let has_image = self.image().is_some();
         // Safari adds the address as text when you copy an image.
         let text_is_link = self.text().is_some_and(text::is_link);
+        let picture = self.is_picture_file();
 
-        let kind = if self.first(uti::FILE_URL).is_some() {
+        let kind = if self.first(uti::FILE_URL).is_some() && !picture {
             Kind::File
-        } else if has_image && (!has_text || text_is_link) {
+        } else if has_image && (picture || !has_text || text_is_link) {
             Kind::Image
         } else if text_is_link {
             Kind::Link
@@ -95,6 +96,16 @@ impl Capture {
 
     pub fn first(&self, uti: &str) -> Option<&Representation> {
         self.reps.iter().find(|r| r.uti == uti)
+    }
+
+    /// One image file copied together with its contents, as screenshot tools do.
+    /// The file may be a temporary one, so the picture is what matters.
+    pub fn is_picture_file(&self) -> bool {
+        const EXTENSIONS: [&str; 10] = ["png", "jpg", "jpeg", "heic", "heif", "gif", "tif", "tiff", "webp", "avif"];
+        let is_picture = |path: &str| {
+            path.rsplit_once('.').is_some_and(|(_, ext)| EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        };
+        self.image().is_some() && matches!(self.files().as_slice(), [path] if is_picture(path))
     }
 
     pub fn text(&self) -> Option<&str> {
@@ -140,7 +151,7 @@ impl Capture {
     /// Folded text used by search.
     pub fn search_text(&self, kind: Kind) -> String {
         let raw = match kind {
-            Kind::Image => self.source_url.clone().unwrap_or_default(),
+            Kind::Image => self.source_url.iter().cloned().chain(self.files()).collect::<Vec<_>>().join("\n"),
             Kind::File => self.files().join("\n"),
             Kind::Text | Kind::Link => match self.text() {
                 Some(t) => text::prefix(t, text::SEARCH_CHARS).to_string(),
@@ -343,6 +354,30 @@ mod tests {
         assert_eq!(c.files(), ["/tmp/Relazione finale.pdf", "/tmp/dir/"]);
         assert_eq!(c.title(k), "Relazione finale.pdf, dir");
         assert!(c.image().is_none());
+    }
+
+    #[test]
+    fn a_screenshot_copied_as_a_file_is_a_picture() {
+        let shot = [
+            (uti::FILE_URL, "file:///tmp/Schermata%201@2x.PNG"),
+            (uti::TEXT, "/tmp/Schermata 1@2x.PNG"),
+            (uti::PNG, "img"),
+        ];
+        let (c, k) = cap(&shot).normalize().unwrap();
+        assert_eq!(k, Kind::Image);
+        assert_eq!(types(&c), [uti::FILE_URL, uti::TEXT, uti::PNG]);
+        assert!(c.search_text(k).contains("schermata 1"));
+        // The same picture without the file is the same clip.
+        assert_eq!(c.fingerprint(k), cap(&[(uti::PNG, "img")]).fingerprint(k));
+    }
+
+    #[test]
+    fn other_files_stay_files() {
+        let kind = |reps: &[(&str, &str)]| cap(reps).normalize().unwrap().1;
+        assert_eq!(kind(&[(uti::FILE_URL, "file:///tmp/a.png")]), Kind::File);
+        assert_eq!(kind(&[(uti::FILE_URL, "file:///tmp/a.pdf"), (uti::PNG, "page")]), Kind::File);
+        let two = [(uti::FILE_URL, "file:///tmp/a.png"), (uti::FILE_URL, "file:///tmp/b.png"), (uti::PNG, "img")];
+        assert_eq!(kind(&two), Kind::File);
     }
 
     #[test]

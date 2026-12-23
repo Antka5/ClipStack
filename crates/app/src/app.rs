@@ -445,6 +445,7 @@ impl App {
         if reps.is_empty() {
             return;
         }
+        let reps = pasteboard::without_lost_file(reps);
         v.seen.set(pasteboard::write(&v.board, &reps, plain));
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
         self.close_panel();

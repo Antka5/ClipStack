@@ -14,6 +14,10 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
 
+**Previews go through PNG.** An image is decoded with just the pixels its preview has on the screen, then encoded as PNG and given to AppKit. The detour costs up to 40 ms on an M3 and is there for a reason: when an image holds plain pixels, Core Graphics caches a copy of them that outlives the image, about 3 MB for each preview.
+
+**A screenshot copied as a file is a picture.** Tools like CleanShot X copy a temporary file together with its contents. ClipStack lists that copy as an image and pastes both, or only the picture once the file is gone. Finder adds just the icon of a file, so images copied there are listed as files. ClipStack never opens the file to look inside: on the desktop and in other protected folders, macOS would ask the user for permission.
+
 **Windows are temporary.** Panel, preview and settings are created when they open and released when they close, then SQLite and `malloc` are asked to give memory back. Opening the panel takes about 30 ms.
 
 **Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app.

@@ -119,6 +119,7 @@ pub fn run(mtm: MainThreadMarker) {
         behaviour(mtm, &board, &dir);
         updates(mtm, &dir);
         replacing(&dir);
+        pictures(mtm, &board, &dir);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -618,6 +619,97 @@ fn replacing(dir: &Path) {
     check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/ClipStack").exists());
 }
 
+// MARK: Pictures
+
+/// Pictures come in different ways from different apps, and are shown large.
+fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    // In the middle, so the room for the preview does not depend on the pointer.
+    let settings = Settings { position: clipstack_core::PanelPosition::Center, ..Settings::default() };
+    app().apply(settings.clone());
+    let count = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows").len();
+    let newest = || app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    let offers = |t: &str| board.types().is_some_and(|all| all.iter().any(|o| o.to_string() == t));
+
+    let shot = painting(2400, 1500, 3, NSBitmapImageFileType::PNG);
+    let file = dir.join("Schermata 1@2x.png");
+    std::fs::write(&file, &shot).expect("sample file");
+    let url = format!("file://{}", file.display()).replace(' ', "%20");
+    let shot: Item = &[(uti::FILE_URL, url.as_bytes()), (uti::PNG, &shot)];
+    copy(mtm, board, "CleanShot X", &[shot]);
+    let id = newest();
+    let clip = app().store().clip(id).expect("clip").expect("exists");
+    check!("a screenshot copied as a file is a picture", clip.kind == Kind::Image && clip.size == Some((2400, 1500)));
+    check!("with its thumbnail", app().store().thumbnail(id).expect("thumb").is_some());
+    check!("and found by the name of its file", titles("schermata").len() == 1);
+    app().use_clip(id, false, true);
+    check!("it is pasted as both", offers(uti::FILE_URL) && offers(uti::PNG));
+    std::fs::remove_file(&file).expect("deleted");
+    app().use_clip(id, false, true);
+    check!("or just as a picture once the file is gone", !offers(uti::FILE_URL) && offers(uti::PNG));
+
+    let icon = painting(64, 64, 1, NSBitmapImageFileType::TIFF);
+    let finder: Item = &[(uti::FILE_URL, b"file:///nowhere/foto.png"), ("com.apple.icns", b"icon"), (uti::TIFF, &icon)];
+    copy(mtm, board, "Finder", &[finder]);
+    check!("an icon added by Finder is not the picture", (count(Kind::Image), count(Kind::File)) == (1, 1));
+    let [one, two] = [2, 3].map(|seed| painting(64, 64, seed, NSBitmapImageFileType::TIFF));
+    copy(mtm, board, "Mail", &[&[(uti::FILE_URL, b"file:///nowhere/logo.png"), (uti::TIFF, &one)]]);
+    copy(mtm, board, "Mail", &[&[(uti::FILE_URL, b"file:///nowhere/logo.png")], &[(uti::TIFF, &two)]]);
+    check!("a TIFF next to a file is, also as a separate item", (count(Kind::Image), count(Kind::File)) == (3, 1));
+    app().store().clear().expect("cleared");
+    app().apply(Settings { save_files: false, ..settings.clone() });
+    copy(mtm, board, "Finder", &[finder]);
+    copy(mtm, board, "Finder", &[finder, shot]);
+    copy(mtm, board, "CleanShot X", &[shot]);
+    check!("without files, screenshots are still kept", (count(Kind::Image), count(Kind::File)) == (1, 0));
+    app().store().clear().expect("cleared");
+    app().apply(Settings { save_images: false, ..settings.clone() });
+    copy(mtm, board, "CleanShot X", &[shot]);
+    check!("without images, only their file is", (count(Kind::Image), count(Kind::File)) == (0, 1));
+    app().apply(settings);
+
+    // Every preview, from the same place.
+    let show = |items: &[Item]| {
+        copy(mtm, board, "CleanShot X", items);
+        app().open_panel(false);
+        let preview = preview(mtm, 0.0).expect("the preview is open");
+        let panel = app().with_panel(|p| p.windows().0.frame()).expect("the panel is open");
+        let screen = objc2_app_kit::NSScreen::screens(mtm);
+        let screen = screen.iter().map(|s| s.visibleFrame()).find(|s| inside(panel, *s)).expect("on a screen");
+        let apart = preview.origin.x >= panel.origin.x + panel.size.width
+            || preview.origin.x + preview.size.width <= panel.origin.x;
+        app().close_panel();
+        spin(mtm, 0.1);
+        (preview.size, apart && inside(preview, screen))
+    };
+    let (text, text_fits) = show(&[&[(uti::TEXT, b"solo testo")]]);
+    let (small, small_fits) = show(&[&[(uti::PNG, &painting(120, 80, 2, NSBitmapImageFileType::PNG))]]);
+    let (large, large_fits) = show(&[shot]);
+    let (tall, tall_fits) = show(&[&[(uti::PNG, &painting(900, 4500, 5, NSBitmapImageFileType::PNG))]]);
+    check!(format!("a large picture is shown large ({} points wide)", large.width), large.width > text.width);
+    check!("a small one is not blown up", small.width == text.width && small.height < large.height);
+    check!(format!("a tall one uses the height of the screen ({})", tall.height), tall.height > large.height);
+    check!("previews stay on the screen, beside the panel", text_fits && small_fits && large_fits && tall_fits);
+    app().apply(Settings::default());
+}
+
+/// Where the preview is, once it is at least this wide. It follows the selection
+/// with a small delay.
+fn preview(mtm: MainThreadMarker, width: f64) -> Option<NSRect> {
+    (0..40).find_map(|_| {
+        spin(mtm, 0.05);
+        let frame = app().with_panel(|p| p.windows().1).flatten()?.frame();
+        (frame.size.width >= width).then_some(frame)
+    })
+}
+
+fn inside(a: NSRect, b: NSRect) -> bool {
+    a.origin.x >= b.origin.x
+        && a.origin.y >= b.origin.y
+        && a.origin.x + a.size.width <= b.origin.x + b.size.width
+        && a.origin.y + a.size.height <= b.origin.y + b.size.height
+}
+
 // MARK: Real keys
 
 /// A plain window that writes down the keys it receives.
@@ -747,6 +839,16 @@ fn footprint() -> f64 {
     }
 }
 
+/// What is left once the system has freed the last picture shown. That can take
+/// it several seconds, and would look like growth.
+fn settled(mtm: MainThreadMarker) -> f64 {
+    let sample = |_| {
+        spin(mtm, 0.1);
+        footprint()
+    };
+    (0..80).map(sample).fold(f64::MAX, f64::min)
+}
+
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings.
 fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     println!("     empty: {:.1} MB", footprint());
@@ -767,14 +869,22 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     let idle = footprint();
     println!("     with 1000 clips, never opened: {idle:.1} MB");
 
+    // In the middle, so the room for the preview does not depend on the pointer.
+    app().apply(Settings { position: clipstack_core::PanelPosition::Center, ..app().settings() });
     let mut opening = Vec::new();
-    let cycle = |opening: &mut Vec<f64>| {
+    let mut pictures = true;
+    let mut cycle = |opening: &mut Vec<f64>| {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
         for _ in 0..12 {
             press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
         }
+        // Ends on a picture, the heaviest thing to preview.
+        for _ in 0..3 {
+            press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+        }
+        pictures &= preview(mtm, crate::preview::WIDTH + 1.0).is_some();
         spin(mtm, 0.15);
         let open = footprint();
         autoreleasepool(|_| app().close_panel());
@@ -785,16 +895,16 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     for _ in 0..10 {
         open = open.max(cycle(&mut opening));
     }
-    let after_ten = footprint();
+    let after_ten = settled(mtm);
     for _ in 0..30 {
         open = open.max(cycle(&mut opening));
     }
-    spin(mtm, 0.5);
-    let after_forty = footprint();
+    let after_forty = settled(mtm);
     opening.sort_by(f64::total_cmp);
-    println!("     panel open: {open:.1} MB at most");
+    println!("     panel open on a picture: {open:.1} MB at most");
     println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
     println!("     opening takes {:.0} ms (median)", opening[opening.len() / 2]);
+    check!("a large picture was shown every time", pictures);
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
