@@ -25,7 +25,7 @@ pub const STRINGS: Strings = Strings {
     paused: "一時停止中: コピーは保存されません",
     pause: "一時停止",
     resume: "再開",
-    settings: "設定",
+    settings_and_more: "設定など",
 
     now: "たった今",
     minutes_ago: |n| format!("{n}分前"),
@@ -57,6 +57,7 @@ pub const STRINGS: Strings = Strings {
 
     open_history: "履歴を開く",
     clear_history: "履歴を消去…",
+    about_clipstack: "ClipStackについて",
     open_settings: "設定…",
     look_for_updates: "アップデートを確認…",
     quit: "ClipStackを終了",

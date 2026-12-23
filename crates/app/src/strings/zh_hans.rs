@@ -25,7 +25,7 @@ pub const STRINGS: Strings = Strings {
     paused: "已暂停：不会存储拷贝的内容",
     pause: "暂停",
     resume: "继续",
-    settings: "设置",
+    settings_and_more: "设置及其他",
 
     now: "刚刚",
     minutes_ago: |n| format!("{n} 分钟前"),
@@ -57,6 +57,7 @@ pub const STRINGS: Strings = Strings {
 
     open_history: "打开历史记录",
     clear_history: "清除历史记录…",
+    about_clipstack: "关于 ClipStack",
     open_settings: "设置…",
     look_for_updates: "检查更新…",
     quit: "退出 ClipStack",
