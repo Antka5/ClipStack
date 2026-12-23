@@ -52,6 +52,42 @@ pub fn prefix(s: &str, chars: usize) -> &str {
     }
 }
 
+/// Release notes as plain text: the little Markdown we use, without its marks.
+pub fn plain_notes(markdown: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in markdown.trim().lines() {
+        let line = line.trim_end();
+        let line = match line.trim_start_matches('#') {
+            heading if heading.len() < line.len() => heading.trim_start().to_string(),
+            _ => line.to_string(),
+        };
+        let line = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            Some(item) => format!("• {item}"),
+            None => line,
+        };
+        out.push(unlink(&line.replace("**", "").replace('`', "")));
+    }
+    out.join("\n")
+}
+
+/// "[text](address)" becomes "text".
+fn unlink(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open + 1..].split_once("](").and_then(|(text, tail)| Some((text, tail.split_once(')')?.1)));
+        let Some((text, tail)) = link.filter(|(text, _)| !text.contains('[')) else {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(text);
+        rest = tail;
+    }
+    out + rest
+}
+
 /// True when the whole text is a single web or mail address.
 pub fn is_link(s: &str) -> bool {
     let s = s.trim();
@@ -88,6 +124,14 @@ pub fn bytes(n: u64, decimal_comma: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_lose_their_marks() {
+        let md = "## What is new\n\n- The **Allow…** button works, see [#1](https://x.y/1).\n* `code`\n";
+        assert_eq!(plain_notes(md), "What is new\n\n• The Allow… button works, see #1.\n• code");
+        assert_eq!(plain_notes("a [b] c [d](e"), "a [b] c [d](e");
+        assert_eq!(plain_notes(""), "");
+    }
 
     #[test]
     fn fold_ignores_case_and_accents() {

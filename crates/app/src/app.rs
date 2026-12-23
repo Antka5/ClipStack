@@ -5,6 +5,7 @@ use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::strings::tr;
 use crate::system::{self, RegisteredHotkey};
+use crate::update::Updates;
 use crate::{images, views};
 use clipstack_core::store::Thumbnail;
 use clipstack_core::{Capture, Kind, Representation, Retention, Settings, Store, text, uti};
@@ -67,6 +68,7 @@ pub struct Ivars {
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    updates: Updates,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
     purged: Cell<i64>,
@@ -93,6 +95,7 @@ define_class!(
             if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
                 self.purge();
             }
+            self.ivars().updates.check_if_due();
         }
 
         /// Attributes a copy made just before switching apps to the right one.
@@ -130,6 +133,9 @@ define_class!(
         #[unsafe(method(openSettings:))]
         fn open_settings_action(&self, _: Option<&AnyObject>) { self.open_settings() }
 
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates(&self, _: Option<&AnyObject>) { self.ivars().updates.check(true) }
+
         #[unsafe(method(clearHistory:))]
         fn clear_history(&self, _: Option<&AnyObject>) { self.confirm_clear() }
 
@@ -143,6 +149,7 @@ define_class!(
         fn reap(&self, _: Option<&AnyObject>) {
             self.ivars().closing.borrow_mut().take();
             self.ivars().closing_prefs.borrow_mut().take();
+            self.ivars().updates.reap();
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
         }
@@ -230,6 +237,7 @@ impl App {
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
             prefs: RefCell::default(),
+            updates: Updates::new(),
             prepared: channel(),
             pending: Cell::new(0),
             purged: Cell::new(0),
@@ -571,6 +579,16 @@ impl App {
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
     }
 
+    pub fn updates(&self) -> &Updates {
+        &self.ivars().updates
+    }
+
+    pub fn update_window_closed(&self) {
+        self.ivars().updates.window_closed();
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
     pub fn paused(&self) -> bool {
         self.ivars().paused.get()
     }
@@ -634,6 +652,7 @@ impl App {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(tr("Clear history…", "Svuota cronologia…"), sel!(clearHistory:), false);
         add(tr("Settings…", "Impostazioni…"), sel!(openSettings:), false);
+        add(tr("Check for Updates…", "Cerca aggiornamenti…"), sel!(checkUpdates:), false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(tr("Quit ClipStack", "Esci da ClipStack"), sel!(quit:), false);
 
@@ -651,6 +670,10 @@ impl App {
 
     pub fn live(&self) -> bool {
         self.ivars().live
+    }
+
+    pub fn main_thread(&self) -> MainThreadMarker {
+        self.mtm()
     }
 
     // MARK: Self-test hooks
@@ -678,7 +701,7 @@ impl App {
 
 /// Puts our windows in front. The newer `activate` politely waits for the active
 /// app to give way, so a window opened from the menu bar could stay hidden.
-fn come_forward(mtm: MainThreadMarker) {
+pub fn come_forward(mtm: MainThreadMarker) {
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
 }

@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
+- ClipStack looks for a new version once a day and offers it in a window: install it, skip it or decide later. You can also check by hand from the menu or the settings, and turn the daily check off.
 - The **Allow…** button in the settings works on macOS 27.3, where the system no longer shows its own dialog. It now opens the right page of System Settings.
+- Releases are signed with a certificate of our own, so updates can be checked before they are installed. Coming from 0.1.0, remove ClipStack from the list of apps allowed to paste and add it again. Later updates should keep the permission.
 
 ## 0.1.0
 

@@ -11,6 +11,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
 | `crates/app/src/prefs.rs` | Settings window |
+| `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
@@ -44,4 +45,10 @@ Interface text goes through `tr("English", "Italiano")`: please fill in both.
 ## Release
 
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
-2. Commit, then push a tag such as `v0.2.0`. GitHub Actions builds the universal app and publishes it.
+2. Once that is on `main`, push a tag such as `v0.2.0`. GitHub Actions builds the universal app, signs it and publishes it.
+
+The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
+
+Releases are signed with a self-signed certificate, kept in the `release` environment of the repository. It does not avoid the first-launch warning, which takes a paid Apple account, but it lets installed copies recognize a genuine update and macOS recognize the app after it. **Installed copies refuse updates signed with any other certificate**, so changing it means asking everyone to download the app again.
+
+Changes to `main` go through a pull request, with both checks passing and one approval.

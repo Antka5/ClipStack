@@ -10,7 +10,8 @@
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
 use crate::system;
-use clipstack_core::{Hotkey, Kind, Query, Settings, settings::modifier, uti};
+use crate::update::{self, Place, Release};
+use clipstack_core::{Hotkey, Kind, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
@@ -69,6 +70,8 @@ pub fn run(mtm: MainThreadMarker) {
     } else {
         let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
         behaviour(mtm, &board, &dir);
+        updates(mtm, &dir);
+        replacing(&dir);
         if let Some(shots) = shots {
             std::fs::create_dir_all(&shots).expect("screenshot folder");
             screenshots(mtm, &board, &shots);
@@ -361,6 +364,163 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("settings are freed when closed", app().prefs().is_none());
 }
 
+// MARK: Updates
+
+/// GitHub's description of a release, reduced to what we read.
+fn release_json(version: &str, asset: &str, url: &str) -> String {
+    format!(
+        r#"{{"tag_name":"v{version}","body":"- **Faster** search.\n- See [#12](https://x.y).","assets":[
+        {{"name":"other.txt","browser_download_url":"https://x.y/other.txt"}},
+        {{"name":"{asset}","browser_download_url":"{url}"}}]}}"#
+    )
+}
+
+fn release(version: &str) -> Release {
+    let asset = format!("ClipStack-{version}.zip");
+    let url = format!("https://github.com/Antka5/ClipStack/releases/download/v{version}/{asset}");
+    update::parse(release_json(version, &asset, &url).as_bytes()).expect("a valid release")
+}
+
+fn updates(mtm: MainThreadMarker, dir: &Path) {
+    let good = release("99.0.0");
+    check!("a release is read", good.version.to_string() == "99.0.0" && good.notes == "• Faster search.\n• See #12.");
+    let refused = |json: String| update::parse(json.as_bytes()).is_none();
+    let zip = "ClipStack-99.0.0.zip";
+    check!("a file from elsewhere is refused", refused(release_json("99.0.0", zip, "https://example.com/a.zip")));
+    check!("a release without the app is refused", refused(release_json("99.0.0", "a.zip", "https://x.y/a.zip")));
+    check!("an answer that is not a release is refused", refused("[]".into()) && refused("oops".into()));
+
+    let u = app().updates();
+    let window = || u.window().map(|w| w.window());
+    let close = |index: usize| {
+        if let Some(w) = u.window() {
+            w.click(index);
+        }
+        spin(mtm, 0.1);
+    };
+    u.offer(good.clone(), None, false);
+    let seen = window().is_some_and(|w| w.isVisible());
+    check!("a new version opens a window", seen);
+    check!("which does not take the keyboard", window().is_some_and(|w| !w.isKeyWindow()));
+    close(1);
+    check!("remind me later closes it", window().is_none() && app().settings().skipped_version.is_empty());
+    u.offer(good.clone(), None, false);
+    close(0);
+    check!("skip remembers the version", window().is_none() && app().settings().skipped_version == "99.0.0");
+    u.offer(good.clone(), None, false);
+    check!("a skipped version stays quiet", window().is_none());
+    u.offer(release("99.0.1"), None, false);
+    check!("the one after it does not", window().is_some());
+    close(1);
+    u.offer(good, None, true);
+    check!("asking shows a skipped version too", window().is_some());
+    close(1);
+
+    let same = release(&update::current().to_string());
+    u.told.take();
+    u.offer(same.clone(), None, false);
+    check!("no news, no window", window().is_none() && u.told.borrow().is_empty());
+    u.offer(same, None, true);
+    check!("unless the user asked", window().is_none() && !u.told.borrow().is_empty());
+
+    // The whole way, with a local file in place of GitHub.
+    let feed = dir.join("feed.json");
+    let url = format!("file://{}", dir.join(zip).display());
+    std::fs::write(&feed, release_json("99.0.0", zip, &url)).expect("feed");
+    let wait = |done: &dyn Fn() -> bool| {
+        for _ in 0..100 {
+            if done() {
+                return true;
+            }
+            spin(mtm, 0.05);
+        }
+        false
+    };
+    app().apply(Settings { last_update_check: 0, ..app().settings() });
+    // SAFETY: no other thread reads the environment at this point.
+    unsafe { std::env::set_var("CLIPSTACK_FEED", format!("file://{}", feed.display())) };
+    u.check(true);
+    check!("checking finds the new version", wait(&|| window().is_some()));
+    check!("and remembers when", system::now() - app().settings().last_update_check < 10_000);
+    close(1);
+    u.told.take();
+    // SAFETY: as above, the previous check is over.
+    unsafe { std::env::set_var("CLIPSTACK_FEED", "file:///nowhere.json") };
+    u.check(true);
+    check!("a failed check says so", wait(&|| !u.told.borrow().is_empty()) && window().is_none());
+    u.told.take();
+    u.check(false);
+    spin(mtm, 0.5);
+    check!("but only when the user asked", u.told.borrow().is_empty());
+
+    app().apply(Settings::default());
+    let setting = app().settings().check_updates;
+    app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.click_daily_check();
+    }
+    check!("the daily check can be turned off", setting && !app().settings().check_updates);
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+/// Swaps small made-up apps, signed on the spot.
+fn replacing(dir: &Path) {
+    let tool = |program: &str, args: &[&str]| {
+        std::process::Command::new(program).args(args).output().is_ok_and(|o| o.status.success())
+    };
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let make = |at: &Path, id: &str, version: &str| {
+        let contents = at.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
+        std::fs::copy("/usr/bin/true", contents.join("MacOS/ClipStack")).expect("program");
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>ClipStack</string><key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleIdentifier</key><string>{id}</string>
+            <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
+        );
+        std::fs::write(contents.join("Info.plist"), plist).expect("plist");
+        assert!(tool("/usr/bin/codesign", &["--force", "--sign", "-", &path(at)]), "signing");
+    };
+    let version_of = |at: &Path| {
+        let plist = std::fs::read_to_string(at.join("Contents/Info.plist")).unwrap_or_default();
+        plist.contains("<string>2.0.0</string>")
+    };
+
+    let root = dir.join("updates");
+    let installed = root.join("Applications/ClipStack.app");
+    make(&installed, "test.clipstack", "1.0.0");
+    check!("a copy built from source updates by hand", Place::at(&installed).is_none());
+    let place = Place::trusting(&installed, "identifier \"test.clipstack\"");
+    let two = Version::parse("2.0.0").expect("a version");
+    let attempt = |name: &str, id: &str, version: &str, damage: bool| {
+        let source = root.join(name).join("ClipStack.app");
+        make(&source, id, version);
+        if damage {
+            std::fs::write(source.join("Contents/MacOS/ClipStack"), "something else").expect("damage");
+        }
+        let zip = root.join(format!("{name}.zip"));
+        assert!(tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &path(&source), &path(&zip)]), "zip");
+        let work = update::work_dir(&installed).expect("work folder");
+        let done = update::replace(&zip, &work, two, &place);
+        let _ = std::fs::remove_dir_all(&work);
+        done
+    };
+    let untouched = || installed.exists() && !version_of(&installed);
+    check!("someone else's app is refused", attempt("other", "test.other", "2.0.0", false).is_err() && untouched());
+    check!("a damaged app is refused", attempt("damaged", "test.clipstack", "2.0.0", true).is_err() && untouched());
+    check!(
+        "an unexpected version is refused",
+        attempt("old", "test.clipstack", "0.9.0", false).is_err() && untouched()
+    );
+    check!("a genuine update takes its place", attempt("new", "test.clipstack", "2.0.0", false).is_ok());
+    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/ClipStack").exists());
+}
+
 // MARK: Real keys
 
 /// A plain window that writes down the keys it receives.
@@ -579,6 +739,23 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             spin(mtm, 0.6);
             check!(format!("screenshot: {name}"), shoot(&[p.window()], &dir.join(format!("settings-{name}.png"))));
         }
+    }
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        let bundle = Path::new("/Applications/ClipStack.app");
+        app().updates().offer(release("99.0.0"), Some(Place::trusting(bundle, "")), true);
+        if let Some(w) = app().updates().window() {
+            spin(mtm, 0.6);
+            check!(
+                format!("screenshot: update, {name}"),
+                shoot(&[w.window()], &dir.join(format!("update-{name}.png")))
+            );
+            w.set_busy(true);
+            spin(mtm, 0.4);
+            check!(format!("screenshot: busy, {name}"), shoot(&[w.window()], &dir.join(format!("busy-{name}.png"))));
+        }
+        app().updates().close();
+        spin(mtm, 0.2);
     }
 }
 

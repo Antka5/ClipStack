@@ -6,11 +6,13 @@ pub mod query;
 pub mod settings;
 pub mod store;
 pub mod text;
+pub mod version;
 
 pub use classify::{Capture, Representation, uti};
 pub use query::Query;
 pub use settings::{Hotkey, PanelPosition, Settings};
 pub use store::{Clip, Inserted, Retention, Row, Store};
+pub use version::Version;
 
 /// What a clip mainly is. Stored as an integer, so the values must not change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

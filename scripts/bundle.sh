@@ -4,8 +4,9 @@
 #   ./scripts/bundle.sh              for this Mac
 #   ./scripts/bundle.sh --universal  for Apple Silicon and Intel
 #
-# Set CODESIGN_IDENTITY to sign with a Developer ID. Without it the app is
-# signed ad hoc, which is enough to run it but not to avoid Gatekeeper.
+# Set CODESIGN_IDENTITY to sign with a certificate, and CODESIGN_KEYCHAIN if it is
+# not in your own keychain. Without it the app is signed ad hoc: it runs, but it
+# cannot update itself and macOS forgets its permissions at every build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -29,7 +30,8 @@ fi
 sed "s/VERSION/$version/" crates/app/resources/Info.plist > "$app/Contents/Info.plist"
 cp crates/app/resources/ClipStack.icns "$app/Contents/Resources/"
 plutil -lint -s "$app/Contents/Info.plist"
-codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" "$app"
+codesign --force --options runtime --sign "${CODESIGN_IDENTITY:--}" \
+  ${CODESIGN_KEYCHAIN:+--keychain "$CODESIGN_KEYCHAIN"} "$app"
 codesign --verify --strict "$app"
 
 zip="dist/ClipStack-$version.zip"
