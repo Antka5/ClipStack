@@ -4,7 +4,7 @@
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, msg_send};
-use objc2_foundation::{NSData, NSDictionary, NSMutableData, NSNumber, NSString};
+use objc2_foundation::{NSData, NSDictionary, NSMutableData, NSNumber, NSSize, NSString};
 use std::ffi::c_void;
 
 type Ref = *mut c_void;
@@ -17,6 +17,7 @@ unsafe extern "C" {
     static kCGImageSourceThumbnailMaxPixelSize: &'static NSString;
     static kCGImagePropertyPixelWidth: &'static NSString;
     static kCGImagePropertyPixelHeight: &'static NSString;
+    static kCGImagePropertyOrientation: &'static NSString;
 
     fn CGImageSourceCreateWithData(data: &NSData, options: *const AnyObject) -> Ref;
     fn CGImageSourceCopyPropertiesAtIndex(source: Ref, index: usize, options: *const AnyObject) -> *mut NSDictionary;
@@ -69,25 +70,45 @@ pub fn scaled(data: &[u8], max: u32) -> Option<Scaled> {
     autoreleasepool(|_| {
         let source = source(data)?;
         let (width, height) = size(&source)?;
-        let yes = NSNumber::new_bool(true);
-        let no = NSNumber::new_bool(false);
-        let max = NSNumber::new_u32(max);
-        // SAFETY: ImageIO constants and calls follow the documented signatures.
-        unsafe {
-            let options = NSDictionary::from_slices(
-                &[
-                    kCGImageSourceCreateThumbnailFromImageAlways,
-                    kCGImageSourceCreateThumbnailWithTransform,
-                    kCGImageSourceShouldCache,
-                    kCGImageSourceThumbnailMaxPixelSize,
-                ],
-                &[&*yes, &*yes, &*no, &*max],
-            );
-            let image = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, &options))?;
-            let png = encode(|d| CGImageDestinationAddImage(d, image.0, std::ptr::null()))?;
-            Some(Scaled { png, width, height })
-        }
+        Some(Scaled { png: shrink(&source, max)?, width, height })
     })
+}
+
+/// A PNG for the screen and its size there, as large as `limit` allows but never
+/// blown up. It has `scale` pixels per point: more would only take memory.
+///
+/// PNG matters. When an image holds plain pixels, Core Graphics caches a copy of
+/// them that stays in memory after the image is gone.
+pub fn shown(data: &[u8], limit: NSSize, scale: f64) -> Option<(Vec<u8>, NSSize)> {
+    autoreleasepool(|_| {
+        let source = source(data)?;
+        let (width, height) = size(&source)?;
+        let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let fit = (limit.width / width).min(limit.height / height).min(1.0);
+        let png = shrink(&source, (width.max(height) * fit * scale).ceil() as u32)?;
+        Some((png, NSSize::new(width * fit, height * fit)))
+    })
+}
+
+/// The picture upright, as a PNG with at most `max` pixels per side.
+fn shrink(source: &Owned, max: u32) -> Option<Vec<u8>> {
+    let yes = NSNumber::new_bool(true);
+    let no = NSNumber::new_bool(false);
+    let max = NSNumber::new_u32(max);
+    // SAFETY: ImageIO constants and calls follow the documented signatures.
+    unsafe {
+        let options = NSDictionary::from_slices(
+            &[
+                kCGImageSourceCreateThumbnailFromImageAlways,
+                kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceShouldCache,
+                kCGImageSourceThumbnailMaxPixelSize,
+            ],
+            &[&*yes, &*yes, &*no, &*max],
+        );
+        let image = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, &options))?;
+        encode(|d| CGImageDestinationAddImage(d, image.0, std::ptr::null()))
+    }
 }
 
 /// Lossless PNG copy of any image ImageIO can read.
@@ -106,6 +127,7 @@ fn source(data: &[u8]) -> Option<Owned> {
     Owned::new(unsafe { CGImageSourceCreateWithData(&data, std::ptr::null()) })
 }
 
+/// Width and height, as the picture is meant to be seen.
 fn size(source: &Owned) -> Option<(u32, u32)> {
     // SAFETY: "Copy" returns an owned dictionary, or null when there is no image.
     unsafe {
@@ -116,7 +138,10 @@ fn size(source: &Owned) -> Option<(u32, u32)> {
             let is_number: bool = msg_send![&*n, isKindOfClass: NSNumber::class()];
             is_number.then(|| msg_send![&*n, unsignedIntValue])
         };
-        Some((read(kCGImagePropertyPixelWidth)?, read(kCGImagePropertyPixelHeight)?))
+        let (width, height) = (read(kCGImagePropertyPixelWidth)?, read(kCGImagePropertyPixelHeight)?);
+        // Photos taken with the phone upright are stored lying on a side.
+        let turned = read(kCGImagePropertyOrientation).is_some_and(|o| o > 4);
+        Some(if turned { (height, width) } else { (width, height) })
     }
 }
 
@@ -140,14 +165,19 @@ mod tests {
 
     /// 2 x 1 pixels, uncompressed TIFF, RGB.
     fn tiff() -> Vec<u8> {
+        turned_tiff(1)
+    }
+
+    fn turned_tiff(orientation: u32) -> Vec<u8> {
         let mut v = b"II*\0\x08\0\0\0".to_vec();
-        let tags: [(u16, u16, u32, u32); 9] = [
+        let tags: [(u16, u16, u32, u32); 10] = [
             (256, 3, 1, 2),
             (257, 3, 1, 1),
             (258, 3, 1, 8),
             (259, 3, 1, 1),
             (262, 3, 1, 2),
-            (273, 4, 1, 8 + 2 + 9 * 12 + 4),
+            (273, 4, 1, 8 + 2 + 10 * 12 + 4),
+            (274, 3, 1, orientation),
             (277, 3, 1, 3),
             (278, 3, 1, 1),
             (279, 4, 1, 6),
@@ -174,7 +204,16 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_photo_is_seen_upright() {
+        let s = scaled(&turned_tiff(6), 64).unwrap();
+        assert_eq!((s.width, s.height), (1, 2));
+        let (_, size) = shown(&turned_tiff(6), NSSize::new(100.0, 100.0), 2.0).unwrap();
+        assert_eq!((size.width, size.height), (1.0, 2.0));
+    }
+
+    #[test]
     fn rubbish_is_refused() {
+        assert!(shown(b"not an image", NSSize::new(100.0, 100.0), 2.0).is_none());
         assert!(scaled(b"not an image", 64).is_none());
         assert!(to_png(b"").is_none());
         assert!(scaled(&tiff()[..20], 64).is_none());

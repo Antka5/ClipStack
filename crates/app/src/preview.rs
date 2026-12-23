@@ -15,12 +15,21 @@ use objc2_app_kit::{
     NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSRect, NSSize, NSString};
+use objc2_foundation::{NSSize, NSString};
 
+/// For everything but large pictures.
 pub const WIDTH: f64 = 272.0;
 const PAD: f64 = 12.0;
 const INNER: f64 = WIDTH - 2.0 * PAD;
 const MAX_CONTENT: f64 = 260.0;
+/// Pictures grow up to this size, where the screen has room.
+const MAX_PICTURE: NSSize = NSSize::new(720.0, 600.0);
+/// Room that a preview may need next to the panel.
+pub const MAX_ROOM: f64 = MAX_PICTURE.width + 2.0 * (PAD + GAP);
+/// From the panel, and from the edges of the screen.
+const GAP: f64 = 8.0;
+const LINE: f64 = 20.0;
+const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
 const MAX_TEXT: u32 = 20_000;
 
@@ -52,30 +61,49 @@ impl Preview {
         self.window.close();
     }
 
-    /// Shows a clip next to the main panel, whose frame is `main`.
-    pub fn show(&self, clip: &Clip, target: &Panel, main: NSRect, left: bool) {
+    /// Shows a clip next to the main window, on its left or right, within the screen.
+    pub fn show(&self, clip: &Clip, target: &Panel, main: &NSWindow, left: bool) {
+        let Some(screen) = main.screen().map(|s| s.visibleFrame()) else { return };
         let mtm = target.mtm();
         let page = Flipped::new(mtm, rect(0.0, 0.0, WIDTH, 100.0));
+        let panel = main.frame();
+        let facts = facts(clip);
+        let room = if left {
+            panel.origin.x - screen.origin.x
+        } else {
+            screen.origin.x + screen.size.width - panel.origin.x - panel.size.width
+        };
+        // Under the picture there are the facts and a line of buttons.
+        let below = facts.len() as f64 * LINE + 26.0 + 3.0 * PAD;
+        let limit = NSSize::new(
+            (room - 2.0 * (GAP + PAD)).clamp(INNER, MAX_PICTURE.width),
+            (screen.size.height - 2.0 * GAP - below).clamp(MAX_CONTENT, MAX_PICTURE.height),
+        );
+        let mut inner = INNER;
         let mut y = PAD;
 
-        if let Some((view, height)) = content(mtm, clip) {
-            view.setFrame(rect(PAD, y, INNER, height));
+        if let Some((view, size)) = content(mtm, clip, limit, main.backingScaleFactor()) {
+            view.setFrame(rect(PAD, y, size.width, size.height));
             page.addSubview(&view);
-            y += height + PAD;
+            inner = size.width;
+            y += size.height + PAD;
         }
-        for (name, value) in facts(clip) {
+        // Side by side under a wide picture.
+        let columns = if inner >= 2.0 * INNER + GUTTER { 2 } else { 1 };
+        let column = (inner + GUTTER) / columns as f64 - GUTTER;
+        for (i, (name, value)) in facts.iter().enumerate() {
+            let (x, y) = (PAD + (column + GUTTER) * (i % columns) as f64, y + LINE * (i / columns) as f64);
             let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
-            l.setFrame(rect(PAD - 2.0, y, 90.0, 16.0));
+            l.setFrame(rect(x - 2.0, y, 90.0, 16.0));
             page.addSubview(&l);
-            let r = views::label(mtm, &value, 12.0, &NSColor::labelColor());
+            let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
             r.setAlignment(NSTextAlignment::Right);
             r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-            r.setFrame(rect(PAD + 80.0, y, INNER - 78.0, 16.0));
-            r.setToolTip(Some(&NSString::from_str(&value)));
+            r.setFrame(rect(x + 80.0, y, column - 78.0, 16.0));
+            r.setToolTip(Some(&NSString::from_str(value)));
             page.addSubview(&r);
-            y += 20.0;
         }
-        y += 6.0;
+        y += LINE * facts.len().div_ceil(columns) as f64 + 6.0;
 
         let mut x = PAD;
         for (title, action) in actions(clip) {
@@ -97,36 +125,34 @@ impl Preview {
             x += w + 4.0;
             page.addSubview(&b);
         }
-        let height = y + 20.0 + PAD;
+        let (width, height) = (inner + 2.0 * PAD, y + 20.0 + PAD);
 
-        page.setFrame(rect(0.0, 0.0, WIDTH, height));
+        page.setFrame(rect(0.0, 0.0, width, height));
         for old in self.glass.subviews().iter() {
             old.removeFromSuperview();
         }
-        let gap = 8.0;
-        let x = if left { main.origin.x - WIDTH - gap } else { main.origin.x + main.size.width + gap };
-        let top = main.origin.y + main.size.height;
-        self.window.setFrame_display(rect(x, top - height, WIDTH, height), false);
+        let x = if left { panel.origin.x - width - GAP } else { panel.origin.x + panel.size.width + GAP };
+        // Level with the panel, or higher when it would not fit.
+        let bottom = (panel.origin.y + panel.size.height - height).max(screen.origin.y + GAP);
+        self.window.setFrame_display(rect(x, bottom, width, height), false);
         self.glass.addSubview(&page);
         self.window.invalidateShadow();
         crate::app::present(&self.window, false);
     }
 }
 
-/// The clip itself, and how tall it wants to be.
-fn content(mtm: MainThreadMarker, clip: &Clip) -> Option<(Retained<NSView>, f64)> {
+/// The clip itself, and the room it takes. Only pictures go beyond `INNER`.
+fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Option<(Retained<NSView>, NSSize)> {
     match clip.kind {
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
-            let image = picture(&images::scaled(&data, (INNER * 2.0) as u32)?.png)?;
-            let (w, h) = clip.size.map_or((1.0, 1.0), |(w, h)| (f64::from(w.max(1)), f64::from(h)));
-            // Small pictures are not blown up.
-            let shown = INNER.min(w);
-            let height = (h * shown / w).clamp(24.0, MAX_CONTENT);
-            image.setSize(NSSize::new(shown, h * shown / w));
+            let (png, size) = images::shown(&data, limit, scale)?;
+            let image = picture(&png)?;
+            image.setSize(size);
             let view = NSImageView::imageViewWithImage(&image, mtm);
             view.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-            Some((Retained::into_super(Retained::into_super(view)), height))
+            let size = NSSize::new(size.width.max(INNER), size.height.max(24.0));
+            Some((Retained::into_super(Retained::into_super(view)), size))
         }
         Kind::File => {
             let paths = paths(clip.id);
@@ -139,7 +165,7 @@ fn content(mtm: MainThreadMarker, clip: &Clip) -> Option<(Retained<NSView>, f64)
     }
 }
 
-fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, f64)> {
+fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
     let font = NSFont::systemFontOfSize(12.0);
     let sample = NSString::from_str(text::prefix(s, 1500));
     let measure = NSTextField::wrappingLabelWithString(&sample, mtm);
@@ -157,7 +183,7 @@ fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, f64)> 
     view.setTextContainerInset(NSSize::new(0.0, 0.0));
     scroll.setDrawsBackground(false);
     scroll.setAutohidesScrollers(true);
-    Some((Retained::into_super(scroll), wanted.clamp(18.0, MAX_CONTENT)))
+    Some((Retained::into_super(scroll), NSSize::new(INNER, wanted.clamp(18.0, MAX_CONTENT))))
 }
 
 fn paths(id: i64) -> Vec<String> {
