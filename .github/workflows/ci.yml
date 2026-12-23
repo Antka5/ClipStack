@@ -37,6 +37,21 @@ jobs:
         run: target/release/clipstack --self-test screenshots
       - name: Memory
         run: target/release/clipstack --self-test --memory
+      # The real certificate is only for releases. This one lasts a day and shows
+      # that signing works before a tag depends on it.
+      - name: Make a throwaway certificate
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=v3' 'prompt=no' '[dn]' \
+            'CN=ClipStack Release Signing' '[v3]' 'keyUsage=critical,digitalSignature' \
+            'extendedKeyUsage=critical,codeSigning' > test.cnf
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config test.cnf -keyout test.key -out test.crt
+          /usr/bin/openssl pkcs12 -export -inkey test.key -in test.crt -passout pass:test -out test.p12
+          SIGNING_P12=$(base64 -i test.p12) SIGNING_PASSWORD=test "$GITHUB_WORKSPACE/scripts/load-certificate.sh"
+      - name: Bundle and sign
+        run: |
+          ./scripts/bundle.sh
+          codesign -d -r- dist/ClipStack.app 2>&1 | grep 'certificate leaf'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
