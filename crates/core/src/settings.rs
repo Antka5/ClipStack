@@ -1,0 +1,175 @@
+//! User preferences, saved as plain key/value pairs next to the history.
+
+use std::collections::HashMap;
+
+/// Carbon modifier flags, the ones `RegisterEventHotKey` expects.
+pub mod modifier {
+    pub const COMMAND: u32 = 1 << 8;
+    pub const SHIFT: u32 = 1 << 9;
+    pub const OPTION: u32 = 1 << 11;
+    pub const CONTROL: u32 = 1 << 12;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub key_code: u32,
+    pub modifiers: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub enum PanelPosition {
+    Cursor = 0,
+    MenuBar = 1,
+    Center = 2,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub hotkey: Hotkey,
+    pub paste_directly: bool,
+    pub position: PanelPosition,
+    pub sound: bool,
+    pub notify: bool,
+    pub flash_icon: bool,
+    pub save_images: bool,
+    pub save_files: bool,
+    /// Days to keep each kind. 0 means forever.
+    pub text_days: u32,
+    pub image_days: u32,
+    pub file_days: u32,
+    /// Space for unpinned clips, in MB. 0 means no limit.
+    pub max_mb: u32,
+    /// Bundle identifiers whose copies are never stored.
+    pub ignored_apps: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            // Shift-Command-C, the same as Maccy.
+            hotkey: Hotkey { key_code: 8, modifiers: modifier::COMMAND | modifier::SHIFT },
+            paste_directly: true,
+            position: PanelPosition::Cursor,
+            sound: false,
+            notify: false,
+            flash_icon: true,
+            save_images: true,
+            save_files: true,
+            text_days: 0,
+            image_days: 90,
+            file_days: 90,
+            max_mb: 1000,
+            ignored_apps: [
+                "com.apple.Passwords",
+                "com.apple.keychainaccess",
+                "com.1password.1password",
+                "com.agilebits.onepassword7",
+                "com.bitwarden.desktop",
+                "org.keepassxc.keepassxc",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
+        let b = |v: bool| if v { "1" } else { "0" }.to_string();
+        vec![
+            ("hotkey", format!("{},{}", self.hotkey.key_code, self.hotkey.modifiers)),
+            ("paste_directly", b(self.paste_directly)),
+            ("position", (self.position as i64).to_string()),
+            ("sound", b(self.sound)),
+            ("notify", b(self.notify)),
+            ("flash_icon", b(self.flash_icon)),
+            ("save_images", b(self.save_images)),
+            ("save_files", b(self.save_files)),
+            ("text_days", self.text_days.to_string()),
+            ("image_days", self.image_days.to_string()),
+            ("file_days", self.file_days.to_string()),
+            ("max_mb", self.max_mb.to_string()),
+            ("ignored_apps", self.ignored_apps.join("\n")),
+        ]
+    }
+
+    /// Missing or damaged values fall back to the default, one by one.
+    pub fn from_pairs(map: &HashMap<String, String>) -> Settings {
+        let d = Settings::default();
+        let flag = |k: &str, or: bool| match map.get(k).map(String::as_str) {
+            Some("1") => true,
+            Some("0") => false,
+            _ => or,
+        };
+        let number = |k: &str, or: u32| map.get(k).and_then(|v| v.parse().ok()).unwrap_or(or);
+        Settings {
+            hotkey: map
+                .get("hotkey")
+                .and_then(|v| v.split_once(','))
+                .and_then(|(k, m)| Some(Hotkey { key_code: k.parse().ok()?, modifiers: m.parse().ok()? }))
+                .unwrap_or(d.hotkey),
+            paste_directly: flag("paste_directly", d.paste_directly),
+            position: match map.get("position").map(String::as_str) {
+                Some("1") => PanelPosition::MenuBar,
+                Some("2") => PanelPosition::Center,
+                _ => PanelPosition::Cursor,
+            },
+            sound: flag("sound", d.sound),
+            notify: flag("notify", d.notify),
+            flash_icon: flag("flash_icon", d.flash_icon),
+            save_images: flag("save_images", d.save_images),
+            save_files: flag("save_files", d.save_files),
+            text_days: number("text_days", d.text_days),
+            image_days: number("image_days", d.image_days),
+            file_days: number("file_days", d.file_days),
+            max_mb: number("max_mb", d.max_mb),
+            ignored_apps: match map.get("ignored_apps") {
+                Some(v) => v.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
+                None => d.ignored_apps,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(s: &Settings) -> HashMap<String, String> {
+        s.to_pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = Settings {
+            hotkey: Hotkey { key_code: 9, modifiers: modifier::CONTROL },
+            position: PanelPosition::Center,
+            sound: true,
+            paste_directly: false,
+            text_days: 7,
+            ignored_apps: vec!["a.b".into(), "c.d".into()],
+            ..Default::default()
+        };
+        assert_eq!(Settings::from_pairs(&map(&s)), s);
+    }
+
+    #[test]
+    fn an_emptied_ignore_list_stays_empty() {
+        let s = Settings { ignored_apps: vec![], ..Default::default() };
+        assert_eq!(Settings::from_pairs(&map(&s)).ignored_apps, Vec::<String>::new());
+    }
+
+    #[test]
+    fn damaged_values_use_defaults() {
+        let bad = [("hotkey", "x"), ("sound", "maybe"), ("max_mb", "-4"), ("position", "9")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(Settings::from_pairs(&bad.into()), Settings::default());
+    }
+
+    #[test]
+    fn copying_is_silent_by_default() {
+        let d = Settings::default();
+        assert!(!d.sound && !d.notify);
+    }
+}
