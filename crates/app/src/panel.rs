@@ -692,6 +692,9 @@ impl Panel {
     }
 
     pub fn hover(&self, row: NSInteger) {
+        if !app().live() {
+            return;
+        }
         if matches!(self.entry(row), Some(Entry::Clip { .. })) && row != self.ivars().table.selectedRow() {
             let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
             self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);

@@ -284,6 +284,10 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     press(mtm, 48, "\t", none);
     check!("tab moves to the text filter", app().with_panel(|p| p.count()) == Some(2));
     press(mtm, 48, "\t", shift);
+    // Whoever runs the tests may move the mouse over the panel.
+    let before = app().with_panel(|p| p.selected());
+    app().with_panel(|p| (0..8).for_each(|row| p.hover(row)));
+    check!("the real pointer does not disturb the tests", app().with_panel(|p| p.selected()) == before);
 
     press(mtm, 36, "\r", none);
     spin(mtm, 0.1);
