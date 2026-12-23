@@ -18,6 +18,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app.
 
+**The permission to paste is granted in System Settings.** Since macOS 27.3 `AXIsProcessTrustedWithOptions` shows no dialog for most apps and does not add them to the list, so the button opens the page itself. Apple [renamed that page](https://support.apple.com/en-us/149699), which is why the interface never names it. Launched from a terminal, ClipStack inherits the terminal's permission: to test this, open the bundle from Finder.
+
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.

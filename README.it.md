@@ -28,7 +28,7 @@ Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
 1. Scarica lo zip dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest) e sposta `ClipStack.app` in Applicazioni.
 2. Aprilo. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
-3. Per incollare direttamente, attiva ClipStack in **Privacy e sicurezza → Accessibilità**. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V. Dopo un aggiornamento può servire toglierlo dall'elenco e aggiungerlo di nuovo.
+3. Per incollare direttamente, premi **Consenti…** nelle impostazioni di ClipStack. Si apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi chiederti quali app può controllare: scegli quelle in cui incolli. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V. Dopo un aggiornamento può servire toglierlo dall'elenco e aggiungerlo di nuovo.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
 

@@ -2,7 +2,8 @@
 //! accessibility permission and keyboard layout.
 
 use clipstack_core::{Hotkey, settings::modifier};
-use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
 use std::ffi::c_void;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -148,6 +149,21 @@ pub fn can_paste(ask: bool) -> bool {
     let options = NSDictionary::from_slices(&[&*key], &[&*NSNumber::new_bool(ask)]);
     // SAFETY: NSDictionary is toll-free bridged to CFDictionary.
     unsafe { AXIsProcessTrustedWithOptions(&*options) != 0 }
+}
+
+/// Asks for the permission and opens the page of System Settings that grants it.
+/// Asking is not enough: since macOS 27.3 the dialog stays hidden for most apps,
+/// and nothing tells us so.
+pub fn request_paste() {
+    // Older versions add the app to the list only when asked this way.
+    if can_paste(true) {
+        return;
+    }
+    // Still the right address where Apple renamed the page.
+    let page = ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    if let Some(url) = NSURL::URLWithString(page) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
 }
 
 /// Presses Command-V in the active app.

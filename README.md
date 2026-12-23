@@ -41,7 +41,7 @@ ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 
 1. Download the zip from the [latest release](https://github.com/Antka5/ClipStack/releases/latest) and move `ClipStack.app` to Applications.
 2. Open it. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
-3. To paste directly, allow ClipStack under **Privacy & Security → Accessibility**. Without it, ClipStack still copies the clip and you paste with ⌘V. After an update you may need to remove it from that list and add it again.
+3. To paste directly, press **Allow…** in the ClipStack settings. It opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then ask which apps it can control: choose the ones you paste into. Without this permission, ClipStack still copies the clip and you paste with ⌘V. After an update you may need to remove it from that list and add it again.
 
 ## Shortcuts
 

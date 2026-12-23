@@ -351,6 +351,10 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     check!("settings open", app().prefs().is_some_and(|p| p.window().isVisible()));
     if let Some(p) = app().prefs() {
+        p.click_allow();
+    }
+    check!("the button asks for the permission to paste", app().permission_requests() == 1);
+    if let Some(p) = app().prefs() {
         p.window().close();
     }
     spin(mtm, 0.1);

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The **Allow…** button in the settings works on macOS 27.3, where the system no longer shows its own dialog. It now opens the right page of System Settings.
+
 ## 0.1.0
 
 First release.

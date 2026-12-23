@@ -11,10 +11,11 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont, NSGridCellPlacement,
-    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutConstraint, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
-    NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTableColumn,
-    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSModalResponseOK, NSOpenPanel,
+    NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem,
+    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
@@ -24,6 +25,12 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const PAGE_WIDTH: f64 = 480.0;
+
+fn style_note(note: &NSTextField, width: f64) {
+    note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    note.widthAnchor().constraintEqualToConstant(width).setActive(true);
+}
 
 const DAYS: [u32; 7] = [1, 7, 30, 90, 180, 365, 0];
 const SPACE: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
@@ -203,6 +210,7 @@ pub struct Ivars {
     usage: Retained<NSTextField>,
     permission: Retained<NSTextField>,
     allow: Retained<NSButton>,
+    hint: Retained<NSTextField>,
     apps: RefCell<Vec<String>>,
     _tabs: OnceCell<Retained<NSTabViewController>>,
 }
@@ -248,7 +256,10 @@ define_class!(
         fn changed(&self, sender: &AnyObject) { self.change(sender) }
 
         #[unsafe(method(allowPaste:))]
-        fn allow_paste(&self, _: Option<&AnyObject>) { system::can_paste(true); }
+        fn allow_paste(&self, _: Option<&AnyObject>) {
+            app().request_paste();
+            self.refresh();
+        }
 
         #[unsafe(method(clear:))]
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
@@ -296,6 +307,7 @@ impl Prefs {
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
             permission: views::label(mtm, "", 11.0, &NSColor::secondaryLabelColor()),
             allow: NSButton::new(mtm),
+            hint: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             apps: RefCell::default(),
             _tabs: OnceCell::new(),
         });
@@ -320,11 +332,12 @@ impl Prefs {
         let s = app().settings();
         let allowed = system::can_paste(false);
         v.permission.setStringValue(&NSString::from_str(if allowed {
-            tr("Accessibility permission granted", "Permesso Accessibilità attivo")
+            tr("Allowed to paste", "Può incollare")
         } else {
-            tr("Needs the Accessibility permission", "Serve il permesso Accessibilità")
+            tr("Needs your permission to paste", "Serve il tuo permesso per incollare")
         }));
         v.allow.setHidden(allowed);
+        v.hint.setHidden(allowed);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
     }
@@ -384,9 +397,22 @@ impl Prefs {
             v.allow.setTarget(Some(self));
             v.allow.setAction(Some(sel!(allowPaste:)));
         }
+        let status = NSStackView::new(mtm);
+        status.addArrangedSubview(&v.permission);
+        status.addArrangedSubview(&v.allow);
+        v.hint.setStringValue(&NSString::from_str(tr(
+            "Opens System Settings. If ClipStack is not in the list, press + and choose it.",
+            "Apre Impostazioni di Sistema. Se ClipStack non è nell'elenco, premi + e scegli l'app.",
+        )));
+        style_note(&v.hint, 250.0);
+        // Decides the height of the page, measured before the first refresh.
+        v.hint.setHidden(system::can_paste(false));
         let permission = NSStackView::new(mtm);
-        permission.addArrangedSubview(&v.permission);
-        permission.addArrangedSubview(&v.allow);
+        permission.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        permission.setAlignment(NSLayoutAttribute::Leading);
+        permission.setSpacing(4.0);
+        permission.addArrangedSubview(&status);
+        permission.addArrangedSubview(&v.hint);
 
         let flash = self.checkbox(Field::Flash, tr("Blink the menu bar icon", "Fai lampeggiare l'icona"), s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr("Play a sound", "Riproduci un suono"), s.sound);
@@ -530,9 +556,7 @@ impl Prefs {
 
     fn note(&self, s: &str, width: f64) -> Retained<NSTextField> {
         let note = NSTextField::wrappingLabelWithString(&NSString::from_str(s), self.mtm());
-        note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        note.widthAnchor().constraintEqualToConstant(width).setActive(true);
+        style_note(&note, width);
         note
     }
 
@@ -663,6 +687,15 @@ impl Prefs {
     #[cfg(feature = "self-test")]
     pub fn window(&self) -> Retained<NSWindow> {
         self.ivars().window.clone()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn click_allow(&self) {
+        let allow = &self.ivars().allow;
+        // The button is hidden where the permission is already there.
+        allow.setHidden(false);
+        // SAFETY: a click with no sender is allowed.
+        unsafe { allow.performClick(None) };
     }
 
     #[cfg(feature = "self-test")]

@@ -72,6 +72,7 @@ pub struct Ivars {
     purged: Cell<i64>,
     asked: Cell<bool>,
     pastes: Cell<u32>,
+    permission_requests: Cell<u32>,
 }
 
 define_class!(
@@ -234,6 +235,7 @@ impl App {
             purged: Cell::new(0),
             asked: Cell::new(false),
             pastes: Cell::new(0),
+            permission_requests: Cell::new(0),
         });
         // SAFETY: NSObject's designated initializer.
         let this: Retained<App> = unsafe { msg_send![super(this), init] };
@@ -441,6 +443,15 @@ impl App {
         }
     }
 
+    /// The user wants to let us paste.
+    pub fn request_paste(&self) {
+        let v = self.ivars();
+        v.permission_requests.set(v.permission_requests.get() + 1);
+        if v.live {
+            system::request_paste();
+        }
+    }
+
     pub fn delete(&self, id: i64) {
         check("cannot delete a clip", self.ivars().store.borrow().delete(id));
         self.with_panel(Panel::reload);
@@ -643,6 +654,11 @@ impl App {
     }
 
     // MARK: Self-test hooks
+
+    #[cfg(feature = "self-test")]
+    pub fn permission_requests(&self) -> u32 {
+        self.ivars().permission_requests.get()
+    }
 
     #[cfg(feature = "self-test")]
     pub fn pastes(&self) -> u32 {
