@@ -13,6 +13,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
+| `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 

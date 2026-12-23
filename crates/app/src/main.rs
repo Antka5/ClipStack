@@ -8,6 +8,7 @@ mod prefs;
 mod preview;
 #[cfg(feature = "self-test")]
 mod selftest;
+mod sounds;
 mod strings;
 mod system;
 mod update;
