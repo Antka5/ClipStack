@@ -56,7 +56,7 @@ pub struct Ivars {
     settings: RefCell<Settings>,
     dir: PathBuf,
     board: Retained<NSPasteboard>,
-    /// False in self-tests: no hotkey, no synthetic keys, no sounds.
+    /// False in self-tests: no hotkey, no synthetic keys, no sounds, no pointer.
     live: bool,
     seen: Cell<isize>,
     paused: Cell<bool>,
