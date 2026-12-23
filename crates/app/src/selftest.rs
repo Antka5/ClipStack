@@ -21,16 +21,19 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
-use crate::views::ClipCell;
-use clipstack_core::{Arrangement, Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
+use crate::views::{self, ClipCell};
+use clipstack_core::{
+    Arrangement, Hotkey, Kind, Look, PanelPosition, Query, Settings, Theme, Tint, Version, settings::modifier, uti,
+};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSScreen, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy, NSBackgroundStyle,
+    NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSColorSpace,
+    NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard,
+    NSPasteboardItem, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController, NSTextField, NSView, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -123,6 +126,7 @@ pub fn run(mtm: MainThreadMarker) {
         replacing(&dir);
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
+        looks(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -153,6 +157,17 @@ pub fn spin(mtm: MainThreadMarker, seconds: f64) {
             }
         });
     }
+}
+
+/// Waits for something to happen, and not for a fixed time that a busy computer may
+/// not make.
+fn wait(mtm: MainThreadMarker, what: &dyn Fn() -> bool) -> bool {
+    (0..60).any(|_| {
+        what() || {
+            spin(mtm, 0.05);
+            false
+        }
+    })
 }
 
 fn origin(name: &str) -> Origin {
@@ -787,14 +802,9 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
         let (page, room) = (page.frame().size, list.frame().size);
         (page.width - room.width, page.height - room.height) == (16.0, 116.0)
-            && (0..40).any(|_| {
-                let mut rows = Vec::new();
-                widths(&list, &mut rows);
-                let drawn = !rows.is_empty() && rows.iter().all(|w| *w == room.width);
-                if !drawn {
-                    spin(mtm, 0.05);
-                }
-                drawn
+            && wait(mtm, &|| {
+                let rows = clips(&list);
+                !rows.is_empty() && rows.iter().all(|c| c.frame().size.width == room.width)
             })
     };
 
@@ -925,12 +935,132 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
-/// How wide the clips in the list are.
-fn widths(view: &NSView, out: &mut Vec<f64>) {
-    if view.downcast_ref::<ClipCell>().is_some() {
-        out.push(view.frame().size.width);
+// MARK: Look
+
+/// The clips on show, wherever they are.
+fn clips(view: &NSView) -> Vec<Retained<ClipCell>> {
+    match view.downcast_ref::<ClipCell>() {
+        Some(c) => vec![c.retain()],
+        None => view.subviews().iter().flat_map(|v| clips(&v)).collect(),
     }
-    view.subviews().iter().for_each(|v| widths(&v, out));
+}
+
+/// The color a view has near its left edge, from 0 to 255.
+fn painted(view: &NSView) -> Option<[i32; 3]> {
+    let all = view.bounds();
+    let picture = view.bitmapImageRepForCachingDisplayInRect(all)?;
+    view.cacheDisplayInRect_toBitmapImageRep(all, &picture);
+    let points = picture.pixelsWide() as f64 / all.size.width;
+    let color = picture.colorAtX_y((3.0 * points) as isize, picture.pixelsHigh() / 2)?;
+    parts(&color)
+}
+
+fn parts(color: &NSColor) -> Option<[i32; 3]> {
+    let c = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    Some([c.redComponent(), c.greenComponent(), c.blueComponent()].map(|n| (n * 255.0).round() as i32))
+}
+
+/// The same color, but for what is lost from one color space to another.
+fn alike(a: Option<[i32; 3]>, b: Option<[i32; 3]>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 6))
+}
+
+fn is_dark(window: &NSWindow) -> bool {
+    window.effectiveAppearance().name().to_string().contains("Dark")
+}
+
+/// The texts of a clip that do not have all the height they need, or leave it.
+fn squeezed(clip: &ClipCell) -> Vec<String> {
+    let labels: Vec<_> = clip.subviews().iter().filter_map(|v| v.downcast::<NSTextField>().ok()).collect();
+    let shown = labels.iter().filter(|l| !l.isHidden() && !l.stringValue().is_empty());
+    let bad = shown.filter(|l| {
+        let needed = l.sizeThatFits(NSSize::new(l.frame().size.width, 1000.0)).height;
+        needed > l.frame().size.height || !inside(l.frame(), clip.bounds())
+    });
+    bad.map(|l| l.stringValue().to_string()).collect()
+}
+
+/// The panel looks as chosen in the settings.
+fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    app().apply(usual.clone());
+    let long = "Un testo che non sta su una riga sola, e nemmeno su due. ".repeat(6);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, 7, NSBitmapImageFileType::PNG))]]);
+    for s in ["https://example.com/articles/clipboard", &long, "breve"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    }
+    let open = || {
+        app().open_panel(false);
+        let preview = preview(mtm, 0.0).is_some();
+        let (panel, side) = app().with_panel(|p| p.windows()).expect("the panel is open");
+        let page = panel.contentView().expect("contents");
+        wait(mtm, &|| clips(&page).len() >= 4);
+        (panel, side.filter(|_| preview), page)
+    };
+    let height = |page: &NSView| clips(page).first().map_or(0.0, |c| c.frame().size.height);
+    let selected = |page: &NSView| {
+        let chosen = clips(page).into_iter().find(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized);
+        chosen.and_then(|c| painted(&c))
+    };
+    let (_, _, page) = open();
+    check!("rows are as high as ever", height(&page) == 44.0);
+    app().close_panel();
+
+    app().open_settings();
+    let prefs = app().prefs().expect("the settings are open");
+    let window = prefs.window();
+    let tabs =
+        window.contentViewController().and_then(|c| c.downcast::<NSTabViewController>().ok()).expect("the pages");
+    let page = tabs.tabViewItems().objectAtIndex(1).viewController(mtm).expect("the page with the look");
+    // Changing page, the window gets there with an animation.
+    let fits = || window.contentRectForFrameRect(window.frame()).size.height == page.preferredContentSize().height;
+    prefs.select_tab(1);
+    wait(mtm, &fits);
+    let before = window.frame().size.height;
+    let mac = selected(&prefs.sample());
+    check!("a sample shows the color of the Mac", alike(mac, parts(&views::color(Tint::Mac))));
+    prefs.choose_look(2, 7, 2, 4);
+    let look = Look { theme: Theme::Dark, tint: Tint::Green, lines: 3, text_size: 150 };
+    check!("the look is chosen in the settings", app().look() == look);
+    check!("which become dark at once", is_dark(&window));
+    let green = parts(&views::color(Tint::Green));
+    check!("with a sample in the new color", alike(selected(&prefs.sample()), green) && !alike(mac, green));
+    check!("and room for it", wait(mtm, &fits) && window.frame().size.height > before);
+    window.close();
+    let (panel, side, page) = open();
+    check!("the panel and its preview are dark too", is_dark(&panel) && side.is_some_and(|w| is_dark(&w)));
+    check!("the selected clip has that color", alike(selected(&page), green));
+    let all = page.subviews().iter().find_map(|v| v.downcast::<NSButton>().ok()).expect("the filters");
+    check!("and so does the filter", all.title().to_string() == tr().all && alike(painted(&all), green));
+    app().with_panel(|p| p.set_filter(1));
+    check!("until another one is chosen", !alike(painted(&all), green));
+    app().close_panel();
+
+    let mut wrong = Vec::new();
+    let mut heights = Vec::new();
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
+            let (_, _, page) = open();
+            heights.push(height(&page));
+            let clips = clips(&page);
+            wrong.extend(clips.iter().flat_map(|c| squeezed(c)).map(|s| format!("{lines} at {text_size}%: {s}")));
+            check!(format!("{lines} lines at {text_size}%: every kind of clip is there"), clips.len() >= 4);
+            app().close_panel();
+        }
+    }
+    check!(format!("no text is cut, in rows from {} to {} points", heights[0], heights[14]), wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+    check!("larger text takes more room", heights.chunks(5).all(|h| h.is_sorted_by(|a, b| a < b)));
+
+    app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.choose_look(0, 0, 1, 1);
+        p.window().close();
+    }
+    let undone = app().look() == Look::default() && NSApplication::sharedApplication(mtm).appearance().is_none();
+    check!("all of it can be undone", undone);
 }
 
 // MARK: Real keys
@@ -1008,14 +1138,7 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
             .frontmostApplication()
             .is_some_and(|a| a.processIdentifier() == pid)
     };
-    let wait = |what: &dyn Fn() -> bool| {
-        (0..60).any(|_| {
-            what() || {
-                spin(mtm, 0.05);
-                false
-            }
-        })
-    };
+    let wait = |what: &dyn Fn() -> bool| wait(mtm, what);
     let is_open = || app().with_panel(|p| p.windows().0.isKeyWindow()) == Some(true);
 
     // No key is ever sent unless the test window has the keyboard.
@@ -1072,6 +1195,18 @@ fn settled(mtm: MainThreadMarker) -> f64 {
     (0..80).map(sample).fold(f64::MAX, f64::min)
 }
 
+/// Then macOS never turns to the GPU, and never ends its animations: every opening
+/// leaves a thread behind, which looks like growth.
+fn display_asleep() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> u32;
+    }
+    // SAFETY: they only answer.
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+}
+
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings
 /// and a large one.
 fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
@@ -1116,6 +1251,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         open
     };
     let mut open = 0.0f64;
+    let mut asleep = display_asleep();
     for _ in 0..10 {
         open = open.max(cycle(&mut opening));
     }
@@ -1124,6 +1260,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         open = open.max(cycle(&mut opening));
     }
     let after_forty = settled(mtm);
+    asleep |= display_asleep();
     opening.sort_by(f64::total_cmp);
     println!("     panel open on a picture: {open:.1} MB at most");
     println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
@@ -1131,14 +1268,20 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a large picture was shown every time", pictures.get());
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
+    if asleep {
+        return println!("skip: growth and large panels, which take a display that is on");
+    }
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
 
     // Wide rows with something drawn in them would make macOS turn to the GPU.
-    let panel = Arrangement { width: Some(900), height: Some(900), ..Arrangement::default() };
-    app().apply(Settings { panel, ..app().settings() });
-    let large = cycle(&mut opening);
-    println!("     a large panel, on the same picture: {large:.1} MB");
-    check!(format!("a large panel takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
+    let large_text = Look { lines: 3, text_size: 150, ..Look::default() };
+    for (name, width, look) in [("the widest panel", 10_000, Look::default()), ("large text", 900, large_text)] {
+        let panel = Arrangement { width: Some(width), height: Some(900), ..Arrangement::default() };
+        app().apply(Settings { panel, look, ..app().settings() });
+        let large = cycle(&mut opening);
+        println!("     {name}, on the same picture: {large:.1} MB");
+        check!(format!("{name} takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
+    }
 }
 
 // MARK: Languages
@@ -1221,7 +1364,8 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         app().close_panel();
         // As narrow as it gets, with all of its buttons.
         let narrow = Arrangement { spot: Some((100_000, 100_000)), width: Some(1), height: Some(1) };
-        app().apply(Settings { panel: narrow, ..app().settings() });
+        let largest = Look { text_size: 150, ..Look::default() };
+        app().apply(Settings { panel: narrow, look: largest, ..app().settings() });
         app().open_panel(false);
         for paused in [true, false] {
             app().set_paused(paused);
@@ -1234,7 +1378,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
 
         app().apply(Settings { paste_directly: true, ..app().settings() });
         app().open_settings();
-        for (tab, name) in ["general", "history", "privacy", "about"].iter().enumerate() {
+        for (tab, name) in ["general", "appearance", "history", "privacy", "about"].iter().enumerate() {
             if let Some(p) = app().prefs() {
                 p.select_tab(tab as isize);
                 if tab == 0 {
@@ -1332,6 +1476,22 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     if let Some((main, _)) = app().with_panel(|p| p.windows()) {
         check!("screenshot: panel, another size", shoot(&[main], &dir.join("panel-resized.png")));
     }
+    app().close_panel();
+    let compact = Look { theme: Theme::Light, tint: Tint::Purple, lines: 1, text_size: 100 };
+    let large = Look { theme: Theme::Dark, tint: Tint::Orange, lines: 3, text_size: 130 };
+    for (name, look) in [("compact", compact), ("large", large)] {
+        app().apply(Settings { look, ..before.clone() });
+        app().open_panel(false);
+        spin(mtm, 0.6);
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+            check!(format!("screenshot: panel, {name}"), shoot(&windows, &dir.join(format!("panel-{name}.png"))));
+        }
+        app().close_panel();
+    }
+    app().apply(before.clone());
+    ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    app().apply(Settings { panel, ..before.clone() });
     app().open_settings();
     if let Some(p) = app().prefs() {
         spin(mtm, 0.4);
@@ -1343,7 +1503,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().apply(Settings { paste_directly: false, ..app().settings() });
         p.refresh();
     }
-    for (i, name) in ["general", "history", "privacy", "about"].iter().enumerate() {
+    for (i, name) in ["general", "appearance", "history", "privacy", "about"].iter().enumerate() {
         if let Some(p) = app().prefs() {
             p.select_tab(i as isize);
             spin(mtm, 0.6);

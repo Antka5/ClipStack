@@ -1,6 +1,6 @@
 //! Before a colon and a question mark there is a space that does not break.
 
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 pub const STRINGS: Strings = Strings {
     decimal_comma: true,
@@ -69,6 +69,7 @@ pub const STRINGS: Strings = Strings {
     cancel: "Annuler",
 
     general: "Général",
+    appearance: "Apparence",
     history: "Historique",
     privacy: "Confidentialité",
     about: "À propos",
@@ -118,6 +119,24 @@ pub const STRINGS: Strings = Strings {
         glass: "Verre",
         bubble: "Bulle",
         duet: "Duo",
+    },
+
+    theme: "Thème",
+    as_mac: "Comme le Mac",
+    light: "Clair",
+    dark: "Sombre",
+    color: "Couleur",
+    lines: "Lignes par élément",
+    text_size: "Taille du texte",
+    tints: TintNames {
+        blue: "Bleu",
+        purple: "Violet",
+        pink: "Rose",
+        red: "Rouge",
+        orange: "Orange",
+        yellow: "Jaune",
+        green: "Vert",
+        graphite: "Graphite",
     },
 
     also_save: "Garder aussi",

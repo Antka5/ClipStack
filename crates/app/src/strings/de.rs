@@ -1,6 +1,6 @@
 //! A space that does not break comes before the dots, as in macOS.
 
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 pub const STRINGS: Strings = Strings {
     decimal_comma: true,
@@ -69,6 +69,7 @@ pub const STRINGS: Strings = Strings {
     cancel: "Abbrechen",
 
     general: "Allgemein",
+    appearance: "Darstellung",
     history: "Verlauf",
     privacy: "Datenschutz",
     about: "Info",
@@ -118,6 +119,24 @@ pub const STRINGS: Strings = Strings {
         glass: "Glas",
         bubble: "Blase",
         duet: "Duett",
+    },
+
+    theme: "Design",
+    as_mac: "Wie der Mac",
+    light: "Hell",
+    dark: "Dunkel",
+    color: "Farbe",
+    lines: "Zeilen pro Element",
+    text_size: "Textgröße",
+    tints: TintNames {
+        blue: "Blau",
+        purple: "Lila",
+        pink: "Rosa",
+        red: "Rot",
+        orange: "Orange",
+        yellow: "Gelb",
+        green: "Grün",
+        graphite: "Graphit",
     },
 
     also_save: "Auch sichern",

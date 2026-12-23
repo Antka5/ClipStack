@@ -1,4 +1,4 @@
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 pub const STRINGS: Strings = Strings {
     decimal_comma: false,
@@ -67,6 +67,7 @@ pub const STRINGS: Strings = Strings {
     cancel: "取消",
 
     general: "通用",
+    appearance: "外观",
     history: "历史记录",
     privacy: "隐私",
     about: "关于",
@@ -116,6 +117,24 @@ pub const STRINGS: Strings = Strings {
         glass: "玻璃",
         bubble: "气泡",
         duet: "二重奏",
+    },
+
+    theme: "主题",
+    as_mac: "与 Mac 相同",
+    light: "浅色",
+    dark: "深色",
+    color: "颜色",
+    lines: "每项行数",
+    text_size: "文字大小",
+    tints: TintNames {
+        blue: "蓝色",
+        purple: "紫色",
+        pink: "粉色",
+        red: "红色",
+        orange: "橙色",
+        yellow: "黄色",
+        green: "绿色",
+        graphite: "石墨色",
     },
 
     also_save: "同时存储",

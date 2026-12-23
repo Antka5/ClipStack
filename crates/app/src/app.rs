@@ -9,15 +9,16 @@ use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
 use clipstack_core::store::Thumbnail;
-use clipstack_core::{Arrangement, Capture, Kind, Representation, Retention, Settings, Store, text, uti};
+use clipstack_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
-    NSControlStateValueOn, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK,
-    NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
@@ -250,6 +251,7 @@ impl App {
         let this: Retained<App> = unsafe { msg_send![super(this), init] };
         let this: &'static App = Box::leak(Box::new(this));
         APP.with(|a| a.set(this)).map_err(|_| "already running".to_string())?;
+        this.dress();
         this.purge();
         Ok(this)
     }
@@ -554,11 +556,33 @@ impl App {
         self.ivars().settings.borrow().clone()
     }
 
+    /// Without copying the rest, for those who ask at every row.
+    pub fn look(&self) -> Look {
+        self.ivars().settings.borrow().look
+    }
+
+    /// Light or dark for all of our windows. The menu bar icon follows the menu bar.
+    fn dress(&self) {
+        // SAFETY: the constants are AppKit's own.
+        let name = unsafe {
+            match self.look().theme {
+                Theme::Mac => None,
+                Theme::Light => Some(NSAppearanceNameAqua),
+                Theme::Dark => Some(NSAppearanceNameDarkAqua),
+            }
+        };
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        NSApplication::sharedApplication(self.mtm()).setAppearance(appearance.as_deref());
+    }
+
     pub fn apply(&self, s: Settings) {
         check("cannot save the settings", self.ivars().store.borrow_mut().save_settings(&s));
         let old = self.ivars().settings.replace(s.clone());
         if old.hotkey != s.hotkey {
             self.set_hotkey_enabled(true);
+        }
+        if old.look.theme != s.look.theme {
+            self.dress();
         }
         if Retention::from(&old) != Retention::from(&s) {
             // Not right away: a wrong click must not delete anything. The timer

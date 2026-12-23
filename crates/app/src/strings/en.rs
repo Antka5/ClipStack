@@ -4,7 +4,7 @@
 //! `CFBundleLocalizations` in `Info.plist`. Use the words macOS uses in that
 //! language. The self-test finds the texts that do not fit.
 
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 pub const STRINGS: Strings = Strings {
     // Sizes such as "1.5 MB", and what follows the names in the settings.
@@ -81,6 +81,7 @@ pub const STRINGS: Strings = Strings {
 
     // Settings: the pages.
     general: "General",
+    appearance: "Appearance",
     history: "History",
     privacy: "Privacy",
     about: "About",
@@ -136,6 +137,25 @@ pub const STRINGS: Strings = Strings {
         glass: "Glass",
         bubble: "Bubble",
         duet: "Duet",
+    },
+
+    // Settings, Appearance. "Same as the Mac" is a theme and a color.
+    theme: "Theme",
+    as_mac: "Same as the Mac",
+    light: "Light",
+    dark: "Dark",
+    color: "Color",
+    lines: "Lines per clip",
+    text_size: "Text size",
+    tints: TintNames {
+        blue: "Blue",
+        purple: "Purple",
+        pink: "Pink",
+        red: "Red",
+        orange: "Orange",
+        yellow: "Yellow",
+        green: "Green",
+        graphite: "Graphite",
     },
 
     // Settings, History.

@@ -5,7 +5,7 @@ use crate::app::app;
 use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::strings::{self, tr};
-use crate::views::{self, Flipped, rect};
+use crate::views::{self, Flipped, Sizes, rect};
 use clipstack_core::{Clip, Kind, text, uti};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -168,7 +168,7 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
 }
 
 fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
-    let font = NSFont::systemFontOfSize(12.0);
+    let font = NSFont::systemFontOfSize(12.0 * Sizes::chosen().scale);
     let sample = NSString::from_str(text::prefix(s, 1500));
     let measure = NSTextField::wrappingLabelWithString(&sample, mtm);
     measure.setFont(Some(&font));
