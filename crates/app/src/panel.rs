@@ -56,11 +56,11 @@ enum Section {
 impl Section {
     fn title(self) -> &'static str {
         match self {
-            Section::Pinned => tr("Pinned", "Fissati"),
-            Section::Today => tr("Today", "Oggi"),
-            Section::Yesterday => tr("Yesterday", "Ieri"),
-            Section::Week => tr("Last 7 days", "Ultimi 7 giorni"),
-            Section::Older => tr("Older", "Meno recenti"),
+            Section::Pinned => tr().pinned,
+            Section::Today => tr().today,
+            Section::Yesterday => tr().yesterday,
+            Section::Week => tr().last_week,
+            Section::Older => tr().older,
         }
     }
 }
@@ -321,21 +321,14 @@ impl Panel {
         let page = glass(mtm, &v.window, size);
 
         v.search.setFrame(rect(MARGIN + 2.0, size.height - 38.0, WIDTH - 2.0 * MARGIN - 4.0, 28.0));
-        v.search
-            .setPlaceholderString(Some(&NSString::from_str(tr("Search, or app:safari", "Cerca, oppure app:safari"))));
+        v.search.setPlaceholderString(Some(&NSString::from_str(tr().search)));
         v.search.setFocusRingType(NSFocusRingType::None);
         v.search.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         // SAFETY: the delegate is this object, which outlives its views.
         unsafe { v.search.setDelegate(Some(ProtocolObject::from_ref(self))) };
         page.addSubview(&v.search);
 
-        let names = [
-            tr("All", "Tutto"),
-            tr("Text", "Testo"),
-            tr("Images", "Immagini"),
-            tr("Links", "Link"),
-            tr("Files", "File"),
-        ];
+        let names = [tr().all, tr().text, tr().images, tr().links, tr().files];
         let mut x = MARGIN + 2.0;
         for (i, name) in names.iter().enumerate() {
             // SAFETY: the action exists on this class.
@@ -398,7 +391,7 @@ impl Panel {
 
         v.hint.setFrame(rect(MARGIN + 10.0, 11.0, WIDTH - 100.0, 15.0));
         page.addSubview(&v.hint);
-        let gear = views::icon_button(mtm, "gearshape", tr("Settings", "Impostazioni"), self, sel!(openSettings:));
+        let gear = views::icon_button(mtm, "gearshape", tr().settings, self, sel!(openSettings:));
         gear.setFrame(rect(WIDTH - 36.0, 8.0, 22.0, 22.0));
         page.addSubview(&gear);
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
@@ -520,8 +513,8 @@ impl Panel {
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
         let text = match (none, searching) {
             (false, _) => "",
-            (true, true) => tr("No results", "Nessun risultato"),
-            (true, false) => tr("Copy something to get started", "Copia qualcosa per iniziare"),
+            (true, true) => tr().no_results,
+            (true, false) => tr().nothing_yet,
         };
         v.empty.setStringValue(&NSString::from_str(text));
         v.empty.setHidden(!none);
@@ -531,18 +524,16 @@ impl Panel {
         let v = self.ivars();
         let paused = app().paused();
         let direct = app().settings().paste_directly;
-        let hint = match (paused, direct) {
-            (true, _) => tr("Paused: copies are not saved", "In pausa: le copie non vengono salvate"),
-            (_, true) => tr("↩ paste    ⇧↩ plain text    ⌘P pin", "↩ incolla    ⇧↩ senza formato    ⌘P fissa"),
-            (_, false) => tr("↩ copy    ⇧↩ plain text    ⌘P pin", "↩ copia    ⇧↩ senza formato    ⌘P fissa"),
+        let t = tr();
+        let hint = if paused {
+            t.paused.to_string()
+        } else {
+            let choose = if direct { t.key_paste } else { t.key_copy };
+            format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
         };
-        v.hint.setStringValue(&NSString::from_str(hint));
+        v.hint.setStringValue(&NSString::from_str(&hint));
         if let Some(b) = v.pause.get() {
-            let (name, tip) = if paused {
-                ("play.circle.fill", tr("Resume", "Riprendi"))
-            } else {
-                ("pause.circle", tr("Pause", "Pausa"))
-            };
+            let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
             b.setImage(views::symbol(name, tip).as_deref());
             b.setToolTip(Some(&NSString::from_str(tip)));
         }
@@ -842,31 +833,31 @@ impl Panel {
         };
         let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
         if app().settings().paste_directly {
-            add(tr("Paste", "Incolla"), sel!(pasteClip:));
+            add(tr().paste, sel!(pasteClip:));
             if formatted {
-                add(tr("Paste as plain text", "Incolla senza formato"), sel!(pastePlain:));
+                add(tr().paste_plain, sel!(pastePlain:));
             }
-            add(tr("Copy", "Copia"), sel!(copyClip:));
+            add(tr().copy, sel!(copyClip:));
         } else {
-            add(tr("Copy", "Copia"), sel!(copyClip:));
+            add(tr().copy, sel!(copyClip:));
             if formatted {
                 // Only copies while pasting is off.
-                add(tr("Copy as plain text", "Copia senza formato"), sel!(pastePlain:));
+                add(tr().copy_plain, sel!(pastePlain:));
             }
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(if clip.pinned { tr("Unpin", "Non fissare più") } else { tr("Pin", "Fissa") }, sel!(pinClip:));
+        add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));
         if clip.kind == Kind::Image {
-            add(tr("Save image…", "Salva immagine…"), sel!(saveClip:));
+            add(tr().save_image, sel!(saveClip:));
         }
         if app().source_of(id).is_some() {
-            add(tr("Open page", "Apri pagina"), sel!(openSource:));
+            add(tr().open_page, sel!(openSource:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         if let (Some(_), Some(name)) = (&clip.app_id, &clip.app_name) {
-            add(&format!("{} {name}", tr("Never save from", "Non salvare più da")), sel!(ignoreApp:));
+            add(&(tr().never_save_from)(name), sel!(ignoreApp:));
         }
-        add(tr("Delete", "Elimina"), sel!(deleteClip:));
+        add(tr().delete, sel!(deleteClip:));
     }
 
     // MARK: Preview

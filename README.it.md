@@ -26,6 +26,8 @@ ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto 
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
 - **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.
+- **Dieci lingue:** italiano, inglese, tedesco, spagnolo, francese, portoghese brasiliano, olandese, polacco, giapponese e cinese semplificato. ClipStack segue quella del Mac, oppure la scegli nelle impostazioni.
+- **Chiara e scura**, come il Mac.
 
 ## Installazione
 

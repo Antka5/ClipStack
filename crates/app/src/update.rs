@@ -5,7 +5,7 @@
 //! our memory for good, for something that happens once a day.
 
 use crate::app::{app, come_forward};
-use crate::strings::{italian, tr};
+use crate::strings::tr;
 use crate::system;
 use crate::update_window::UpdateWindow;
 use clipstack_core::{Version, text};
@@ -140,7 +140,7 @@ impl Updates {
                     if let Some(w) = self.window.borrow().as_ref() {
                         w.set_busy(false);
                     }
-                    self.failed(tr("The update was not installed", "L'aggiornamento non è stato installato"), &why);
+                    self.failed(tr().update_not_installed, &why);
                 }
             }
         }
@@ -158,10 +158,7 @@ impl Updates {
                 eprintln!("clipstack: cannot look for updates: {why}");
                 self.not_before.set(system::now() + HOUR);
                 if manual {
-                    self.failed(
-                        tr("ClipStack could not look for updates", "ClipStack non è riuscita a cercare aggiornamenti"),
-                        &why,
-                    );
+                    self.failed(tr().cannot_look, &why);
                 }
             }
         }
@@ -171,12 +168,7 @@ impl Updates {
     pub fn offer(&self, release: Release, place: Option<Place>, manual: bool) {
         if release.version <= current() {
             if manual {
-                let detail = if italian() {
-                    format!("La versione {} è la più recente.", current())
-                } else {
-                    format!("Version {} is the latest one.", current())
-                };
-                self.tell(tr("ClipStack is up to date", "ClipStack è aggiornata"), &detail);
+                self.tell(tr().up_to_date, &(tr().latest_version)(current()));
             }
             return;
         }
@@ -266,8 +258,8 @@ impl Updates {
     /// An error, with the way to get the new version by hand.
     fn failed(&self, title: &str, why: &str) {
         let Some(alert) = self.alert(title, why) else { return };
-        alert.addButtonWithTitle(&NSString::from_str(tr("Open Download Page", "Apri la pagina di download")));
-        alert.addButtonWithTitle(&NSString::from_str(tr("Close", "Chiudi")));
+        alert.addButtonWithTitle(&NSString::from_str(tr().download_page));
+        alert.addButtonWithTitle(&NSString::from_str(tr().close));
         if alert.runModal() == NSAlertFirstButtonReturn {
             open_page();
         }
@@ -312,7 +304,7 @@ fn feed() -> String {
 
 fn latest() -> Result<Release, String> {
     let json = curl(&["--max-time", "30", "--max-filesize", "1000000", &feed()])?;
-    parse(&json).ok_or_else(|| tr("The answer from GitHub is not valid.", "La risposta di GitHub non è valida.").into())
+    parse(&json).ok_or_else(|| tr().bad_answer.into())
 }
 
 /// Reads GitHub's description of a release.
@@ -397,11 +389,7 @@ pub fn work_dir(bundle: &Path) -> Result<PathBuf, String> {
 pub fn replace(zip: &Path, work: &Path, version: Version, place: &Place) -> Result<(), String> {
     let fake = |detail: String| {
         eprintln!("clipstack: update refused: {detail}");
-        tr(
-            "The downloaded file is not a genuine ClipStack update, so it was thrown away.",
-            "Il file scaricato non è un aggiornamento autentico di ClipStack, quindi è stato eliminato.",
-        )
-        .to_string()
+        tr().not_genuine.to_string()
     };
     let unpacked = work.join("new");
     let new = unpacked.join("ClipStack.app");
@@ -422,8 +410,7 @@ pub fn replace(zip: &Path, work: &Path, version: Version, place: &Place) -> Resu
 
     let old = work.join("old.app");
     let refused = |e: std::io::Error| {
-        let why =
-            tr("macOS did not let ClipStack replace itself.", "macOS non ha permesso a ClipStack di sostituirsi.");
+        let why = tr().cannot_replace;
         format!("{why} ({e})")
     };
     std::fs::rename(&place.bundle, &old).map_err(refused)?;

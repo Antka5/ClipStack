@@ -4,7 +4,7 @@
 use crate::app::app;
 use crate::images;
 use crate::panel::{Panel, glass, picture};
-use crate::strings::{italian, tr};
+use crate::strings::{self, tr};
 use crate::views::{self, Flipped, rect};
 use clipstack_core::{Clip, Kind, text, uti};
 use objc2::rc::Retained;
@@ -88,6 +88,11 @@ impl Preview {
             b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
             b.sizeToFit();
             let w = b.frame().size.width;
+            // In some languages three buttons are too many for one line.
+            if x > PAD && x + w > WIDTH - PAD {
+                x = PAD;
+                y += 24.0;
+            }
             b.setFrame(rect(x, y, w, 20.0));
             x += w + 4.0;
             page.addSubview(&b);
@@ -169,42 +174,42 @@ fn paths(id: i64) -> Vec<String> {
 fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(app) = &c.app_name {
-        out.push((tr("App", "App"), app.clone()));
+        out.push((tr().app, app.clone()));
     }
     if let Some(site) = c.source_url.as_deref().and_then(text::host) {
-        out.push((tr("From", "Da"), site.to_string()));
+        out.push((tr().from, site.to_string()));
     }
-    out.push((tr("Copied", "Copiato"), views::full_date(c.last_at)));
+    out.push((tr().copied, views::full_date(c.last_at)));
     if c.copies > 1 {
-        out.push((tr("First time", "Prima volta"), views::full_date(c.first_at)));
-        out.push((tr("Copies", "Copie"), c.copies.to_string()));
+        out.push((tr().first_time, views::full_date(c.first_at)));
+        out.push((tr().copies, c.copies.to_string()));
     }
     if let Some((w, h)) = c.size {
-        out.push((tr("Dimensions", "Dimensioni"), format!("{w} × {h}")));
+        out.push((tr().dimensions, format!("{w} × {h}")));
     }
     if c.kind != Kind::File {
-        out.push((tr("Size", "Peso"), text::bytes(c.bytes, italian())));
+        out.push((tr().size, strings::bytes(c.bytes)));
     }
     out
 }
 
 fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
-    let mut out = vec![(if c.pinned { tr("Unpin", "Non fissare") } else { tr("Pin", "Fissa") }, sel!(pinClip:))];
+    let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     match c.kind {
-        Kind::Image => out.push((tr("Save…", "Salva…"), sel!(saveClip:))),
+        Kind::Image => out.push((tr().save, sel!(saveClip:))),
         Kind::Text => {
             let formatted = app()
                 .store()
                 .representations(c.id)
                 .is_ok_and(|r| r.iter().any(|r| r.uti == uti::HTML || r.uti == uti::RTF));
             if formatted {
-                out.push((tr("Plain text", "Senza formato"), sel!(pastePlain:)));
+                out.push((tr().plain_text, sel!(pastePlain:)));
             }
         }
         _ => {}
     }
     if c.kind == Kind::Link || c.source_url.is_some() {
-        out.push((tr("Open page", "Apri pagina"), sel!(openSource:)));
+        out.push((tr().open_page, sel!(openSource:)));
     }
     out
 }

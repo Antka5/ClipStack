@@ -35,6 +35,8 @@ jobs:
       - run: cargo build --release --locked -p clipstack --features self-test
       - name: Behaviour
         run: target/release/clipstack --self-test --visible screenshots
+      - name: Languages
+        run: target/release/clipstack --self-test --visible --languages screenshots/languages
       - name: Memory
         run: target/release/clipstack --self-test --visible --memory
       # The real certificate is only for releases. This one lasts a day and shows

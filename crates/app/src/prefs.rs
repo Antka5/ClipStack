@@ -2,10 +2,10 @@
 
 use crate::app::{app, ask_for_notifications};
 use crate::sounds;
-use crate::strings::{italian, tr};
+use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::views::{self, rect};
-use clipstack_core::{Hotkey, PanelPosition, Settings, settings::modifier, text};
+use clipstack_core::{Hotkey, PanelPosition, Settings, settings::modifier};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -19,7 +19,8 @@ use objc2_app_kit::{
     NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
+    ns_string,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -39,24 +40,25 @@ const SPACE: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
 
 fn days_name(days: u32) -> &'static str {
     match days {
-        1 => tr("1 day", "1 giorno"),
-        7 => tr("1 week", "1 settimana"),
-        30 => tr("1 month", "1 mese"),
-        90 => tr("3 months", "3 mesi"),
-        180 => tr("6 months", "6 mesi"),
-        365 => tr("1 year", "1 anno"),
-        _ => tr("Forever", "Per sempre"),
+        1 => tr().one_day,
+        7 => tr().one_week,
+        30 => tr().one_month,
+        90 => tr().three_months,
+        180 => tr().six_months,
+        365 => tr().one_year,
+        _ => tr().forever,
     }
 }
 
 fn space_name(mb: u32) -> String {
-    if mb == 0 { tr("No limit", "Nessun limite").into() } else { text::bytes(u64::from(mb) * 1_000_000, italian()) }
+    if mb == 0 { tr().no_limit.into() } else { strings::bytes(u64::from(mb) * 1_000_000) }
 }
 
 /// One control per setting. The tag of each control is its position here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(isize)]
 enum Field {
+    Language,
     Position,
     Paste,
     Flash,
@@ -74,7 +76,8 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 14] = [
+    const ALL: [Field; 15] = [
+        Field::Language,
         Field::Position,
         Field::Paste,
         Field::Flash,
@@ -136,10 +139,7 @@ impl Recorder {
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 160.0, 24.0)] };
         this.setBezelStyle(NSBezelStyle::Push);
-        this.setToolTip(Some(&NSString::from_str(tr(
-            "Click, then press the new shortcut",
-            "Fai clic, poi premi la nuova scorciatoia",
-        ))));
+        this.setToolTip(Some(&NSString::from_str(tr().shortcut_tip)));
         this.describe();
         this.widthAnchor().constraintGreaterThanOrEqualToConstant(150.0).setActive(true);
         this
@@ -152,7 +152,7 @@ impl Recorder {
     fn start(&self) {
         self.ivars().set(true);
         app().set_hotkey_enabled(false);
-        self.setTitle(&NSString::from_str(tr("Press the keys…", "Premi i tasti…")));
+        self.setTitle(&NSString::from_str(tr().press_keys));
         if let Some(w) = self.window() {
             w.makeFirstResponder(Some(self));
         }
@@ -197,10 +197,7 @@ impl Recorder {
         if !app().set_hotkey_enabled(true) {
             app().apply(old);
             let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(tr(
-                "This shortcut is already in use",
-                "Questa scorciatoia è già in uso",
-            )));
+            alert.setMessageText(&NSString::from_str(tr().shortcut_taken));
             alert.runModal();
         }
         self.stop();
@@ -337,20 +334,26 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
+    /// Opens where `old` was and frees it from its window. The texts of a window
+    /// are set when it is built, so a new language takes a new window.
+    pub fn replace(&self, old: &Prefs) {
+        let (new, old) = (&self.ivars().window, &old.ivars().window);
+        let frame = old.frame();
+        new.setFrameTopLeftPoint(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height));
+        self.show();
+        old.setDelegate(None);
+        old.close();
+    }
+
     pub fn refresh(&self) {
         let v = self.ivars();
         if let Ok((count, bytes)) = app().store().usage() {
-            let size = text::bytes(bytes, italian());
-            let s = if italian() { format!("{count} elementi, {size}") } else { format!("{count} clips, {size}") };
+            let s = (tr().clips)(count, &strings::bytes(bytes));
             v.usage.setStringValue(&NSString::from_str(&s));
         }
         let s = app().settings();
         let allowed = system::can_paste(false);
-        v.permission.setStringValue(&NSString::from_str(if allowed {
-            tr("Allowed to paste", "Può incollare")
-        } else {
-            tr("Needs your permission to paste", "Serve il tuo permesso per incollare")
-        }));
+        v.permission.setStringValue(&NSString::from_str(if allowed { tr().may_paste } else { tr().may_not_paste }));
         v.allow.setHidden(allowed);
         v.paste_status.setHidden(!s.paste_directly);
         v.hint.setHidden(!s.paste_directly || allowed);
@@ -386,10 +389,10 @@ impl Prefs {
         let tabs = NSTabViewController::new(mtm);
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
         for (name, icon, page) in [
-            (tr("General", "Generali"), "gearshape", self.general()),
-            (tr("History", "Cronologia"), "clock.arrow.circlepath", self.history()),
-            (tr("Privacy", "Privacy"), "hand.raised", self.privacy()),
-            (tr("About", "Informazioni"), "info.circle", self.about()),
+            (tr().general, "gearshape", self.general()),
+            (tr().history, "clock.arrow.circlepath", self.history()),
+            (tr().privacy, "hand.raised", self.privacy()),
+            (tr().about, "info.circle", self.about()),
         ] {
             let controller = NSViewController::new(mtm);
             controller.setView(&page);
@@ -413,21 +416,19 @@ impl Prefs {
     fn general(&self) -> Retained<NSView> {
         let mtm = self.mtm();
         let s = app().settings();
+        let names: Vec<String> =
+            [tr().automatic].into_iter().chain(Language::ALL.map(Language::name)).map(String::from).collect();
+        let language = self.popup(Field::Language, &names, strings::choice().map_or(0, |l| l as usize + 1));
         let recorder = Recorder::new(mtm);
         let position = self.popup(
             Field::Position,
-            &[
-                tr("At the mouse pointer", "Vicino al puntatore").into(),
-                tr("Under the menu bar icon", "Sotto l'icona nella barra").into(),
-                tr("In the middle of the screen", "Al centro dello schermo").into(),
-            ],
+            &[tr().at_pointer.into(), tr().under_icon.into(), tr().in_the_middle.into()],
             s.position as usize,
         );
-        let paste =
-            self.checkbox(Field::Paste, tr("Paste into the active app", "Incolla nell'app attiva"), s.paste_directly);
+        let paste = self.checkbox(Field::Paste, tr().paste_directly, s.paste_directly);
 
         let v = self.ivars();
-        v.allow.setTitle(&NSString::from_str(tr("Allow…", "Consenti…")));
+        v.allow.setTitle(&NSString::from_str(tr().allow));
         v.allow.setBezelStyle(NSBezelStyle::Push);
         v.allow.setControlSize(NSControlSize::Small);
         v.allow.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -438,10 +439,7 @@ impl Prefs {
         }
         v.paste_status.addArrangedSubview(&v.permission);
         v.paste_status.addArrangedSubview(&v.allow);
-        v.hint.setStringValue(&NSString::from_str(tr(
-            "Opens System Settings. If ClipStack is not in the list, press + and choose it.",
-            "Apre Impostazioni di Sistema. Se ClipStack non è nell'elenco, premi + e scegli l'app.",
-        )));
+        v.hint.setStringValue(&NSString::from_str(tr().allow_note));
         style_note(&v.hint, 250.0);
         let pasting = NSStackView::new(mtm);
         pasting.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -451,26 +449,27 @@ impl Prefs {
             pasting.addArrangedSubview(view);
         }
 
-        let flash = self.checkbox(Field::Flash, tr("Blink the menu bar icon", "Fai lampeggiare l'icona"), s.flash_icon);
-        let sound = self.checkbox(Field::Sound, tr("Play a sound", "Riproduci un suono"), s.sound);
+        let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
+        let sound = self.checkbox(Field::Sound, tr().play_sound, s.sound);
         let which = self.sound_menu(sounds::position(&s.sound_name));
         let sounding = NSStackView::new(mtm);
         sounding.setAlignment(NSLayoutAttribute::FirstBaseline);
         sounding.addArrangedSubview(&sound);
         sounding.addArrangedSubview(&which);
         let _ = v.sounds.set(which);
-        let notify = self.checkbox(Field::Notify, tr("Show a notification", "Mostra una notifica"), s.notify);
+        let notify = self.checkbox(Field::Notify, tr().notify, s.notify);
         // SAFETY: reading the status of our own login item.
         let at_login = unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled;
-        let login = self.checkbox(Field::Login, tr("Open at login", "Apri all'avvio del Mac"), at_login);
+        let login = self.checkbox(Field::Login, tr().open_at_login, at_login);
         self.page(&[
-            (tr("Shortcut", "Scorciatoia"), &recorder),
-            (tr("Open", "Apri"), &position),
-            (tr("On selection", "Alla scelta"), &pasting),
-            (tr("On copy", "Alla copia"), &flash),
+            (tr().language, &language),
+            (tr().shortcut, &recorder),
+            (tr().open, &position),
+            (tr().on_selection, &pasting),
+            (tr().on_copy, &flash),
             ("", &sounding),
             ("", &notify),
-            (tr("Startup", "Avvio"), &login),
+            (tr().startup, &login),
         ])
     }
 
@@ -483,23 +482,20 @@ impl Prefs {
         let spaces: Vec<String> = SPACE.iter().map(|m| space_name(*m)).collect();
         let space =
             self.popup(Field::Space, &spaces, SPACE.iter().position(|m| *m == s.max_mb).unwrap_or(SPACE.len() - 1));
-        let images = self.checkbox(Field::Images, tr("Images", "Immagini"), s.save_images);
-        let files = self.checkbox(Field::Files, tr("Files", "File"), s.save_files);
-        let clear = self.button(tr("Clear…", "Svuota…"), sel!(clear:));
-        let note = tr(
-            "New limits apply after a few minutes. Pinned clips are always kept.",
-            "I nuovi limiti valgono dopo qualche minuto. Gli elementi fissati restano sempre.",
-        );
+        let images = self.checkbox(Field::Images, tr().images, s.save_images);
+        let files = self.checkbox(Field::Files, tr().files, s.save_files);
+        let clear = self.button(tr().clear_button, sel!(clear:));
+        let note = tr().limits_note;
         let note = self.note(note, 250.0);
         self.page(&[
-            (tr("Also save", "Salva anche"), &images),
+            (tr().also_save, &images),
             ("", &files),
-            (tr("Keep text for", "Conserva il testo"), &days(Field::TextDays, s.text_days)),
-            (tr("Keep images for", "Conserva le immagini"), &days(Field::ImageDays, s.image_days)),
-            (tr("Keep files for", "Conserva i file"), &days(Field::FileDays, s.file_days)),
-            (tr("Use at most", "Usa al massimo"), &space),
+            (tr().keep_text, &days(Field::TextDays, s.text_days)),
+            (tr().keep_images, &days(Field::ImageDays, s.image_days)),
+            (tr().keep_files, &days(Field::FileDays, s.file_days)),
+            (tr().use_at_most, &space),
             ("", &note),
-            (tr("In use", "In uso"), &self.ivars().usage),
+            (tr().in_use, &self.ivars().usage),
             ("", &clear),
         ])
     }
@@ -525,14 +521,11 @@ impl Prefs {
         scroll.heightAnchor().constraintEqualToConstant(150.0).setActive(true);
 
         let buttons = NSStackView::new(mtm);
-        buttons.addArrangedSubview(&self.button(tr("Add…", "Aggiungi…"), sel!(addApp:)));
-        buttons.addArrangedSubview(&self.button(tr("Remove", "Rimuovi"), sel!(removeApp:)));
-        let note = tr(
-            "Content marked as confidential by password managers is never saved, whatever the app.",
-            "I contenuti che i gestori di password segnano come riservati non vengono mai salvati, da qualunque app.",
-        );
+        buttons.addArrangedSubview(&self.button(tr().add, sel!(addApp:)));
+        buttons.addArrangedSubview(&self.button(tr().remove, sel!(removeApp:)));
+        let note = tr().confidential_note;
         let note = self.note(note, 290.0);
-        self.page(&[(tr("Never save from", "Non salvare da"), &scroll), ("", &buttons), ("", &note)])
+        self.page(&[(tr().ignored_apps, &scroll), ("", &buttons), ("", &note)])
     }
 
     fn about(&self) -> Retained<NSView> {
@@ -545,11 +538,11 @@ impl Prefs {
         icon.heightAnchor().constraintEqualToConstant(96.0).setActive(true);
         let name = views::label(mtm, "ClipStack", 20.0, &NSColor::labelColor());
         name.setFont(Some(&NSFont::boldSystemFontOfSize(20.0)));
-        let version = format!("{} {}", tr("Version", "Versione"), env!("CARGO_PKG_VERSION"));
+        let version = format!("{} {}", tr().version, env!("CARGO_PKG_VERSION"));
         let version = views::label(mtm, &version, 12.0, &NSColor::secondaryLabelColor());
-        let link = self.button(tr("Code on GitHub", "Codice su GitHub"), sel!(openRepository:));
-        let check = self.button(tr("Check for Updates…", "Cerca aggiornamenti…"), sel!(checkUpdates:));
-        let daily = tr("Check for updates automatically", "Cerca aggiornamenti in automatico");
+        let link = self.button(tr().code, sel!(openRepository:));
+        let check = self.button(tr().look_for_updates, sel!(checkUpdates:));
+        let daily = tr().daily_check;
         let daily = self.checkbox(Field::Updates, daily, app().settings().check_updates);
         for v in [&**icon as &NSView, &name, &version, &check, &daily, &link] {
             stack.addArrangedSubview(v);
@@ -568,7 +561,7 @@ impl Prefs {
         let cells: Vec<Retained<NSArray<NSView>>> = rows
             .iter()
             .map(|(name, control)| {
-                let name = if name.is_empty() { String::new() } else { format!("{name}:") };
+                let name = if name.is_empty() { String::new() } else { format!("{name}{}", tr().colon) };
                 let l = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
                 views::views(&[&l, control])
             })
@@ -674,6 +667,10 @@ impl Prefs {
         let index = sender.downcast_ref::<NSPopUpButton>().map_or(0, |p| p.indexOfSelectedItem().max(0) as usize);
         let mut s = app().settings();
         match field {
+            Field::Language => {
+                let choice = index.checked_sub(1).and_then(|i| Language::ALL.get(i).copied());
+                return app().set_language(choice);
+            }
             Field::Position => {
                 s.position = [PanelPosition::Cursor, PanelPosition::MenuBar, PanelPosition::Center][index.min(2)];
             }
@@ -717,7 +714,7 @@ impl Prefs {
         if let Err(e) = result {
             control.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
             let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(tr("macOS refused the change", "macOS ha rifiutato la modifica")));
+            alert.setMessageText(&NSString::from_str(tr().change_refused));
             alert.setInformativeText(&e.localizedDescription());
             alert.runModal();
         }
@@ -801,6 +798,24 @@ impl Prefs {
         let daily = self.checkbox(Field::Updates, "", true);
         // SAFETY: a click with no sender is allowed.
         unsafe { daily.performClick(None) };
+    }
+
+    /// Looks as if macOS had not given the permission to paste yet.
+    #[cfg(feature = "self-test")]
+    pub fn show_not_allowed(&self) {
+        let v = self.ivars();
+        v.permission.setStringValue(&NSString::from_str(tr().may_not_paste));
+        v.allow.setHidden(false);
+        v.hint.setHidden(false);
+        self.fit_general();
+    }
+
+    /// 0 is "automatic".
+    #[cfg(feature = "self-test")]
+    pub fn choose_language(&self, index: isize) {
+        let names = vec![String::new(); Language::ALL.len() + 1];
+        let menu = self.popup(Field::Language, &names, index as usize);
+        self.change(&menu);
     }
 
     #[cfg(feature = "self-test")]

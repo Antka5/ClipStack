@@ -24,6 +24,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Sounds are generated, not recorded.** `scripts/make-sounds.py` builds them from scratch, so there are no licenses to track and anyone can change them. They are short files inside the binary, about 280 KB in all, and only the last one played stays in memory.
 
+**Languages are part of the code, and macOS keeps the choice.** Each language is a constant with the same fields, so a missing text is a compile error and no file is read at launch. The choice is saved as `AppleLanguages` in the preferences of the app, where System Settings puts the language of a single app: the two always agree, and from the next launch dates and the system's own dialogs follow too. The texts of ClipStack change right away, because its windows are built every time they open.
+
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.

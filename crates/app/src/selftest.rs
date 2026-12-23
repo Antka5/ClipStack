@@ -2,6 +2,8 @@
 //! pasteboard, a temporary history, no hotkey and no synthetic keys.
 //!
 //! `--self-test DIR` checks behaviour and saves screenshots in DIR.
+//! `--self-test --languages DIR` looks for texts that do not fit, in every
+//! language, and saves every window in DIR.
 //! `--self-test --memory` measures memory with a thousand clips.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
@@ -16,17 +18,19 @@ use crate::app::{App, app};
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
 use crate::sounds;
+use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
+use crate::views::ClipCell;
 use clipstack_core::{Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
+    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSWindow, NSWindowStyleMask,
+    NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -99,19 +103,23 @@ pub fn run(mtm: MainThreadMarker) {
     let board =
         NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("clipstack-self-test-{}", std::process::id())));
     App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
+    let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
+    if let Some(shots) = &shots {
+        std::fs::create_dir_all(shots).expect("screenshot folder");
+    }
     if memory {
         measure(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
         real_keys(mtm, &board);
+    } else if has("--languages") {
+        languages(mtm, &board, shots.as_deref());
     } else {
-        let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
         behaviour(mtm, &board, &dir);
         updates(mtm, &dir);
         replacing(&dir);
         if let Some(shots) = shots {
-            std::fs::create_dir_all(&shots).expect("screenshot folder");
             screenshots(mtm, &board, &shots);
         }
     }
@@ -790,6 +798,140 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
+}
+
+// MARK: Languages
+
+/// The texts of a window that are cut short or stick out of it.
+fn cut(window: &NSWindow) -> Vec<String> {
+    fn visit(view: &NSView, width: f64, out: &mut Vec<String>) {
+        // The contents of a clip may be long: they are cut on purpose.
+        if view.isHidden() || view.downcast_ref::<ClipCell>().is_some() {
+            return;
+        }
+        let (size, wanted) = (view.frame().size, view.intrinsicContentSize());
+        let label = view.downcast_ref::<NSTextField>();
+        let text = label
+            .map(|l| l.stringValue())
+            .or_else(|| view.downcast_ref::<NSButton>().map(|b| b.title()))
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(text) = text {
+            let on_window = view.convertRect_toView(view.bounds(), None);
+            let (left, right) = (on_window.origin.x, on_window.origin.x + on_window.size.width);
+            let short = match label.filter(|l| l.cell().is_some_and(|c| c.wraps())) {
+                Some(l) => l.sizeThatFits(NSSize::new(size.width, 10_000.0)).height > size.height + 1.0,
+                None => wanted.width > size.width + 1.0,
+            };
+            if short || left < 0.0 || right > width {
+                out.push(format!("\"{text}\" ({:.0} of {:.0}, {left:.0} to {right:.0})", size.width, wanted.width));
+            }
+        }
+        view.subviews().iter().for_each(|v| visit(&v, width, out));
+    }
+    let mut out = Vec::new();
+    if let Some(page) = window.contentView() {
+        page.layoutSubtreeIfNeeded();
+        visit(&page, page.frame().size.width, &mut out);
+    }
+    out
+}
+
+fn says(view: &NSView, text: &str) -> bool {
+    view.downcast_ref::<NSTextField>().is_some_and(|l| l.stringValue().to_string() == text)
+        || view.subviews().iter().any(|v| says(&v, text))
+}
+
+/// Opens every window in every language. With `dir` it also saves them.
+fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    // The clip with the most facts and buttons: pinned, formatted, from a page.
+    let page = b"https://example.com/a";
+    for _ in 0..2 {
+        let clip: Item = &[(uti::TEXT, b"Testo"), (uti::HTML, b"<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
+        copy(mtm, board, "Safari", &[clip]);
+    }
+    let id = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    app().toggle_pin(id);
+    let before = strings::language();
+    for l in Language::ALL {
+        let mut wrong = Vec::new();
+        let mut look = |windows: &[Retained<NSWindow>], name: &str| {
+            wrong.extend(windows.iter().flat_map(|w| cut(w)));
+            if let Some(dir) = dir {
+                shoot(windows, &dir.join(format!("{}-{name}.png", l.code())));
+            }
+        };
+        app().set_language(Some(l));
+        app().open_panel(false);
+        spin(mtm, 0.15);
+        for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
+            app().apply(Settings { paste_directly, ..app().settings() });
+            app().set_paused(paused);
+            app().with_panel(|p| p.update_footer());
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                look(&windows, if paused { "paused" } else { "panel" });
+            }
+        }
+        app().close_panel();
+
+        app().apply(Settings { paste_directly: true, ..app().settings() });
+        app().open_settings();
+        for (tab, name) in ["general", "history", "privacy", "about"].iter().enumerate() {
+            if let Some(p) = app().prefs() {
+                p.select_tab(tab as isize);
+                if tab == 0 {
+                    p.show_not_allowed();
+                }
+                spin(mtm, 0.3);
+                look(&[p.window()], name);
+            }
+        }
+        if let Some(p) = app().prefs() {
+            p.window().close();
+        }
+        app().apply(Settings::default());
+
+        for place in [None, Some(Place::trusting(Path::new("/Applications/ClipStack.app"), ""))] {
+            app().updates().offer(release("99.0.0"), place, true);
+            if let Some(w) = app().updates().window() {
+                spin(mtm, 0.1);
+                look(&[w.window()], "update");
+                w.set_busy(true);
+                look(&[w.window()], "busy");
+            }
+            app().updates().close();
+        }
+        spin(mtm, 0.05);
+        check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
+    }
+
+    // The menu in the settings changes the texts right away.
+    app().set_language(Some(Language::English));
+    app().open_settings();
+    let place = app().prefs().map(|p| p.window().frame().origin);
+    if let Some(p) = app().prefs() {
+        p.choose_language(Language::Japanese as isize + 1);
+    }
+    spin(mtm, 0.1);
+    check!("choosing a language changes the texts", tr().settings == "設定");
+    let window = app().prefs().map(|p| p.window());
+    let page = window.as_ref().filter(|w| w.isVisible()).and_then(|w| w.contentView());
+    check!("and the open window", page.is_some_and(|p| says(&p, "言語:")));
+    check!("which stays where it was", window.map(|w| w.frame().origin.x) == place.map(|p| p.x));
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.6);
+    // Kept under the name of this program, far from the settings of the real app.
+    strings::remember(Some(Language::Polish));
+    strings::speak(None);
+    let kept = strings::choice() == Some(Language::Polish) && strings::language() == Language::Polish;
+    strings::remember(None);
+    check!("the choice is kept, and can be taken back", kept && strings::choice().is_none());
+    app().set_language(Some(before));
 }
 
 // MARK: Screenshots
