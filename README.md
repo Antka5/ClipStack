@@ -65,7 +65,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | --- | --- |
 | ⇧⌘C | Open or close ClipStack. You can change it in the settings |
 | ↑ ↓ | Move |
-| ↩ | Copy, or paste if you turned that on |
+| ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
 | ⌘↩ or ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
