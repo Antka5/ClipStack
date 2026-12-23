@@ -22,6 +22,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Updates are checked by signature, not by where they come from.** The app asks GitHub for the latest release, downloads the zip and accepts it only if it is signed with the same certificate as the running copy, has the announced version and is intact. Then it moves the old bundle away, puts the new one in its place and restarts. `curl`, `ditto`, `codesign` and `plutil`, all part of macOS, do the work in short separate processes, because the networking frameworks would stay in the app's memory for good. The daily check never takes the keyboard: someone may be typing, and Return would install the update.
 
+**Sounds are generated, not recorded.** `scripts/make-sounds.py` builds them from scratch, so there are no licenses to track and anyone can change them. They are short files inside the binary, about 280 KB in all, and only the last one played stays in memory.
+
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.

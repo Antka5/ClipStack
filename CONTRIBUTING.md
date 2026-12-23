@@ -13,6 +13,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
+| `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 
@@ -38,9 +39,12 @@ target/release/clipstack --self-test --memory      # memory limits
 target/release/clipstack --self-test --keys        # real key presses, needs Accessibility
 ```
 
-`./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes.
+The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
-The self-tests use a private pasteboard and a temporary history, so they never touch your own. Windows appear on screen for a few seconds. CI runs everything except `--keys`.
+- `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
+- `--keys` always needs the screen and the keyboard for a few seconds, and CI does not run it.
+
+`./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
 
 Interface text goes through `tr("English", "Italiano")`: please fill in both.
 

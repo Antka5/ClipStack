@@ -1,6 +1,7 @@
 //! The settings window. Like the panel, it exists only while it is open.
 
 use crate::app::{app, ask_for_notifications};
+use crate::sounds;
 use crate::strings::{italian, tr};
 use crate::system;
 use crate::views::{self, rect};
@@ -11,9 +12,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont, NSGridCellPlacement,
-    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSModalResponseOK, NSOpenPanel,
-    NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem,
-    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
+    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle,
+    NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
     NSWorkspace,
 };
@@ -60,6 +61,7 @@ enum Field {
     Paste,
     Flash,
     Sound,
+    SoundName,
     Notify,
     Login,
     TextDays,
@@ -72,11 +74,12 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 13] = [
+    const ALL: [Field; 14] = [
         Field::Position,
         Field::Paste,
         Field::Flash,
         Field::Sound,
+        Field::SoundName,
         Field::Notify,
         Field::Login,
         Field::TextDays,
@@ -216,6 +219,8 @@ pub struct Ivars {
     hint: Retained<NSTextField>,
     /// Permission and button, shown only to those who want ClipStack to paste.
     paste_status: Retained<NSStackView>,
+    /// Which sound to play, enabled only when there is one to play.
+    sounds: OnceCell<Retained<NSPopUpButton>>,
     apps: RefCell<Vec<String>>,
     _tabs: OnceCell<Retained<NSTabViewController>>,
 }
@@ -317,6 +322,7 @@ impl Prefs {
             allow: NSButton::new(mtm),
             hint: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             paste_status: NSStackView::new(mtm),
+            sounds: OnceCell::new(),
             apps: RefCell::default(),
             _tabs: OnceCell::new(),
         });
@@ -328,7 +334,7 @@ impl Prefs {
 
     pub fn show(&self) {
         self.refresh();
-        self.ivars().window.makeKeyAndOrderFront(None);
+        crate::app::present(&self.ivars().window, true);
     }
 
     pub fn refresh(&self) {
@@ -348,6 +354,9 @@ impl Prefs {
         v.allow.setHidden(allowed);
         v.paste_status.setHidden(!s.paste_directly);
         v.hint.setHidden(!s.paste_directly || allowed);
+        if let Some(sounds) = v.sounds.get() {
+            sounds.setEnabled(s.sound);
+        }
         self.fit_general();
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
@@ -444,6 +453,12 @@ impl Prefs {
 
         let flash = self.checkbox(Field::Flash, tr("Blink the menu bar icon", "Fai lampeggiare l'icona"), s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr("Play a sound", "Riproduci un suono"), s.sound);
+        let which = self.sound_menu(sounds::position(&s.sound_name));
+        let sounding = NSStackView::new(mtm);
+        sounding.setAlignment(NSLayoutAttribute::FirstBaseline);
+        sounding.addArrangedSubview(&sound);
+        sounding.addArrangedSubview(&which);
+        let _ = v.sounds.set(which);
         let notify = self.checkbox(Field::Notify, tr("Show a notification", "Mostra una notifica"), s.notify);
         // SAFETY: reading the status of our own login item.
         let at_login = unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled;
@@ -453,7 +468,7 @@ impl Prefs {
             (tr("Open", "Apri"), &position),
             (tr("On selection", "Alla scelta"), &pasting),
             (tr("On copy", "Alla copia"), &flash),
-            ("", &sound),
+            ("", &sounding),
             ("", &notify),
             (tr("Startup", "Avvio"), &login),
         ])
@@ -630,6 +645,25 @@ impl Prefs {
         p
     }
 
+    /// Titles take a place in the menu too, so each sound carries its own position as a tag.
+    fn sound_menu(&self, selected: usize) -> Retained<NSPopUpButton> {
+        let names: Vec<String> = sounds::ALL.iter().map(|s| s.name().to_string()).collect();
+        let p = self.popup(Field::SoundName, &names, selected);
+        for i in 0..p.numberOfItems() {
+            if let Some(item) = p.itemAtIndex(i) {
+                item.setTag(i);
+            }
+        }
+        if let Some(menu) = p.menu() {
+            // From the last, or each title would move the places of the next ones.
+            for (at, title) in sounds::titles().rev() {
+                let title = NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(title), self.mtm());
+                menu.insertItem_atIndex(&title, at as NSInteger);
+            }
+        }
+        p
+    }
+
     // MARK: Changes
 
     fn change(&self, sender: &AnyObject) {
@@ -646,6 +680,11 @@ impl Prefs {
             Field::Paste => s.paste_directly = on,
             Field::Flash => s.flash_icon = on,
             Field::Sound => s.sound = on,
+            Field::SoundName => {
+                let tag = sender.downcast_ref::<NSPopUpButton>().map_or(0, |p| p.selectedTag());
+                let Some(sound) = sounds::ALL.get(tag as usize) else { return };
+                s.sound_name = sound.id.into();
+            }
             Field::Notify => {
                 s.notify = on;
                 if on {
@@ -661,7 +700,11 @@ impl Prefs {
             Field::Files => s.save_files = on,
             Field::Updates => s.check_updates = on,
         }
+        let heard = matches!(field, Field::Sound | Field::SoundName) && s.sound;
         app().apply(s);
+        if heard {
+            app().play_sound();
+        }
         self.refresh();
     }
 
@@ -730,6 +773,27 @@ impl Prefs {
         allow.setHidden(false);
         // SAFETY: a click with no sender is allowed.
         unsafe { allow.performClick(None) };
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn click_sound(&self, on: bool) {
+        let sound = self.checkbox(Field::Sound, "", !on);
+        // SAFETY: a click with no sender is allowed.
+        unsafe { sound.performClick(None) };
+    }
+
+    /// Chooses from the menu without opening it, which would wait for a real click.
+    #[cfg(feature = "self-test")]
+    pub fn choose_sound(&self, index: usize) {
+        if let Some(menu) = self.ivars().sounds.get() {
+            menu.selectItemWithTag(index as NSInteger);
+            self.change(menu);
+        }
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn can_choose_sound(&self) -> bool {
+        self.ivars().sounds.get().is_some_and(|m| m.isEnabled())
     }
 
     #[cfg(feature = "self-test")]

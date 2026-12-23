@@ -38,7 +38,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Images** can be dragged into other apps or saved as files.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
-- **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default.
+- **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **English and Italian**, light and dark.
 

@@ -104,7 +104,7 @@ impl Preview {
         self.window.setFrame_display(rect(x, top - height, WIDTH, height), false);
         self.glass.addSubview(&page);
         self.window.invalidateShadow();
-        self.window.orderFront(None);
+        crate::app::present(&self.window, false);
     }
 }
 

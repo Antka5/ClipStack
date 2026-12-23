@@ -8,9 +8,14 @@
 //! `--self-test --keys` presses real keys: the global shortcut, Return and the
 //! resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
+//!
+//! Windows stay behind the desktop picture, except with `--keys` and `--demo`.
+//! Add `--visible` to see them.
 
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
+use crate::prefs::Prefs;
+use crate::sounds;
 use crate::system;
 use crate::update::{self, Place, Release};
 use clipstack_core::{Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
@@ -37,6 +42,7 @@ const MAX_GROWTH_MB: f64 = 3.0;
 
 thread_local! {
     static FAILED: Cell<u32> = const { Cell::new(0) };
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 macro_rules! check {
@@ -49,10 +55,32 @@ macro_rules! check {
     }};
 }
 
+/// Shows a window behind the desktop picture and without the keyboard, so that
+/// people can keep working while the tests run. It is drawn all the same, which
+/// memory figures and screenshots need. False when windows are to be seen.
+pub fn hide(window: &NSWindow) -> bool {
+    const DESKTOP: i32 = 2;
+    /// The picture itself is a couple of levels below the one named after it.
+    const BELOW_PICTURE: isize = 10;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowLevelForKey(key: i32) -> i32;
+    }
+    let hidden = HIDDEN.with(Cell::get);
+    if hidden {
+        // SAFETY: looks up a constant.
+        window.setLevel(unsafe { CGWindowLevelForKey(DESKTOP) } as isize - BELOW_PICTURE);
+        window.setIgnoresMouseEvents(true);
+        window.orderFrontRegardless();
+    }
+    hidden
+}
+
 pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys) = (has("--memory"), has("--keys"));
+    HIDDEN.with(|h| h.set(!keys && !has("--demo") && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
@@ -384,10 +412,35 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         check!(format!("the permission appears only when pasting is on ({on}, {off})"), on > off + 15.0);
     }
     if let Some(p) = app().prefs() {
+        sounds(&p);
         p.window().close();
     }
     spin(mtm, 0.1);
     check!("settings are freed when closed", app().prefs().is_none());
+}
+
+/// Nothing is heard: the self-tests stop just before playing.
+fn sounds(prefs: &Prefs) {
+    for (i, s) in sounds::ALL.iter().enumerate() {
+        let seconds = s.load().map_or(0.0, |s| s.duration());
+        check!(format!("sound {}: {seconds:.2} s", s.id), seconds > 0.02 && seconds < 2.0);
+        check!("its name is its own", sounds::position(s.id) == i);
+    }
+    check!("an unknown sound becomes the first", sounds::position("from the future") == 0);
+
+    check!("no sound to choose while they are off", !prefs.can_choose_sound() && app().last_sound().is_none());
+    prefs.click_sound(true);
+    check!("turning sounds on plays the current one", app().settings().sound && app().last_sound() == Some("pop"));
+    let mut id = "";
+    let chosen = sounds::ALL.iter().enumerate().all(|(i, s)| {
+        prefs.choose_sound(i);
+        id = s.id;
+        app().settings().sound_name == id && app().last_sound() == Some(id)
+    });
+    check!("choosing a sound saves and plays it", chosen);
+    check!("the menu is on only with the sounds", prefs.can_choose_sound());
+    prefs.click_sound(false);
+    check!("turning them off keeps the choice", !prefs.can_choose_sound() && app().settings().sound_name == id);
 }
 
 // MARK: Updates
@@ -427,7 +480,11 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     u.offer(good.clone(), None, false);
     let seen = window().is_some_and(|w| w.isVisible());
     check!("a new version opens a window", seen);
-    check!("which does not take the keyboard", window().is_some_and(|w| !w.isKeyWindow()));
+    if HIDDEN.with(Cell::get) {
+        println!("skip: hidden windows never take the keyboard");
+    } else {
+        check!("which does not take the keyboard", window().is_some_and(|w| !w.isKeyWindow()));
+    }
     close(1);
     check!("remind me later closes it", window().is_none() && app().settings().skipped_version.is_empty());
     u.offer(good.clone(), None, false);

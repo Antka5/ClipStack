@@ -34,9 +34,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p clipstack --features self-test
       - name: Behaviour
-        run: target/release/clipstack --self-test screenshots
+        run: target/release/clipstack --self-test --visible screenshots
       - name: Memory
-        run: target/release/clipstack --self-test --memory
+        run: target/release/clipstack --self-test --visible --memory
       # The real certificate is only for releases. This one lasts a day and shows
       # that signing works before a tag depends on it.
       - name: Make a throwaway certificate

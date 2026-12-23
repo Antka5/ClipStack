@@ -3,6 +3,7 @@
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
+use crate::sounds;
 use crate::strings::tr;
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
@@ -16,7 +17,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
     NSControlStateValueOn, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK,
     NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
@@ -68,6 +69,8 @@ pub struct Ivars {
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The last sound played. Released any earlier, it would stop halfway.
+    playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
@@ -237,6 +240,7 @@ impl App {
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
             prefs: RefCell::default(),
+            playing: RefCell::default(),
             updates: Updates::new(),
             prepared: channel(),
             pending: Cell::new(0),
@@ -345,10 +349,8 @@ impl App {
             return;
         }
         let s = self.ivars().settings.borrow();
-        if s.sound
-            && let Some(sound) = NSSound::soundNamed(ns_string!("Pop"))
-        {
-            sound.play();
+        if s.sound {
+            self.play_sound();
         }
         if s.notify {
             let body = match kind {
@@ -361,6 +363,23 @@ impl App {
             self.draw_icon(true);
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(unflash:), None, 0.35) };
+        }
+    }
+
+    /// Plays the chosen sound, from the start if it was already playing.
+    pub fn play_sound(&self) {
+        let wanted = &sounds::ALL[sounds::position(&self.ivars().settings.borrow().sound_name)];
+        let mut playing = self.ivars().playing.borrow_mut();
+        if let Some((_, old)) = playing.as_ref() {
+            old.stop();
+        }
+        if playing.as_ref().is_none_or(|(id, _)| *id != wanted.id) {
+            *playing = wanted.load().map(|s| (wanted.id, s));
+        }
+        if let Some((_, sound)) = playing.as_ref()
+            && self.ivars().live
+        {
+            sound.play();
         }
     }
 
@@ -684,6 +703,11 @@ impl App {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn last_sound(&self) -> Option<&'static str> {
+        self.ivars().playing.borrow().as_ref().map(|(id, _)| *id)
+    }
+
+    #[cfg(feature = "self-test")]
     pub fn pastes(&self) -> u32 {
         self.ivars().pastes.get()
     }
@@ -696,6 +720,19 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn pending(&self) -> u32 {
         self.ivars().pending.get()
+    }
+}
+
+/// Shows a window. The self-tests keep theirs out of the way, unless asked not to.
+pub fn present(window: &NSWindow, take_keyboard: bool) {
+    #[cfg(feature = "self-test")]
+    if crate::selftest::hide(window) {
+        return;
+    }
+    if take_keyboard {
+        window.makeKeyAndOrderFront(None);
+    } else {
+        window.orderFrontRegardless();
     }
 }
 
