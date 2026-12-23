@@ -1,0 +1,19 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead. English or Italian.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: ClipStack and macOS versions
+      placeholder: ClipStack 0.1.0, macOS 27.3
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Please check that screenshots do not show private clips.

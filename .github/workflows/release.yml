@@ -1,0 +1,28 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: ./scripts/bundle.sh --universal
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          (cd dist && shasum -a 256 "ClipStack-$version.zip" > "ClipStack-$version.zip.sha256")
+          gh release create "$GITHUB_REF_NAME" --title "ClipStack $version" --notes-file notes.md \
+            "dist/ClipStack-$version.zip" "dist/ClipStack-$version.zip.sha256"

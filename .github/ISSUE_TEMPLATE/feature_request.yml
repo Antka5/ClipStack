@@ -1,0 +1,10 @@
+name: Feature request
+description: Something ClipStack should do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would you like to do
+      description: Describe the situation, not only the solution. English or Italian.
+    validations:
+      required: true
