@@ -840,11 +840,20 @@ impl Panel {
             unsafe { item.setTarget(Some(self)) };
             menu.addItem(&item);
         };
-        add(tr("Paste", "Incolla"), sel!(pasteClip:));
-        if matches!(clip.kind, Kind::Text | Kind::Link) {
-            add(tr("Paste as plain text", "Incolla senza formato"), sel!(pastePlain:));
+        let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
+        if app().settings().paste_directly {
+            add(tr("Paste", "Incolla"), sel!(pasteClip:));
+            if formatted {
+                add(tr("Paste as plain text", "Incolla senza formato"), sel!(pastePlain:));
+            }
+            add(tr("Copy", "Copia"), sel!(copyClip:));
+        } else {
+            add(tr("Copy", "Copia"), sel!(copyClip:));
+            if formatted {
+                // Only copies while pasting is off.
+                add(tr("Copy as plain text", "Copia senza formato"), sel!(pastePlain:));
+            }
         }
-        add(tr("Copy", "Copia"), sel!(copyClip:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         add(if clip.pinned { tr("Unpin", "Non fissare più") } else { tr("Pin", "Fissa") }, sel!(pinClip:));
         if clip.kind == Kind::Image {

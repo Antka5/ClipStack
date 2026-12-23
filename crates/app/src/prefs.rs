@@ -18,13 +18,14 @@ use objc2_app_kit::{
     NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
+    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::cell::{Cell, OnceCell, RefCell};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const PAGE_WIDTH: f64 = 480.0;
+const PAGE_MARGIN: f64 = 22.0;
 
 fn style_note(note: &NSTextField, width: f64) {
     note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -213,6 +214,8 @@ pub struct Ivars {
     permission: Retained<NSTextField>,
     allow: Retained<NSButton>,
     hint: Retained<NSTextField>,
+    /// Permission and button, shown only to those who want ClipStack to paste.
+    paste_status: Retained<NSStackView>,
     apps: RefCell<Vec<String>>,
     _tabs: OnceCell<Retained<NSTabViewController>>,
 }
@@ -313,6 +316,7 @@ impl Prefs {
             permission: views::label(mtm, "", 11.0, &NSColor::secondaryLabelColor()),
             allow: NSButton::new(mtm),
             hint: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
+            paste_status: NSStackView::new(mtm),
             apps: RefCell::default(),
             _tabs: OnceCell::new(),
         });
@@ -342,9 +346,30 @@ impl Prefs {
             tr("Needs your permission to paste", "Serve il tuo permesso per incollare")
         }));
         v.allow.setHidden(allowed);
-        v.hint.setHidden(allowed);
+        v.paste_status.setHidden(!s.paste_directly);
+        v.hint.setHidden(!s.paste_directly || allowed);
+        self.fit_general();
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
+    }
+
+    /// The first page grows when it has a permission to explain.
+    fn fit_general(&self) {
+        let Some(tabs) = self.ivars()._tabs.get() else { return };
+        let general = tabs.tabViewItems().firstObject().and_then(|i| i.viewController(self.mtm()));
+        let Some(controller) = general else { return };
+        // The page itself would answer with the height the window has now.
+        let Some(content) = controller.view().subviews().firstObject() else { return };
+        content.layoutSubtreeIfNeeded();
+        let size = NSSize::new(PAGE_WIDTH, content.fittingSize().height + 2.0 * PAGE_MARGIN);
+        if size.height == controller.preferredContentSize().height {
+            return;
+        }
+        controller.setPreferredContentSize(size);
+        // The tabs follow this size only when switching page.
+        if tabs.selectedTabViewItemIndex() == 0 {
+            self.ivars().window.setContentSize(size);
+        }
     }
 
     fn build(&self) {
@@ -402,22 +427,20 @@ impl Prefs {
             v.allow.setTarget(Some(self));
             v.allow.setAction(Some(sel!(allowPaste:)));
         }
-        let status = NSStackView::new(mtm);
-        status.addArrangedSubview(&v.permission);
-        status.addArrangedSubview(&v.allow);
+        v.paste_status.addArrangedSubview(&v.permission);
+        v.paste_status.addArrangedSubview(&v.allow);
         v.hint.setStringValue(&NSString::from_str(tr(
             "Opens System Settings. If ClipStack is not in the list, press + and choose it.",
             "Apre Impostazioni di Sistema. Se ClipStack non è nell'elenco, premi + e scegli l'app.",
         )));
         style_note(&v.hint, 250.0);
-        // Decides the height of the page, measured before the first refresh.
-        v.hint.setHidden(system::can_paste(false));
-        let permission = NSStackView::new(mtm);
-        permission.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        permission.setAlignment(NSLayoutAttribute::Leading);
-        permission.setSpacing(4.0);
-        permission.addArrangedSubview(&status);
-        permission.addArrangedSubview(&v.hint);
+        let pasting = NSStackView::new(mtm);
+        pasting.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        pasting.setAlignment(NSLayoutAttribute::Leading);
+        pasting.setSpacing(6.0);
+        for view in [&*paste as &NSView, &v.paste_status, &v.hint] {
+            pasting.addArrangedSubview(view);
+        }
 
         let flash = self.checkbox(Field::Flash, tr("Blink the menu bar icon", "Fai lampeggiare l'icona"), s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr("Play a sound", "Riproduci un suono"), s.sound);
@@ -428,8 +451,7 @@ impl Prefs {
         self.page(&[
             (tr("Shortcut", "Scorciatoia"), &recorder),
             (tr("Open", "Apri"), &position),
-            (tr("On selection", "Alla scelta"), &paste),
-            ("", &permission),
+            (tr("On selection", "Alla scelta"), &pasting),
             (tr("On copy", "Alla copia"), &flash),
             ("", &sound),
             ("", &notify),
@@ -558,8 +580,8 @@ impl Prefs {
         let constraints = [
             page.widthAnchor().constraintEqualToConstant(PAGE_WIDTH),
             content.centerXAnchor().constraintEqualToAnchor(&page.centerXAnchor()),
-            content.topAnchor().constraintEqualToAnchor_constant(&page.topAnchor(), 22.0),
-            page.bottomAnchor().constraintEqualToAnchor_constant(&content.bottomAnchor(), 22.0),
+            content.topAnchor().constraintEqualToAnchor_constant(&page.topAnchor(), PAGE_MARGIN),
+            page.bottomAnchor().constraintEqualToAnchor_constant(&content.bottomAnchor(), PAGE_MARGIN),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints));
         page

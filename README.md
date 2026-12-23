@@ -31,7 +31,7 @@ Every pull request repeats this test. It fails if memory grows from one opening 
 - **Search** that ignores case and accents.
 - **Images** can be dragged into other apps or saved as files.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
-- **Paste directly** into the active app, with or without formatting.
+- **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **English and Italian**, light and dark.
@@ -42,7 +42,14 @@ ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 
 1. Download the `.dmg` from the [latest release](https://github.com/Antka5/ClipStack/releases/latest), open it and drag ClipStack onto Applications.
 2. Open ClipStack from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
-3. To paste directly, press **Allow…** in the ClipStack settings. It opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then ask which apps it can control: choose the ones you paste into. Without this permission, ClipStack still copies the clip and you paste with ⌘V.
+
+That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
+
+### Pasting without ⌘V
+
+ClipStack can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. ClipStack only uses it to press ⌘V.
+
+The button opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then let you choose which apps it can control: pick the ones you paste into.
 
 ## Shortcuts
 
@@ -50,10 +57,10 @@ ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 | --- | --- |
 | ⇧⌘C | Open or close ClipStack. You can change it in the settings |
 | ↑ ↓ | Move |
-| ↩ | Paste |
-| ⇧↩ | Paste as plain text |
+| ↩ | Copy, or paste if you turned that on |
+| ⇧↩ | The same, as plain text |
 | ⌘↩ or ⌘C | Copy without pasting |
-| ⌘1 … ⌘9 | Paste one of the first nine clips |
+| ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘P | Pin or unpin |
 | ⌘S | Save the image |

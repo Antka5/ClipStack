@@ -289,6 +289,13 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().with_panel(|p| (0..8).for_each(|row| p.hover(row)));
     check!("the real pointer does not disturb the tests", app().with_panel(|p| p.selected()) == before);
 
+    press(mtm, 36, "\r", none);
+    spin(mtm, 0.1);
+    check!("by default choosing only copies", app().with_panel(|_| ()).is_none() && app().pastes() == 0);
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    app().open_panel(false);
+    spin(mtm, 0.1);
+
     press(mtm, 36, "\r", shift);
     spin(mtm, 0.1);
     let types: Vec<String> = board.types().map(|t| t.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
@@ -361,6 +368,17 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         p.click_allow();
     }
     check!("the button asks for the permission to paste", app().permission_requests() == 1);
+    if let Some(p) = app().prefs() {
+        p.select_tab(0);
+        let height = |on: bool| {
+            app().apply(Settings { paste_directly: on, ..app().settings() });
+            p.refresh();
+            spin(mtm, 0.5);
+            p.window().frame().size.height
+        };
+        let (on, off) = (height(true), height(false));
+        check!(format!("the permission appears only when pasting is on ({on}, {off})"), on > off + 15.0);
+    }
     if let Some(p) = app().prefs() {
         p.window().close();
     }
@@ -571,7 +589,11 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"incollami")]]);
     let all = modifier::CONTROL | modifier::OPTION | modifier::COMMAND;
-    app().apply(Settings { hotkey: Hotkey { key_code: u32::from(K), modifiers: all }, ..Settings::default() });
+    app().apply(Settings {
+        hotkey: Hotkey { key_code: u32::from(K), modifiers: all },
+        paste_directly: true,
+        ..Settings::default()
+    });
     app().go_live();
     autoreleasepool(|_| write_items(board, &[&[(uti::TEXT, b"dal timer")]]));
     let kept = (0..60).any(|_| {
@@ -737,6 +759,14 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
     app().open_settings();
+    if let Some(p) = app().prefs() {
+        app().apply(Settings { paste_directly: true, ..app().settings() });
+        p.refresh();
+        spin(mtm, 0.4);
+        check!("screenshot: pasting on", shoot(&[p.window()], &dir.join("settings-pasting.png")));
+        app().apply(Settings { paste_directly: false, ..app().settings() });
+        p.refresh();
+    }
     for (i, name) in ["general", "history", "privacy", "about"].iter().enumerate() {
         if let Some(p) = app().prefs() {
             p.select_tab(i as isize);
