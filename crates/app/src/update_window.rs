@@ -1,7 +1,7 @@
 //! The window that offers a new version, in the middle of the screen.
 
 use crate::app::app;
-use crate::strings::{italian, tr};
+use crate::strings::tr;
 use crate::update::{self, Release};
 use crate::views::{self, rect};
 use objc2::rc::Retained;
@@ -15,6 +15,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSSize, NSString, ns_string};
 
+/// Grows when the buttons need more, as in some languages.
 const COLUMN_WIDTH: f64 = 400.0;
 const NOTES_HEIGHT: f64 = 130.0;
 
@@ -117,20 +118,14 @@ impl UpdateWindow {
         icon.widthAnchor().constraintEqualToConstant(64.0).setActive(true);
         icon.heightAnchor().constraintEqualToConstant(64.0).setActive(true);
 
-        let title = tr("A new version of ClipStack is available", "È disponibile una nuova versione di ClipStack");
+        let title = tr().new_version;
         let title = views::label(mtm, title, 14.0, &NSColor::labelColor());
         title.setFont(Some(&NSFont::boldSystemFontOfSize(14.0)));
-        let (new, now) = (release.version, update::current());
-        let detail = if italian() {
-            format!("La versione {new} è pronta da installare. Ora hai la {now}.")
-        } else {
-            format!("Version {new} is ready to install. You have {now}.")
-        };
+        let detail = (tr().version_ready)(release.version, update::current());
         let detail = NSTextField::wrappingLabelWithString(&NSString::from_str(&detail), mtm);
 
         let notes = NSTextView::scrollableTextView(mtm);
         notes.setBorderType(NSBorderType::BezelBorder);
-        notes.widthAnchor().constraintEqualToConstant(COLUMN_WIDTH).setActive(true);
         notes.heightAnchor().constraintEqualToConstant(NOTES_HEIGHT).setActive(true);
         if let Some(t) = notes.documentView().and_then(|d| d.downcast::<NSTextView>().ok()) {
             t.setString(&NSString::from_str(&release.notes));
@@ -140,26 +135,18 @@ impl UpdateWindow {
             t.setTextContainerInset(NSSize::new(4.0, 6.0));
         }
 
-        let install = if can_install {
-            tr("Install Update", "Installa")
-        } else {
-            tr("Open Download Page", "Apri la pagina di download")
-        };
+        let install = if can_install { tr().install } else { tr().download_page };
         let install = self.button(install, sel!(install:));
         install.setKeyEquivalent(ns_string!("\r"));
-        let later = self.button(tr("Remind Me Later", "Più tardi"), sel!(later:));
-        let skip = self.button(tr("Skip This Version", "Salta questa versione"), sel!(skip:));
+        let later = self.button(tr().later, sel!(later:));
+        let skip = self.button(tr().skip, sel!(skip:));
         v.buttons.addView_inGravity(&skip, NSStackViewGravity::Leading);
         v.buttons.addView_inGravity(&later, NSStackViewGravity::Trailing);
         v.buttons.addView_inGravity(&install, NSStackViewGravity::Trailing);
-        v.buttons.widthAnchor().constraintEqualToConstant(COLUMN_WIDTH).setActive(true);
 
         v.spinner.setStyle(NSProgressIndicatorStyle::Spinning);
         v.spinner.setControlSize(NSControlSize::Small);
-        let busy = tr(
-            "Downloading and installing. ClipStack will restart by itself.",
-            "Scarico e installo. ClipStack si riavvierà da sola.",
-        );
+        let busy = tr().installing;
         v.progress.addArrangedSubview(&v.spinner);
         v.progress.addArrangedSubview(&views::label(mtm, busy, 12.0, &NSColor::secondaryLabelColor()));
         v.progress.setHidden(true);
@@ -175,6 +162,10 @@ impl UpdateWindow {
             column.addArrangedSubview(view);
         }
         column.setCustomSpacing_afterView(14.0, &notes);
+        column.widthAnchor().constraintGreaterThanOrEqualToConstant(COLUMN_WIDTH).setActive(true);
+        for view in [&*notes as &NSView, &v.buttons] {
+            view.widthAnchor().constraintEqualToAnchor(&column.widthAnchor()).setActive(true);
+        }
         self.place(&icon, &column);
     }
 
@@ -195,7 +186,7 @@ impl UpdateWindow {
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints));
 
         let w = &self.ivars().window;
-        w.setTitle(&NSString::from_str(tr("Software Update", "Aggiornamento")));
+        w.setTitle(&NSString::from_str(tr().software_update));
         w.setContentView(Some(&page));
         w.setContentSize(page.fittingSize());
         // Above the window the user is working in, also when that is full screen.

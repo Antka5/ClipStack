@@ -1,0 +1,421 @@
+//! The words of the interface, one file per language.
+//!
+//! A text missing from a language does not compile, and neither does one that
+//! nobody uses. macOS keeps the choice, where System Settings also puts the
+//! language of a single app, so the two always agree.
+
+use clipstack_core::{Version, text};
+use objc2::rc::Retained;
+use objc2_foundation::{NSArray, NSBundle, NSLocale, NSProcessInfo, NSString, NSUserDefaults, ns_string};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+mod de;
+mod en;
+mod es;
+mod fr;
+mod it;
+mod ja;
+mod nl;
+mod pl;
+mod pt_br;
+mod zh_hans;
+
+/// `en.rs` says where each text appears and which ones have little room.
+pub struct Strings {
+    pub decimal_comma: bool,
+    pub byte: char,
+    pub colon: &'static str,
+
+    pub search: &'static str,
+    pub all: &'static str,
+    pub text: &'static str,
+    pub images: &'static str,
+    pub links: &'static str,
+    pub files: &'static str,
+    pub pinned: &'static str,
+    pub today: &'static str,
+    pub yesterday: &'static str,
+    pub last_week: &'static str,
+    pub older: &'static str,
+    pub no_results: &'static str,
+    pub nothing_yet: &'static str,
+    pub key_copy: &'static str,
+    pub key_paste: &'static str,
+    pub key_plain: &'static str,
+    pub key_pin: &'static str,
+    pub paused: &'static str,
+    pub pause: &'static str,
+    pub resume: &'static str,
+    pub settings: &'static str,
+
+    pub now: &'static str,
+    pub minutes_ago: fn(i64) -> String,
+    pub copied_times: fn(u32) -> String,
+    pub image: &'static str,
+    pub formatted_text: &'static str,
+    pub another_device: &'static str,
+
+    pub app: &'static str,
+    pub from: &'static str,
+    pub copied: &'static str,
+    pub first_time: &'static str,
+    pub copies: &'static str,
+    pub dimensions: &'static str,
+    pub size: &'static str,
+    pub pin: &'static str,
+    pub unpin: &'static str,
+    pub save: &'static str,
+    pub plain_text: &'static str,
+    pub open_page: &'static str,
+
+    pub paste: &'static str,
+    pub paste_plain: &'static str,
+    pub copy: &'static str,
+    pub copy_plain: &'static str,
+    pub save_image: &'static str,
+    pub never_save_from: fn(&str) -> String,
+    pub delete: &'static str,
+
+    pub open_history: &'static str,
+    pub clear_history: &'static str,
+    pub open_settings: &'static str,
+    pub look_for_updates: &'static str,
+    pub quit: &'static str,
+
+    pub clear_question: &'static str,
+    pub clear_detail: &'static str,
+    pub clear: &'static str,
+    pub cancel: &'static str,
+
+    pub general: &'static str,
+    pub history: &'static str,
+    pub privacy: &'static str,
+    pub about: &'static str,
+
+    pub language: &'static str,
+    pub automatic: &'static str,
+    pub shortcut: &'static str,
+    pub shortcut_tip: &'static str,
+    pub press_keys: &'static str,
+    pub shortcut_taken: &'static str,
+    pub open: &'static str,
+    pub at_pointer: &'static str,
+    pub under_icon: &'static str,
+    pub in_the_middle: &'static str,
+    pub on_selection: &'static str,
+    pub paste_directly: &'static str,
+    pub may_paste: &'static str,
+    pub may_not_paste: &'static str,
+    pub allow: &'static str,
+    pub allow_note: &'static str,
+    pub on_copy: &'static str,
+    pub blink: &'static str,
+    pub play_sound: &'static str,
+    pub notify: &'static str,
+    pub startup: &'static str,
+    pub open_at_login: &'static str,
+    pub change_refused: &'static str,
+    pub sounds: SoundNames,
+
+    pub also_save: &'static str,
+    pub keep_text: &'static str,
+    pub keep_images: &'static str,
+    pub keep_files: &'static str,
+    pub use_at_most: &'static str,
+    pub limits_note: &'static str,
+    pub in_use: &'static str,
+    pub clips: fn(u64, &str) -> String,
+    pub clear_button: &'static str,
+    pub one_day: &'static str,
+    pub one_week: &'static str,
+    pub one_month: &'static str,
+    pub three_months: &'static str,
+    pub six_months: &'static str,
+    pub one_year: &'static str,
+    pub forever: &'static str,
+    pub no_limit: &'static str,
+
+    pub ignored_apps: &'static str,
+    pub add: &'static str,
+    pub remove: &'static str,
+    pub confidential_note: &'static str,
+
+    pub version: &'static str,
+    pub code: &'static str,
+    pub daily_check: &'static str,
+
+    pub software_update: &'static str,
+    pub new_version: &'static str,
+    pub version_ready: fn(Version, Version) -> String,
+    pub install: &'static str,
+    pub later: &'static str,
+    pub skip: &'static str,
+    pub download_page: &'static str,
+    pub installing: &'static str,
+    pub up_to_date: &'static str,
+    pub latest_version: fn(Version) -> String,
+    pub close: &'static str,
+
+    pub cannot_open_history: &'static str,
+    pub image_not_saved: &'static str,
+    pub update_not_installed: &'static str,
+    pub cannot_look: &'static str,
+    pub bad_answer: &'static str,
+    pub not_genuine: &'static str,
+    pub cannot_replace: &'static str,
+}
+
+pub struct SoundNames {
+    pub modern: &'static str,
+    pub natural: &'static str,
+    pub pulse: &'static str,
+    pub dot: &'static str,
+    pub prism: &'static str,
+    pub bass: &'static str,
+    pub glide: &'static str,
+    pub link: &'static str,
+    pub shimmer: &'static str,
+    pub bloom: &'static str,
+    pub maple: &'static str,
+    pub felt: &'static str,
+    pub paper: &'static str,
+    pub latch: &'static str,
+    pub drop: &'static str,
+    pub glass: &'static str,
+    pub bubble: &'static str,
+    pub duet: &'static str,
+}
+
+/// In the order of the menu, which is alphabetical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Language {
+    German,
+    English,
+    Spanish,
+    French,
+    Italian,
+    Dutch,
+    Polish,
+    Portuguese,
+    Japanese,
+    Chinese,
+}
+
+impl Language {
+    pub const ALL: [Language; 10] = [
+        Language::German,
+        Language::English,
+        Language::Spanish,
+        Language::French,
+        Language::Italian,
+        Language::Dutch,
+        Language::Polish,
+        Language::Portuguese,
+        Language::Japanese,
+        Language::Chinese,
+    ];
+
+    /// The way macOS writes it. `Info.plist` lists the same codes.
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::German => "de",
+            Language::English => "en",
+            Language::Spanish => "es",
+            Language::French => "fr",
+            Language::Italian => "it",
+            Language::Dutch => "nl",
+            Language::Polish => "pl",
+            Language::Portuguese => "pt-BR",
+            Language::Japanese => "ja",
+            Language::Chinese => "zh-Hans",
+        }
+    }
+
+    /// Always in the language itself, so everyone finds their own.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::German => "Deutsch",
+            Language::English => "English",
+            Language::Spanish => "Español",
+            Language::French => "Français",
+            Language::Italian => "Italiano",
+            Language::Dutch => "Nederlands",
+            Language::Polish => "Polski",
+            Language::Portuguese => "Português (Brasil)",
+            Language::Japanese => "日本語",
+            Language::Chinese => "简体中文",
+        }
+    }
+
+    fn strings(self) -> &'static Strings {
+        match self {
+            Language::German => &de::STRINGS,
+            Language::English => &en::STRINGS,
+            Language::Spanish => &es::STRINGS,
+            Language::French => &fr::STRINGS,
+            Language::Italian => &it::STRINGS,
+            Language::Dutch => &nl::STRINGS,
+            Language::Polish => &pl::STRINGS,
+            Language::Portuguese => &pt_br::STRINGS,
+            Language::Japanese => &ja::STRINGS,
+            Language::Chinese => &zh_hans::STRINGS,
+        }
+    }
+
+    /// Reads codes such as "pt-PT" or "zh-Hans-CN". Whoever reads traditional
+    /// Chinese gets their next language instead of the wrong script.
+    fn from_tag(tag: &str) -> Option<Language> {
+        let mut parts = tag.split(['-', '_']);
+        let base = parts.next()?;
+        if base == "zh" && parts.any(|p| matches!(p, "Hant" | "TW" | "HK" | "MO")) {
+            return None;
+        }
+        Language::ALL.into_iter().find(|l| l.code().split('-').next() == Some(base))
+    }
+
+    /// The first of the user's languages that we speak.
+    fn best(tags: &[String]) -> Language {
+        tags.iter().find_map(|t| Language::from_tag(t)).unwrap_or(Language::English)
+    }
+}
+
+// MARK: Current language
+
+const UNKNOWN: u8 = u8::MAX;
+/// Also read by the threads that look for updates.
+static CURRENT: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+pub fn language() -> Language {
+    if let Some(l) = Language::ALL.get(usize::from(CURRENT.load(Relaxed))) {
+        return *l;
+    }
+    let l = Language::best(&preferred());
+    CURRENT.store(l as u8, Relaxed);
+    l
+}
+
+/// The texts in the current language.
+pub fn tr() -> &'static Strings {
+    language().strings()
+}
+
+/// A size such as "1.5 MB", the way this language writes it.
+pub fn bytes(n: u64) -> String {
+    text::bytes(n, tr().decimal_comma, tr().byte)
+}
+
+/// Changes the texts from now on. Nothing means the language of the Mac.
+pub fn speak(choice: Option<Language>) {
+    CURRENT.store(choice.unwrap_or_else(|| Language::best(&preferred())) as u8, Relaxed);
+}
+
+// MARK: The choice
+
+/// The app's own list if there is one, or else that of the Mac.
+fn preferred() -> Vec<String> {
+    let list = NSUserDefaults::standardUserDefaults().stringArrayForKey(ns_string!("AppleLanguages"));
+    list.map(|l| l.iter().map(|s| s.to_string()).collect()).unwrap_or_default()
+}
+
+/// What was chosen for this app alone, here or in System Settings.
+pub fn choice() -> Option<Language> {
+    let id = NSBundle::mainBundle().bundleIdentifier().unwrap_or_else(|| NSProcessInfo::processInfo().processName());
+    let own = NSUserDefaults::standardUserDefaults().persistentDomainForName(&id)?;
+    let list = own.objectForKey(ns_string!("AppleLanguages"))?.downcast::<NSArray>().ok()?;
+    let first = list.firstObject()?.downcast::<NSString>().ok()?;
+    Language::from_tag(&first.to_string())
+}
+
+/// From the next launch the system's own dialogs follow too.
+pub fn remember(choice: Option<Language>) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = ns_string!("AppleLanguages");
+    match choice {
+        // SAFETY: a list of strings, as this key expects.
+        Some(l) => unsafe {
+            defaults.setObject_forKey(Some(&NSArray::from_retained_slice(&[NSString::from_str(l.code())])), key);
+        },
+        None => defaults.removeObjectForKey(key),
+    }
+}
+
+/// For dates, when the language was changed after launch: until then the system
+/// already uses the right one. Keeps the user's region.
+pub fn other_locale() -> Option<Retained<NSLocale>> {
+    let now = NSLocale::currentLocale();
+    if Language::from_tag(&now.languageCode().to_string()) == Some(language()) {
+        return None;
+    }
+    let id = locale_id(language(), &now.localeIdentifier().to_string());
+    Some(NSLocale::localeWithLocaleIdentifier(&NSString::from_str(&id)))
+}
+
+/// "en_US@rg=itzzzz" in German is "de_US@rg=itzzzz".
+fn locale_id(language: Language, current: &str) -> String {
+    let region = current.find(['_', '@']).map_or("", |i| &current[i..]);
+    let base = if language == Language::Portuguese { "pt" } else { language.code() };
+    format!("{base}{region}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn best(tags: &[&str]) -> Language {
+        Language::best(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_first_language_we_speak_wins() {
+        assert_eq!(best(&["it-IT", "en-US"]), Language::Italian);
+        assert_eq!(best(&["sv-SE", "de-AT", "en-US"]), Language::German);
+        assert_eq!(best(&["pt-PT"]), Language::Portuguese);
+        assert_eq!(best(&["sv-SE"]), Language::English);
+        assert_eq!(best(&[]), Language::English);
+    }
+
+    #[test]
+    fn chinese_scripts_are_not_mixed_up() {
+        assert_eq!(best(&["zh-Hans-CN"]), Language::Chinese);
+        assert_eq!(best(&["zh-Hant-TW", "ja-JP"]), Language::Japanese);
+        assert_eq!(best(&["zh-HK"]), Language::English);
+    }
+
+    #[test]
+    fn languages_match_their_position_and_code() {
+        for (i, l) in Language::ALL.into_iter().enumerate() {
+            assert_eq!(l as usize, i);
+            assert_eq!(Language::from_tag(l.code()), Some(l));
+        }
+    }
+
+    #[test]
+    fn macos_knows_every_language() {
+        let plist = include_str!("../../resources/Info.plist");
+        let list = plist.split_once("<key>CFBundleLocalizations</key>").and_then(|(_, t)| t.split_once("</array>"));
+        let list = list.expect("a list of languages").0;
+        for l in Language::ALL {
+            assert!(list.contains(&format!("<string>{}</string>", l.code())), "{l:?}");
+        }
+        assert_eq!(list.matches("<string>").count(), Language::ALL.len());
+    }
+
+    #[test]
+    fn dates_keep_the_region() {
+        assert_eq!(locale_id(Language::German, "en_US@rg=itzzzz"), "de_US@rg=itzzzz");
+        assert_eq!(locale_id(Language::Chinese, "it_IT"), "zh-Hans_IT");
+        assert_eq!(locale_id(Language::Portuguese, "en"), "pt");
+    }
+
+    #[test]
+    fn plurals() {
+        let clips = |l: Language, n| (l.strings().clips)(n, "1 MB");
+        assert_eq!(clips(Language::English, 1), "1 clip, 1 MB");
+        assert_eq!(clips(Language::Italian, 0), "0 elementi, 1 MB");
+        for (n, word) in [(1, "element"), (3, "elementy"), (5, "elementów"), (12, "elementów"), (22, "elementy")] {
+            assert_eq!(clips(Language::Polish, n), format!("{n} {word}, 1 MB"));
+        }
+        assert_eq!((Language::Polish.strings().copied_times)(2), "skopiowano 2 razy");
+    }
+}

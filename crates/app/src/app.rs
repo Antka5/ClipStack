@@ -4,7 +4,7 @@ use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::sounds;
-use crate::strings::tr;
+use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
@@ -191,10 +191,7 @@ pub fn run(mtm: MainThreadMarker) {
         Ok(a) => a,
         Err(e) => {
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(tr(
-                "ClipStack cannot open its history",
-                "ClipStack non riesce ad aprire la cronologia",
-            )));
+            alert.setMessageText(&NSString::from_str(tr().cannot_open_history));
             alert.setInformativeText(&NSString::from_str(&e));
             alert.runModal();
             return;
@@ -354,10 +351,10 @@ impl App {
         }
         if s.notify {
             let body = match kind {
-                Kind::Image => tr("Image", "Immagine").to_string(),
+                Kind::Image => tr().image.to_string(),
                 _ => capture.title(kind),
             };
-            notify(tr("Copied", "Copiato"), text::prefix(&body, 100));
+            notify(tr().copied, text::prefix(&body, 100));
         }
         if s.flash_icon {
             self.draw_icon(true);
@@ -532,7 +529,7 @@ impl App {
         let Some(path) = save.URL().and_then(|u| u.path()) else { return };
         if let Err(e) = std::fs::write(path.to_string(), &image.data) {
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(tr("The image was not saved", "L'immagine non è stata salvata")));
+            alert.setMessageText(&NSString::from_str(tr().image_not_saved));
             alert.setInformativeText(&NSString::from_str(&e.to_string()));
             alert.runModal();
         }
@@ -589,6 +586,23 @@ impl App {
         }
     }
 
+    /// Nothing means the language of the Mac.
+    pub fn set_language(&self, choice: Option<Language>) {
+        if self.ivars().live {
+            strings::remember(choice);
+        }
+        strings::speak(choice);
+        let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        let new = Prefs::new(self.mtm());
+        new.replace(&old);
+        *self.ivars().prefs.borrow_mut() = Some(new);
+        // It is still handling the click, so it is freed later.
+        *self.ivars().closing_prefs.borrow_mut() = Some(old);
+        self.set_hotkey_enabled(true);
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
     pub fn settings_closed(&self) {
         // Called while the window is still closing, so it is freed later.
         let prefs = self.ivars().prefs.borrow_mut().take();
@@ -623,13 +637,10 @@ impl App {
     pub fn confirm_clear(&self) {
         self.close_panel();
         let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(tr("Clear the history?", "Svuotare la cronologia?")));
-        alert.setInformativeText(&NSString::from_str(tr(
-            "Pinned clips are kept. This cannot be undone.",
-            "Gli elementi fissati restano. Non si può annullare.",
-        )));
-        alert.addButtonWithTitle(&NSString::from_str(tr("Clear", "Svuota")));
-        alert.addButtonWithTitle(&NSString::from_str(tr("Cancel", "Annulla")));
+        alert.setMessageText(&NSString::from_str(tr().clear_question));
+        alert.setInformativeText(&NSString::from_str(tr().clear_detail));
+        alert.addButtonWithTitle(&NSString::from_str(tr().clear));
+        alert.addButtonWithTitle(&NSString::from_str(tr().cancel));
         come_forward(self.mtm());
         if alert.runModal() == NSAlertFirstButtonReturn {
             check("cannot clear the history", self.ivars().store.borrow().clear());
@@ -666,14 +677,14 @@ impl App {
             item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
             menu.addItem(&item);
         };
-        add(tr("Open history", "Apri cronologia"), sel!(openFromMenu:), false);
-        add(tr("Pause", "Pausa"), sel!(togglePause:), self.paused());
+        add(tr().open_history, sel!(openFromMenu:), false);
+        add(tr().pause, sel!(togglePause:), self.paused());
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(tr("Clear history…", "Svuota cronologia…"), sel!(clearHistory:), false);
-        add(tr("Settings…", "Impostazioni…"), sel!(openSettings:), false);
-        add(tr("Check for Updates…", "Cerca aggiornamenti…"), sel!(checkUpdates:), false);
+        add(tr().clear_history, sel!(clearHistory:), false);
+        add(tr().open_settings, sel!(openSettings:), false);
+        add(tr().look_for_updates, sel!(checkUpdates:), false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(tr("Quit ClipStack", "Esci da ClipStack"), sel!(quit:), false);
+        add(tr().quit, sel!(quit:), false);
 
         let status = self.ivars().status.borrow().clone();
         if let Some(s) = status {
@@ -773,7 +784,7 @@ fn image_name(image: &Representation) -> String {
         uti::TIFF => "tiff",
         _ => "png",
     };
-    format!("{} {}.{ext}", tr("Image", "Immagine"), views::file_stamp(system::now()))
+    format!("{} {}.{ext}", tr().image, views::file_stamp(system::now()))
 }
 
 /// macOS refuses notifications from programs that are not in an app bundle.

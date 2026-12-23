@@ -14,6 +14,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
 | `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
+| `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 
@@ -35,6 +36,7 @@ cargo test --workspace
 
 cargo build --release -p clipstack --features self-test
 target/release/clipstack --self-test screenshots   # behaviour, saves screenshots
+target/release/clipstack --self-test --languages screenshots   # texts that do not fit, in every language
 target/release/clipstack --self-test --memory      # memory limits
 target/release/clipstack --self-test --keys        # real key presses, needs Accessibility
 ```
@@ -46,7 +48,13 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 
 `./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
 
-Interface text goes through `tr("English", "Italiano")`: please fill in both.
+## Languages
+
+Every text of the interface is in `crates/app/src/strings/`, one file per language, and the code reads it with `tr()`. `en.rs` explains where each text appears. A text missing from a language does not compile: if you add one and do not speak them all, translate it as well as you can and say so in the pull request.
+
+Corrections from native speakers are very welcome. You can edit the file of your language directly on GitHub.
+
+To add a language, follow the steps at the top of `en.rs`, then run the self-test with `--languages`: it opens every window in every language, finds the texts that do not fit and saves the pictures.
 
 ## Release
 

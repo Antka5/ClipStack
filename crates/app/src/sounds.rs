@@ -1,7 +1,7 @@
 //! The sounds of a new copy. Ours are made by `scripts/make-sounds.py` and live in the
 //! binary, so they also work outside the bundle and cost no memory until one plays.
 
-use crate::strings::tr;
+use crate::strings::{SoundNames, tr};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2_app_kit::NSSound;
@@ -10,50 +10,55 @@ use objc2_foundation::{NSData, ns_string};
 pub struct Sound {
     /// What the settings remember: never change it.
     pub id: &'static str,
-    en: &'static str,
-    it: &'static str,
+    name: fn(&SoundNames) -> &'static str,
     /// None for the one that comes with macOS.
     wav: Option<&'static [u8]>,
 }
 
+/// The name in the settings, in `SoundNames` and of the file are the same.
 macro_rules! ours {
-    ($id:literal, $en:literal, $it:literal) => {
-        Sound { id: $id, en: $en, it: $it, wav: Some(include_bytes!(concat!("../resources/sounds/", $id, ".wav"))) }
+    ($id:ident) => {
+        Sound {
+            id: stringify!($id),
+            name: |n| n.$id,
+            wav: Some(include_bytes!(concat!("../resources/sounds/", stringify!($id), ".wav"))),
+        }
     };
 }
 
 /// In the order of the menu.
 pub const ALL: &[Sound] = &[
-    Sound { id: "pop", en: "Pop", it: "Pop", wav: None },
-    ours!("pulse", "Pulse", "Impulso"),
-    ours!("dot", "Dot", "Punto"),
-    ours!("prism", "Prism", "Prisma"),
-    ours!("bass", "Bass", "Basso"),
-    ours!("glide", "Glide", "Scia"),
-    ours!("link", "Link", "Connessione"),
-    ours!("shimmer", "Shimmer", "Luccichio"),
-    ours!("bloom", "Bloom", "Fioritura"),
-    ours!("maple", "Maple", "Acero"),
-    ours!("felt", "Felt", "Feltro"),
-    ours!("paper", "Paper", "Carta"),
-    ours!("latch", "Latch", "Scatto"),
-    ours!("drop", "Drop", "Goccia"),
-    ours!("glass", "Glass", "Cristallo"),
-    ours!("bubble", "Bubble", "Bolla"),
-    ours!("duet", "Duet", "Duetto"),
+    Sound { id: "pop", name: |_| "Pop", wav: None },
+    ours!(pulse),
+    ours!(dot),
+    ours!(prism),
+    ours!(bass),
+    ours!(glide),
+    ours!(link),
+    ours!(shimmer),
+    ours!(bloom),
+    ours!(maple),
+    ours!(felt),
+    ours!(paper),
+    ours!(latch),
+    ours!(drop),
+    ours!(glass),
+    ours!(bubble),
+    ours!(duet),
 ];
 
+type Title = (&'static str, fn(&SoundNames) -> &'static str);
 /// Titles of the menu, each above the sound with that id.
-const TITLES: &[(&str, &str, &str)] = &[("pulse", "Modern", "Moderni"), ("maple", "Natural", "Naturali")];
+const TITLES: &[Title] = &[("pulse", |n| n.modern), ("maple", |n| n.natural)];
 
 /// Positions in the list where a title goes, and the titles.
 pub fn titles() -> impl DoubleEndedIterator<Item = (usize, &'static str)> {
-    TITLES.iter().map(|(id, en, it)| (position(id), tr(en, it)))
+    TITLES.iter().map(|(id, title)| (position(id), title(&tr().sounds)))
 }
 
 impl Sound {
     pub fn name(&self) -> &'static str {
-        tr(self.en, self.it)
+        (self.name)(&tr().sounds)
     }
 
     pub fn load(&self) -> Option<Retained<NSSound>> {
