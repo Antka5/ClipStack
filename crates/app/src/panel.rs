@@ -33,6 +33,8 @@ const MAX_LIST: f64 = 480.0;
 const MIN_LIST: f64 = 180.0;
 const TOP: f64 = 76.0;
 const FOOTER: f64 = 32.0;
+/// Between a filter and the next.
+const GAP: f64 = 6.0;
 /// At the right of the text in the footer.
 const BUTTONS: f64 = 110.0;
 /// The shortest list one can make by hand: a title and two clips.
@@ -446,7 +448,9 @@ impl Panel {
         page.addSubview(&v.search);
 
         let names = [tr().all, tr().text, tr().images, tr().links, tr().files];
-        let mut x = MARGIN + 2.0;
+        // Together in a view of their own, which stays in the middle of the panel.
+        let group = NSView::new(mtm);
+        let mut wide = 0.0;
         for (i, name) in names.iter().enumerate() {
             // SAFETY: the action exists on this class.
             let b = unsafe {
@@ -464,12 +468,18 @@ impl Panel {
             b.setRefusesFirstResponder(true);
             b.sizeToFit();
             let w = b.frame().size.width;
-            b.setFrame(rect(x, size.height - 69.0, w, 22.0));
-            b.setAutoresizingMask(Follow::ViewMinYMargin);
-            x += w + 4.0;
-            page.addSubview(&b);
+            if i > 0 {
+                wide += GAP;
+            }
+            b.setFrame(rect(wide, 0.0, w, 22.0));
+            wide += w;
+            group.addSubview(&b);
             v.chips.borrow_mut().push(b);
         }
+
+        group.setFrame(rect((WIDTH - wide) / 2.0, size.height - 69.0, wide, 22.0));
+        group.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin | Follow::ViewMinYMargin);
+        page.addSubview(&group);
 
         let area = rect(MARGIN, FOOTER + MARGIN, WIDTH - 2.0 * MARGIN, list);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), area);
@@ -529,7 +539,7 @@ impl Panel {
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let least = footer.into_iter().fold(x + MARGIN - 2.0, f64::max).ceil();
+        let least = footer.into_iter().fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
         v.window.setMinSize(NSSize::new(least, TOP + SHORTEST + FOOTER + MARGIN));
         self.update_footer();
         self.update_empty();
@@ -1081,6 +1091,12 @@ impl Panel {
     #[cfg(feature = "self-test")]
     pub fn reset_button(&self) -> Option<Retained<NSButton>> {
         self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
+    }
+
+    /// Where the filters are in the window.
+    #[cfg(feature = "self-test")]
+    pub fn filters(&self) -> Vec<NSRect> {
+        self.ivars().chips.borrow().iter().map(|b| b.convertRect_toView(b.bounds(), None)).collect()
     }
 
     /// Whether the last change to the window has been taken in.
