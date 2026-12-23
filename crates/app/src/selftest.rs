@@ -83,7 +83,13 @@ pub fn run(mtm: MainThreadMarker) {
     if has("--target") {
         return target(mtm);
     }
-    ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // An app with windows can end up in front without asking. Hidden, it would
+    // take the keyboard from whoever is typing, so macOS is told never to allow it.
+    ns.setActivationPolicy(if HIDDEN.with(Cell::get) {
+        NSApplicationActivationPolicy::Prohibited
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    });
     ns.finishLaunching();
 
     let dir = std::env::temp_dir().join(format!("clipstack-self-test-{}", std::process::id()));
