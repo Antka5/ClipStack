@@ -47,7 +47,7 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
         return None;
     }
     let origin = if all.iter().any(|t| t == REMOTE) {
-        Origin { id: None, name: Some(tr("Another device", "Altro dispositivo").into()) }
+        Origin { id: None, name: Some(tr().another_device.into()) }
     } else {
         origin
     };

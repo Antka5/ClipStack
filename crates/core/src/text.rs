@@ -107,18 +107,19 @@ pub fn host(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Human size, with decimal units like Finder.
-pub fn bytes(n: u64, decimal_comma: bool) -> String {
+/// Human size, with decimal units like Finder. `byte` is the letter of the unit:
+/// French counts in octets.
+pub fn bytes(n: u64, decimal_comma: bool, byte: char) -> String {
     let (value, unit) = match n {
-        0..1_000 => return format!("{n} B"),
-        1_000..1_000_000 => (n as f64 / 1e3, "KB"),
-        1_000_000..1_000_000_000 => (n as f64 / 1e6, "MB"),
-        _ => (n as f64 / 1e9, "GB"),
+        0..1_000 => return format!("{n} {byte}"),
+        1_000..1_000_000 => (n as f64 / 1e3, 'K'),
+        1_000_000..1_000_000_000 => (n as f64 / 1e6, 'M'),
+        _ => (n as f64 / 1e9, 'G'),
     };
     let s = if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
     let s = s.strip_suffix(".0").unwrap_or(&s).to_string();
     let s = if decimal_comma { s.replace('.', ",") } else { s };
-    format!("{s} {unit}")
+    format!("{s} {unit}{byte}")
 }
 
 #[cfg(test)]
@@ -175,10 +176,10 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(bytes(999, false), "999 B");
-        assert_eq!(bytes(1_000, false), "1 KB");
-        assert_eq!(bytes(1_800_000, true), "1,8 MB");
-        assert_eq!(bytes(25_000_000, true), "25 MB");
-        assert_eq!(bytes(5_000_000_000, false), "5 GB");
+        assert_eq!(bytes(999, false, 'B'), "999 B");
+        assert_eq!(bytes(1_000, false, 'B'), "1 KB");
+        assert_eq!(bytes(1_800_000, true, 'B'), "1,8 MB");
+        assert_eq!(bytes(25_000_000, true, 'o'), "25 Mo");
+        assert_eq!(bytes(5_000_000_000, false, 'B'), "5 GB");
     }
 }

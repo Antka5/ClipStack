@@ -1,7 +1,7 @@
 //! Small building blocks shared by the panel, the preview and the settings.
 
 use crate::app::app;
-use crate::strings::{italian, tr};
+use crate::strings::{self, tr};
 use crate::system;
 use block2::RcBlock;
 use clipstack_core::{Clip, Kind, text};
@@ -151,16 +151,23 @@ pub fn icon_button(
 
 fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) -> String {
     let d = NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0);
-    NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&d, date, time).to_string()
+    let Some(locale) = strings::other_locale() else {
+        return NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&d, date, time).to_string();
+    };
+    let f = NSDateFormatter::new();
+    f.setLocale(Some(&locale));
+    f.setDateStyle(date);
+    f.setTimeStyle(time);
+    f.stringFromDate(&d).to_string()
 }
 
 /// Short and relative, for the list.
 pub fn when(at: i64, now: i64) -> String {
     let minutes = (now - at) / 60_000;
     if minutes < 1 {
-        tr("now", "adesso").into()
+        tr().now.into()
     } else if minutes < 60 {
-        format!("{minutes} {}", tr("min ago", "min fa"))
+        (tr().minutes_ago)(minutes)
     } else if at >= system::day_start(now, 1) {
         format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
     } else {
@@ -182,9 +189,9 @@ pub fn file_stamp(at: i64) -> String {
 
 pub fn clip_title(c: &Clip) -> String {
     match (c.kind, c.size) {
-        (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr("Image", "Immagine")),
-        (Kind::Image, None) => tr("Image", "Immagine").into(),
-        _ if c.title.is_empty() => tr("Formatted text", "Testo formattato").into(),
+        (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr().image),
+        (Kind::Image, None) => tr().image.into(),
+        _ if c.title.is_empty() => tr().formatted_text.into(),
         _ => c.title.clone(),
     }
 }
@@ -197,11 +204,7 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
         parts.extend(c.source_url.as_deref().and_then(text::host).map(String::from));
     }
     if c.copies > 1 {
-        parts.push(if italian() {
-            format!("copiato {} volte", c.copies)
-        } else {
-            format!("copied {} times", c.copies)
-        });
+        parts.push((tr().copied_times)(c.copies));
     }
     parts.push(when(c.last_at, now));
     parts.join(" · ")

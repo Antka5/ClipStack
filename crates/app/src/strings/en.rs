@@ -1,0 +1,187 @@
+//! English, the reference for the other languages.
+//!
+//! To add a language: copy this file, translate it, add it to `mod.rs` and to
+//! `CFBundleLocalizations` in `Info.plist`. Use the words macOS uses in that
+//! language. The self-test finds the texts that do not fit.
+
+use super::{SoundNames, Strings};
+
+pub const STRINGS: Strings = Strings {
+    // Sizes such as "1.5 MB", and what follows the names in the settings.
+    decimal_comma: false,
+    byte: 'B',
+    colon: ":",
+
+    // The panel. The five filters share one line. `app:` works in every language.
+    search: "Search, or app:safari",
+    all: "All",
+    text: "Text",
+    images: "Images",
+    links: "Links",
+    files: "Files",
+    pinned: "Pinned",
+    today: "Today",
+    yesterday: "Yesterday",
+    last_week: "Last 7 days",
+    older: "Older",
+    no_results: "No results",
+    nothing_yet: "Copy something to get started",
+    // At the bottom of the panel, next to their keys: ↩ copy ⇧↩ plain text ⌘P pin.
+    key_copy: "copy",
+    key_paste: "paste",
+    key_plain: "plain text",
+    key_pin: "pin",
+    paused: "Paused: copies are not saved",
+    pause: "Pause",
+    resume: "Resume",
+    settings: "Settings",
+
+    // A line of the list. "Image" is also the name of saved pictures.
+    now: "now",
+    minutes_ago: |n| format!("{n} min ago"),
+    copied_times: |n| format!("copied {n} times"),
+    image: "Image",
+    formatted_text: "Formatted text",
+    another_device: "Another device",
+
+    // The preview. "From" is a website. Three buttons fit on a line if short.
+    app: "App",
+    from: "From",
+    copied: "Copied",
+    first_time: "First time",
+    copies: "Copies",
+    dimensions: "Dimensions",
+    size: "Size",
+    pin: "Pin",
+    unpin: "Unpin",
+    save: "Save…",
+    plain_text: "Plain text",
+    open_page: "Open page",
+
+    // Right click on a clip.
+    paste: "Paste",
+    paste_plain: "Paste as plain text",
+    copy: "Copy",
+    copy_plain: "Copy as plain text",
+    save_image: "Save image…",
+    never_save_from: |app| format!("Never save from {app}"),
+    delete: "Delete",
+
+    // Right click on the menu bar icon.
+    open_history: "Open history",
+    clear_history: "Clear history…",
+    open_settings: "Settings…",
+    look_for_updates: "Check for Updates…",
+    quit: "Quit ClipStack",
+
+    clear_question: "Clear the history?",
+    clear_detail: "Pinned clips are kept. This cannot be undone.",
+    clear: "Clear",
+    cancel: "Cancel",
+
+    // Settings: the pages.
+    general: "General",
+    history: "History",
+    privacy: "Privacy",
+    about: "About",
+
+    // Settings, General. "Open", "On selection" and "On copy" are followed by a
+    // colon and by where, or what happens.
+    language: "Language",
+    automatic: "Automatic (same as the Mac)",
+    shortcut: "Shortcut",
+    shortcut_tip: "Click, then press the new shortcut",
+    press_keys: "Press the keys…",
+    shortcut_taken: "This shortcut is already in use",
+    open: "Open",
+    at_pointer: "At the mouse pointer",
+    under_icon: "Under the menu bar icon",
+    in_the_middle: "In the middle of the screen",
+    on_selection: "On selection",
+    paste_directly: "Paste into the active app",
+    may_paste: "Allowed to paste",
+    may_not_paste: "Needs your permission to paste",
+    allow: "Allow…",
+    allow_note: "Opens System Settings. If ClipStack is not in the list, press + and choose it.",
+    on_copy: "On copy",
+    blink: "Blink the menu bar icon",
+    play_sound: "Play a sound",
+    notify: "Show a notification",
+    startup: "Startup",
+    open_at_login: "Open at login",
+    change_refused: "macOS refused the change",
+
+    // The sounds, in the menu next to "Play a sound", under two titles.
+    sounds: SoundNames {
+        modern: "Modern",
+        natural: "Natural",
+        pulse: "Pulse",
+        dot: "Dot",
+        prism: "Prism",
+        bass: "Bass",
+        glide: "Glide",
+        link: "Link",
+        shimmer: "Shimmer",
+        bloom: "Bloom",
+        maple: "Maple",
+        felt: "Felt",
+        paper: "Paper",
+        latch: "Latch",
+        drop: "Drop",
+        glass: "Glass",
+        bubble: "Bubble",
+        duet: "Duet",
+    },
+
+    // Settings, History.
+    also_save: "Also save",
+    keep_text: "Keep text for",
+    keep_images: "Keep images for",
+    keep_files: "Keep files for",
+    use_at_most: "Use at most",
+    limits_note: "New limits apply after a few minutes. Pinned clips are always kept.",
+    in_use: "In use",
+    clips: |n, size| if n == 1 { format!("1 clip, {size}") } else { format!("{n} clips, {size}") },
+    clear_button: "Clear…",
+    one_day: "1 day",
+    one_week: "1 week",
+    one_month: "1 month",
+    three_months: "3 months",
+    six_months: "6 months",
+    one_year: "1 year",
+    forever: "Forever",
+    no_limit: "No limit",
+
+    // Settings, Privacy.
+    ignored_apps: "Never save from",
+    add: "Add…",
+    remove: "Remove",
+    confidential_note: "Content marked as confidential by password managers is never saved, whatever the app.",
+
+    // Settings, About.
+    version: "Version",
+    code: "Code on GitHub",
+    daily_check: "Check for updates automatically",
+
+    // The window with a new version. Its three buttons share one line.
+    software_update: "Software Update",
+    new_version: "A new version of ClipStack is available",
+    version_ready: |new, now| format!("Version {new} is ready to install. You have {now}."),
+    install: "Install Update",
+    later: "Remind Me Later",
+    skip: "Skip This Version",
+    download_page: "Open Download Page",
+    installing: "Downloading and installing. ClipStack will restart by itself.",
+    up_to_date: "ClipStack is up to date",
+    latest_version: |version| format!("Version {version} is the latest one."),
+    close: "Close",
+
+    // Problems.
+    cannot_open_history: "ClipStack cannot open its history",
+    image_not_saved: "The image was not saved",
+    update_not_installed: "The update was not installed",
+    cannot_look: "ClipStack could not look for updates",
+    bad_answer: "The answer from GitHub is not valid.",
+    not_genuine: "The downloaded file is not a genuine ClipStack update, so it was thrown away.",
+    cannot_replace: "macOS did not let ClipStack replace itself.",
+};
