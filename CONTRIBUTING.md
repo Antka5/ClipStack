@@ -65,4 +65,4 @@ The section of `CHANGELOG.md` becomes the text of the update window, so write it
 
 Releases are signed with a self-signed certificate, kept in the `release` environment of the repository. It does not avoid the first-launch warning, which takes a paid Apple account, but it lets installed copies recognize a genuine update and macOS recognize the app after it. **Installed copies refuse updates signed with any other certificate**, so changing it means asking everyone to download the app again.
 
-Changes to `main` go through a pull request, with both checks passing and one approval.
+Changes to `main` go through a pull request, with both checks passing. The maintainers can merge their own; everyone else needs one approval.
