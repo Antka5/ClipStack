@@ -5,10 +5,9 @@
   <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" alt="The ClipStack panel, with the preview of a copied image next to it">
-</picture>
+<p align="center">
+  <img src="docs/images/demo.gif" width="800" alt="Opening ClipStack with a shortcut, choosing an image and pasting it into a note, then searching for a text and pasting that too">
+</p>
 
 ClipStack remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
 
@@ -24,7 +23,14 @@ Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with 
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
+In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, ClipStack 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
+
 ## Features
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+  <img src="docs/images/panel-light.png" width="746" alt="The ClipStack panel, with the preview of a copied image next to it">
+</picture>
 
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
