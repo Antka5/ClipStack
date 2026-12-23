@@ -33,6 +33,10 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          (cd dist && shasum -a 256 "ClipStack-$version.zip" > "ClipStack-$version.zip.sha256")
-          gh release create "$GITHUB_REF_NAME" --title "ClipStack $version" --notes-file notes.md \
-            "dist/ClipStack-$version.zip" "dist/ClipStack-$version.zip.sha256"
+          cd dist
+          # Installed copies look for the zip by name to update themselves.
+          for file in "ClipStack-$version.dmg" "ClipStack-$version.zip"; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" --title "ClipStack $version" --notes-file ../notes.md \
+            "ClipStack-$version".{dmg,zip}{,.sha256}

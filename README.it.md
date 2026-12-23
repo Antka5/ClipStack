@@ -27,18 +27,18 @@ ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto 
 
 Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
-1. Scarica lo zip dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest) e sposta `ClipStack.app` in Applicazioni.
-2. Aprilo. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
+1. Scarica il `.dmg` dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest), aprilo e trascina ClipStack su Applicazioni.
+2. Apri ClipStack da Applicazioni. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
 
 Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
+
+La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
 
 ### Incollare senza ⌘V
 
 ClipStack può premere ⌘V al posto tuo: attiva **Incolla nell'app attiva** nelle impostazioni e premi **Consenti…**. macOS non ha un permesso piccolo per questo, quindi avvisa che l'app potrebbe controllare tutto il Mac. ClipStack lo usa solo per premere ⌘V.
 
 Il pulsante apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi farti scegliere quali app può controllare: indica quelle in cui incolli.
-
-La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
 
 ## Privacy
 

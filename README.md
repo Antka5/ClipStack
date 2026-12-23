@@ -40,8 +40,8 @@ Every pull request repeats this test. It fails if memory grows from one opening 
 
 ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 
-1. Download the zip from the [latest release](https://github.com/Antka5/ClipStack/releases/latest) and move `ClipStack.app` to Applications.
-2. Open it. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+1. Download the `.dmg` from the [latest release](https://github.com/Antka5/ClipStack/releases/latest), open it and drag ClipStack onto Applications.
+2. Open ClipStack from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
