@@ -1,0 +1,27 @@
+# Design
+
+## Why another clipboard manager
+
+Clipboard managers run all day, so memory matters more than usual. [Maccy](https://github.com/p0deje/Maccy), which inspired this project, loads its whole history when it starts and can keep decoded images around. Its users have reported high memory use for years ([#384](https://github.com/p0deje/Maccy/issues/384), [#1240](https://github.com/p0deje/Maccy/issues/1240)). Version 2.8.0 improved this for many of them.
+
+A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. That is why the design matters more than the language.
+
+## Decisions
+
+**Rust with AppKit, through [`objc2`](https://github.com/madsmtm/objc2).** The interface uses the system's own controls, already loaded by macOS. A web view would add whole processes, and a custom renderer would lose the native look. The price is that AppKit code is wordier than in Swift.
+
+**SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk.
+
+**Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
+
+**Windows are temporary.** Panel, preview and settings are created when they open and released when they close, then SQLite and `malloc` are asked to give memory back. Opening the panel takes about 30 ms.
+
+**Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app.
+
+**Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
+
+**A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.
+
+## Where the website comes from
+
+Chromium browsers write the page address on the pasteboard as `org.chromium.source-url`. Without it, ClipStack uses the address of the picture, from `public.url` or from the copied HTML. Not every browser provides one of these.

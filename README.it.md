@@ -1,0 +1,41 @@
+<div align="center">
+  <img src="assets/icon.png" width="112" alt="">
+  <h1>ClipStack</h1>
+  <p>Un gestore di appunti leggero e nativo per la barra dei menu del Mac.</p>
+  <p><a href="README.md">English</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Scarica</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+  <img src="docs/images/panel-light.png" alt="Il pannello di ClipStack con l'anteprima di un'immagine copiata">
+</picture>
+
+ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto in Rust con l'interfaccia nativa del Mac e segue una regola: **la cronologia sta sul disco, non in memoria**. Con 1.000 elementi salvati occupa circa 15 MB di RAM. I dettagli della misura sono nel [README inglese](README.md#memory).
+
+## Cosa fa
+
+- **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
+- **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.
+- **Cerca** ignorando maiuscole e accenti.
+- **Immagini** da trascinare in altre app o salvare come file.
+- **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
+- **Incolla direttamente** nell'app attiva, con o senza formattazione.
+- **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti.
+
+## Installazione
+
+Serve macOS 14 o successivo, con Apple Silicon o Intel.
+
+1. Scarica lo zip dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest) e sposta `ClipStack.app` in Applicazioni.
+2. Aprilo. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
+3. Per incollare direttamente, attiva ClipStack in **Privacy e sicurezza → Accessibilità**. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V. Dopo un aggiornamento può servire toglierlo dall'elenco e aggiungerlo di nuovo.
+
+La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
+
+## Privacy
+
+Niente esce dal Mac: ClipStack non usa la rete. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+
+## Contribuire
+
+Le istruzioni per compilare e provare il codice sono in [CONTRIBUTING.md](CONTRIBUTING.md), in inglese.

@@ -1,5 +1,91 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
+  <img src="assets/icon.png" width="112" alt="">
+  <h1>ClipStack</h1>
+  <p>A light, native clipboard manager for the macOS menu bar.</p>
+  <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+</div>
 
-# Alternativa a Maccy
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+  <img src="docs/images/panel-light.png" alt="The ClipStack panel, with the preview of a copied image next to it">
+</picture>
 
-Created in [T3 Code](https://t3.codes).
+ClipStack remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
+
+## Memory
+
+Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with macOS 27.3. The history holds 1,000 clips, 100 of them 2560 × 1440 images.
+
+| | |
+| --- | ---: |
+| Running, panel never opened | 15 MB |
+| Panel open | 33 MB |
+| Panel closed, after 10 to 40 openings | 26-30 MB |
+
+Every pull request repeats this test. It fails if memory grows from one opening to the next.
+
+## Features
+
+- **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
+- **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
+- **Search** that ignores case and accents.
+- **Images** can be dragged into other apps or saved as files.
+- **Limits by time and space**, different for text, images and files. Pinned clips never expire.
+- **Paste directly** into the active app, with or without formatting.
+- **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default.
+- **English and Italian**, light and dark.
+
+## Install
+
+ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
+
+1. Download the zip from the [latest release](https://github.com/Antka5/ClipStack/releases/latest) and move `ClipStack.app` to Applications.
+2. Open it. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+3. To paste directly, allow ClipStack under **Privacy & Security → Accessibility**. Without it, ClipStack still copies the clip and you paste with ⌘V. After an update you may need to remove it from that list and add it again.
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| ⇧⌘C | Open or close ClipStack. You can change it in the settings |
+| ↑ ↓ | Move |
+| ↩ | Paste |
+| ⇧↩ | Paste as plain text |
+| ⌘↩ or ⌘C | Copy without pasting |
+| ⌘1 … ⌘9 | Paste one of the first nine clips |
+| ⇥ | Next filter |
+| ⌘P | Pin or unpin |
+| ⌘S | Save the image |
+| ⌘O | Open the link or the source page |
+| ⌘⌫ | Delete |
+| ⌘, | Settings |
+
+Right-click the menu bar icon to pause ClipStack or clear the history.
+
+## Privacy
+
+- Nothing leaves your Mac. ClipStack makes no network connections.
+- Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
+- The history is in `~/Library/Application Support/ClipStack`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
+- Deleted clips are overwritten in the history file, not just marked as deleted.
+
+## Build
+
+You need [Rust](https://rustup.rs) and the Xcode Command Line Tools (`xcode-select --install`).
+
+```bash
+git clone https://github.com/Antka5/ClipStack.git
+cd ClipStack
+./scripts/bundle.sh
+open dist/ClipStack.app
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
+
+## Thanks
+
+[Maccy](https://github.com/p0deje/Maccy) is the clipboard manager that inspired this one, and the requests of its users shaped the roadmap. ClipStack does not share code with it.
+
+## License
+
+[MIT](LICENSE)
