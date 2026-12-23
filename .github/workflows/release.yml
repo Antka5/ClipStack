@@ -22,18 +22,7 @@ jobs:
         env:
           SIGNING_P12: ${{ secrets.SIGNING_P12 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(openssl rand -hex 16)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -t 3600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          base64 --decode <<< "$SIGNING_P12" > "$RUNNER_TEMP/signing.p12"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/signing.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
-          echo "CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-          echo "CODESIGN_IDENTITY=ClipStack Release Signing" >> "$GITHUB_ENV"
+        run: ./scripts/load-certificate.sh
       - run: ./scripts/bundle.sh --universal
       - name: Check who signed it
         # Installed copies refuse updates signed by anyone else.
