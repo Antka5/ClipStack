@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Sixteen new sounds for when you copy something, eight modern and eight natural, besides Pop. Turn on **Play a sound** in the settings and choose one from the menu next to it: you hear it right away. Sounds are still off unless you want them.
+
 ## 0.1.2
 
 - ClipStack no longer needs any permission. Choosing a clip copies it, and you paste it with ⌘V. If you want ClipStack to paste by itself, turn on **Paste into the active app** in the settings: only then it asks. If you already used ClipStack, your setting stays as it was.

@@ -9,6 +9,8 @@
 
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
+use crate::prefs::Prefs;
+use crate::sounds;
 use crate::system;
 use crate::update::{self, Place, Release};
 use clipstack_core::{Hotkey, Kind, Query, Settings, Version, settings::modifier, uti};
@@ -380,10 +382,35 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         check!(format!("the permission appears only when pasting is on ({on}, {off})"), on > off + 15.0);
     }
     if let Some(p) = app().prefs() {
+        sounds(&p);
         p.window().close();
     }
     spin(mtm, 0.1);
     check!("settings are freed when closed", app().prefs().is_none());
+}
+
+/// Nothing is heard: the self-tests stop just before playing.
+fn sounds(prefs: &Prefs) {
+    for (i, s) in sounds::ALL.iter().enumerate() {
+        let seconds = s.load().map_or(0.0, |s| s.duration());
+        check!(format!("sound {}: {seconds:.2} s", s.id), seconds > 0.02 && seconds < 2.0);
+        check!("its name is its own", sounds::position(s.id) == i);
+    }
+    check!("an unknown sound becomes the first", sounds::position("from the future") == 0);
+
+    check!("no sound to choose while they are off", !prefs.can_choose_sound() && app().last_sound().is_none());
+    prefs.click_sound(true);
+    check!("turning sounds on plays the current one", app().settings().sound && app().last_sound() == Some("pop"));
+    let mut id = "";
+    let chosen = sounds::ALL.iter().enumerate().all(|(i, s)| {
+        prefs.choose_sound(i);
+        id = s.id;
+        app().settings().sound_name == id && app().last_sound() == Some(id)
+    });
+    check!("choosing a sound saves and plays it", chosen);
+    check!("the menu is on only with the sounds", prefs.can_choose_sound());
+    prefs.click_sound(false);
+    check!("turning them off keeps the choice", !prefs.can_choose_sound() && app().settings().sound_name == id);
 }
 
 // MARK: Updates
