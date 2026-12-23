@@ -9,10 +9,7 @@ pub const SEARCH_CHARS: usize = 20_000;
 
 /// Lowercase and strip accents, so "perché" matches "PERCHE".
 pub fn fold(s: &str) -> String {
-    s.nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .collect()
+    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
 }
 
 /// One clean line for the list: whitespace collapsed, invisible characters
@@ -62,9 +59,7 @@ pub fn is_link(s: &str) -> bool {
         return false;
     }
     let lower = prefix(s, 8).to_ascii_lowercase();
-    ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|p| lower.starts_with(p) && s.len() > p.len())
+    ["https://", "http://", "mailto:"].iter().any(|p| lower.starts_with(p) && s.len() > p.len())
 }
 
 /// Host of an address, without "www.".

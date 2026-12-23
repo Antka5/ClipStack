@@ -166,7 +166,15 @@ impl Store {
                 tx.execute(
                     "UPDATE clips SET last_at = ?2, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
                      app_folded = ?6, source_url = COALESCE(?7, source_url) WHERE id = ?1",
-                    params![id, now, bytes as i64, c.app_id, c.app_name, c.app_name.as_deref().map(crate::text::fold), c.source_url],
+                    params![
+                        id,
+                        now,
+                        bytes as i64,
+                        c.app_id,
+                        c.app_name,
+                        c.app_name.as_deref().map(crate::text::fold),
+                        c.source_url
+                    ],
                 )?;
                 tx.execute("DELETE FROM reps WHERE clip = ?1", [id])?;
                 id

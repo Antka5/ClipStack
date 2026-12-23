@@ -21,8 +21,7 @@ pub mod uti {
     /// Compressed formats first: TIFF is only kept when nothing else is there.
     pub const IMAGES: [&str; 5] = [PNG, JPEG, HEIC, GIF, TIFF];
     /// Everything that is written back when a clip is pasted.
-    pub const STORED: [&str; 10] =
-        [TEXT, HTML, RTF, URL, FILE_URL, PNG, JPEG, HEIC, GIF, TIFF];
+    pub const STORED: [&str; 10] = [TEXT, HTML, RTF, URL, FILE_URL, PNG, JPEG, HEIC, GIF, TIFF];
 
     /// Markers from <http://nspasteboard.org> and older password managers.
     /// Content carrying any of these must never be read or stored.
@@ -270,9 +269,8 @@ mod tests {
 
     #[test]
     fn plain_and_rich_text() {
-        let (c, k) = cap(&[(uti::TEXT, "ciao"), (uti::HTML, "<b>ciao</b>"), ("com.app.private", "x")])
-            .normalize()
-            .unwrap();
+        let (c, k) =
+            cap(&[(uti::TEXT, "ciao"), (uti::HTML, "<b>ciao</b>"), ("com.app.private", "x")]).normalize().unwrap();
         assert_eq!(k, Kind::Text);
         assert_eq!(types(&c), [uti::TEXT, uti::HTML]);
         assert_eq!(c.title(k), "ciao");
@@ -329,7 +327,11 @@ mod tests {
     fn files() {
         let c = Capture {
             reps: vec![
-                Representation { item: 0, uti: uti::FILE_URL.into(), data: b"file:///tmp/Relazione%20finale.pdf".to_vec() },
+                Representation {
+                    item: 0,
+                    uti: uti::FILE_URL.into(),
+                    data: b"file:///tmp/Relazione%20finale.pdf".to_vec(),
+                },
                 Representation { item: 0, uti: uti::TEXT.into(), data: b"Relazione finale.pdf".to_vec() },
                 Representation { item: 0, uti: uti::TIFF.into(), data: b"icon".to_vec() },
                 Representation { item: 1, uti: uti::FILE_URL.into(), data: b"file:///tmp/dir/".to_vec() },

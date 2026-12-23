@@ -1,6 +1,4 @@
-use clipstack_core::{
-    Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti,
-};
+use clipstack_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
 use std::path::PathBuf;
 
 const DAY: i64 = 86_400_000;
