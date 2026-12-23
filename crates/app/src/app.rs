@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
     NSControlStateValueOn, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK,
     NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
@@ -696,6 +696,19 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn pending(&self) -> u32 {
         self.ivars().pending.get()
+    }
+}
+
+/// Shows a window. The self-tests keep theirs out of the way, unless asked not to.
+pub fn present(window: &NSWindow, take_keyboard: bool) {
+    #[cfg(feature = "self-test")]
+    if crate::selftest::hide(window) {
+        return;
+    }
+    if take_keyboard {
+        window.makeKeyAndOrderFront(None);
+    } else {
+        window.orderFrontRegardless();
     }
 }
 

@@ -6,6 +6,9 @@
 //! `--self-test --keys` presses real keys: the global shortcut, Return and the
 //! resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
+//!
+//! Windows stay behind the desktop picture, except with `--keys`. Add
+//! `--visible` to see them.
 
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
@@ -35,6 +38,7 @@ const MAX_GROWTH_MB: f64 = 3.0;
 
 thread_local! {
     static FAILED: Cell<u32> = const { Cell::new(0) };
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 macro_rules! check {
@@ -47,10 +51,32 @@ macro_rules! check {
     }};
 }
 
+/// Shows a window behind the desktop picture and without the keyboard, so that
+/// people can keep working while the tests run. It is drawn all the same, which
+/// memory figures and screenshots need. False when windows are to be seen.
+pub fn hide(window: &NSWindow) -> bool {
+    const DESKTOP: i32 = 2;
+    /// The picture itself is a couple of levels below the one named after it.
+    const BELOW_PICTURE: isize = 10;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowLevelForKey(key: i32) -> i32;
+    }
+    let hidden = HIDDEN.with(Cell::get);
+    if hidden {
+        // SAFETY: looks up a constant.
+        window.setLevel(unsafe { CGWindowLevelForKey(DESKTOP) } as isize - BELOW_PICTURE);
+        window.setIgnoresMouseEvents(true);
+        window.orderFrontRegardless();
+    }
+    hidden
+}
+
 pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys) = (has("--memory"), has("--keys"));
+    HIDDEN.with(|h| h.set(!keys && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
@@ -423,7 +449,11 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     u.offer(good.clone(), None, false);
     let seen = window().is_some_and(|w| w.isVisible());
     check!("a new version opens a window", seen);
-    check!("which does not take the keyboard", window().is_some_and(|w| !w.isKeyWindow()));
+    if HIDDEN.with(Cell::get) {
+        println!("skip: hidden windows never take the keyboard");
+    } else {
+        check!("which does not take the keyboard", window().is_some_and(|w| !w.isKeyWindow()));
+    }
     close(1);
     check!("remind me later closes it", window().is_none() && app().settings().skipped_version.is_empty());
     u.offer(good.clone(), None, false);

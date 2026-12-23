@@ -328,7 +328,7 @@ impl Prefs {
 
     pub fn show(&self) {
         self.refresh();
-        self.ivars().window.makeKeyAndOrderFront(None);
+        crate::app::present(&self.ivars().window, true);
     }
 
     pub fn refresh(&self) {

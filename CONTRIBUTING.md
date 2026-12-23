@@ -38,7 +38,10 @@ target/release/clipstack --self-test --memory      # memory limits
 target/release/clipstack --self-test --keys        # real key presses, needs Accessibility
 ```
 
-The self-tests use a private pasteboard and a temporary history, so they never touch your own. Windows appear on screen for a few seconds. CI runs everything except `--keys`.
+The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
+
+- `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
+- `--keys` always needs the screen and the keyboard for a few seconds, and CI does not run it.
 
 Interface text goes through `tr("English", "Italiano")`: please fill in both.
 
