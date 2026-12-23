@@ -67,10 +67,11 @@ enum Field {
     Space,
     Images,
     Files,
+    Updates,
 }
 
 impl Field {
-    const ALL: [Field; 12] = [
+    const ALL: [Field; 13] = [
         Field::Position,
         Field::Paste,
         Field::Flash,
@@ -83,6 +84,7 @@ impl Field {
         Field::Space,
         Field::Images,
         Field::Files,
+        Field::Updates,
     ];
 }
 
@@ -277,6 +279,9 @@ define_class!(
                 self.refresh();
             }
         }
+
+        #[unsafe(method(checkUpdates:))]
+        fn check_updates(&self, _: Option<&AnyObject>) { app().updates().check(true) }
 
         #[unsafe(method(openRepository:))]
         fn open_repository(&self, _: Option<&AnyObject>) {
@@ -506,8 +511,14 @@ impl Prefs {
         let version = format!("{} {}", tr("Version", "Versione"), env!("CARGO_PKG_VERSION"));
         let version = views::label(mtm, &version, 12.0, &NSColor::secondaryLabelColor());
         let link = self.button(tr("Code on GitHub", "Codice su GitHub"), sel!(openRepository:));
-        for v in [&**icon as &NSView, &name, &version, &link] {
+        let check = self.button(tr("Check for Updates…", "Cerca aggiornamenti…"), sel!(checkUpdates:));
+        let daily = tr("Check for updates automatically", "Cerca aggiornamenti in automatico");
+        let daily = self.checkbox(Field::Updates, daily, app().settings().check_updates);
+        for v in [&**icon as &NSView, &name, &version, &check, &daily, &link] {
             stack.addArrangedSubview(v);
+        }
+        for v in [&*version as &NSView, &daily] {
+            stack.setCustomSpacing_afterView(16.0, v);
         }
         self.wrap(&stack)
     }
@@ -626,6 +637,7 @@ impl Prefs {
             Field::Space => s.max_mb = SPACE[index.min(SPACE.len() - 1)],
             Field::Images => s.save_images = on,
             Field::Files => s.save_files = on,
+            Field::Updates => s.check_updates = on,
         }
         app().apply(s);
         self.refresh();
@@ -696,6 +708,13 @@ impl Prefs {
         allow.setHidden(false);
         // SAFETY: a click with no sender is allowed.
         unsafe { allow.performClick(None) };
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn click_daily_check(&self) {
+        let daily = self.checkbox(Field::Updates, "", true);
+        // SAFETY: a click with no sender is allowed.
+        unsafe { daily.performClick(None) };
     }
 
     #[cfg(feature = "self-test")]

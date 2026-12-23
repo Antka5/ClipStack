@@ -33,6 +33,7 @@ Every pull request repeats this test. It fails if memory grows from one opening 
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **Paste directly** into the active app, with or without formatting.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default.
+- **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **English and Italian**, light and dark.
 
 ## Install
@@ -41,7 +42,7 @@ ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 
 1. Download the zip from the [latest release](https://github.com/Antka5/ClipStack/releases/latest) and move `ClipStack.app` to Applications.
 2. Open it. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
-3. To paste directly, press **Allow…** in the ClipStack settings. It opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then ask which apps it can control: choose the ones you paste into. Without this permission, ClipStack still copies the clip and you paste with ⌘V. After an update you may need to remove it from that list and add it again.
+3. To paste directly, press **Allow…** in the ClipStack settings. It opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then ask which apps it can control: choose the ones you paste into. Without this permission, ClipStack still copies the clip and you paste with ⌘V.
 
 ## Shortcuts
 
@@ -60,11 +61,11 @@ ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
 | ⌘⌫ | Delete |
 | ⌘, | Settings |
 
-Right-click the menu bar icon to pause ClipStack or clear the history.
+Right-click the menu bar icon to pause ClipStack, clear the history or check for updates.
 
 ## Privacy
 
-- Nothing leaves your Mac. ClipStack makes no network connections.
+- Your clips never leave your Mac. The only connection ClipStack makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/ClipStack`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.

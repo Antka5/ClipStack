@@ -20,6 +20,7 @@ ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto 
 - **Immagini** da trascinare in altre app o salvare come file.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
 - **Incolla direttamente** nell'app attiva, con o senza formattazione.
+- **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
 - **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti.
 
 ## Installazione
@@ -28,13 +29,13 @@ Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
 1. Scarica lo zip dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest) e sposta `ClipStack.app` in Applicazioni.
 2. Aprilo. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
-3. Per incollare direttamente, premi **Consenti…** nelle impostazioni di ClipStack. Si apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi chiederti quali app può controllare: scegli quelle in cui incolli. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V. Dopo un aggiornamento può servire toglierlo dall'elenco e aggiungerlo di nuovo.
+3. Per incollare direttamente, premi **Consenti…** nelle impostazioni di ClipStack. Si apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi chiederti quali app può controllare: scegli quelle in cui incolli. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
 
 ## Privacy
 
-Niente esce dal Mac: ClipStack non usa la rete. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Quello che copi non esce mai dal Mac. L'unico collegamento che ClipStack fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
 
 ## Contribuire
 

@@ -42,6 +42,12 @@ pub struct Settings {
     pub max_mb: u32,
     /// Bundle identifiers whose copies are never stored.
     pub ignored_apps: Vec<String>,
+    /// Look for a new version once a day.
+    pub check_updates: bool,
+    /// When the last check went well, in milliseconds since 1970.
+    pub last_update_check: i64,
+    /// The version the user does not want to hear about.
+    pub skipped_version: String,
 }
 
 impl Default for Settings {
@@ -70,6 +76,9 @@ impl Default for Settings {
             ]
             .map(String::from)
             .to_vec(),
+            check_updates: true,
+            last_update_check: 0,
+            skipped_version: String::new(),
         }
     }
 }
@@ -91,6 +100,9 @@ impl Settings {
             ("file_days", self.file_days.to_string()),
             ("max_mb", self.max_mb.to_string()),
             ("ignored_apps", self.ignored_apps.join("\n")),
+            ("check_updates", b(self.check_updates)),
+            ("last_update_check", self.last_update_check.to_string()),
+            ("skipped_version", self.skipped_version.clone()),
         ]
     }
 
@@ -128,6 +140,9 @@ impl Settings {
                 Some(v) => v.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
                 None => d.ignored_apps,
             },
+            check_updates: flag("check_updates", d.check_updates),
+            last_update_check: map.get("last_update_check").and_then(|v| v.parse().ok()).unwrap_or(0),
+            skipped_version: map.get("skipped_version").cloned().unwrap_or_default(),
         }
     }
 }
@@ -149,6 +164,9 @@ mod tests {
             paste_directly: false,
             text_days: 7,
             ignored_apps: vec!["a.b".into(), "c.d".into()],
+            check_updates: false,
+            last_update_check: 1_800_000_000_000,
+            skipped_version: "0.2.0".into(),
             ..Default::default()
         };
         assert_eq!(Settings::from_pairs(&map(&s)), s);

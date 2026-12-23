@@ -10,13 +10,34 @@ permissions:
 jobs:
   release:
     runs-on: macos-latest
+    # Holds the signing certificate, and opens only for version tags.
+    environment: release
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Load the signing certificate
+        env:
+          SIGNING_P12: ${{ secrets.SIGNING_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -t 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<< "$SIGNING_P12" > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          echo "CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "CODESIGN_IDENTITY=ClipStack Release Signing" >> "$GITHUB_ENV"
       - run: ./scripts/bundle.sh --universal
+      - name: Check who signed it
+        # Installed copies refuse updates signed by anyone else.
+        run: codesign -d -r- dist/ClipStack.app 2>&1 | grep -F 'certificate leaf = H"64e5f962f65368ca8f4170858cbef900c162fc85"'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

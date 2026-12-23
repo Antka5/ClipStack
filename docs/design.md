@@ -20,6 +20,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **The permission to paste is granted in System Settings.** Since macOS 27.3 `AXIsProcessTrustedWithOptions` shows no dialog for most apps and does not add them to the list, so the button opens the page itself. Apple [renamed that page](https://support.apple.com/en-us/149699), which is why the interface never names it. Launched from a terminal, ClipStack inherits the terminal's permission: to test this, open the bundle from Finder.
 
+**Updates are checked by signature, not by where they come from.** The app asks GitHub for the latest release, downloads the zip and accepts it only if it is signed with the same certificate as the running copy, has the announced version and is intact. Then it moves the old bundle away, puts the new one in its place and restarts. `curl`, `ditto`, `codesign` and `plutil`, all part of macOS, do the work in short separate processes, because the networking frameworks would stay in the app's memory for good. The daily check never takes the keyboard: someone may be typing, and Return would install the update.
+
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.

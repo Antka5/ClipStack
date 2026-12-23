@@ -10,6 +10,8 @@ mod preview;
 mod selftest;
 mod strings;
 mod system;
+mod update;
+mod update_window;
 mod views;
 
 fn main() {
