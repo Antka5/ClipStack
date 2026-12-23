@@ -86,14 +86,10 @@ impl UpdateWindow {
     /// typing, and Return would install the update.
     pub fn show(&self, take_keyboard: bool) {
         let w = &self.ivars().window;
-        if take_keyboard {
-            if app().live() {
-                crate::app::come_forward(self.mtm());
-            }
-            w.makeKeyAndOrderFront(None);
-        } else {
-            w.orderFrontRegardless();
+        if take_keyboard && app().live() {
+            crate::app::come_forward(self.mtm());
         }
+        crate::app::present(w, take_keyboard);
     }
 
     pub fn close(&self) {

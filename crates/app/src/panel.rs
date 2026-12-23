@@ -449,7 +449,7 @@ impl Panel {
         let v = self.ivars();
         v.table.reloadData();
         self.select_first();
-        v.window.makeKeyAndOrderFront(None);
+        crate::app::present(&v.window, true);
         v.window.makeFirstResponder(Some(&v.search));
         // Set last, or activation changes while opening would close it. Tests run
         // unattended, where any other window may take the keyboard.
