@@ -1,0 +1,285 @@
+//! The few C interfaces AppKit does not cover: global hotkey, synthetic paste,
+//! accessibility permission and keyboard layout.
+
+use clipstack_core::{Hotkey, settings::modifier};
+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString};
+use std::ffi::c_void;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Ref = *mut c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HotKeyId {
+    signature: u32,
+    id: u32,
+}
+
+#[repr(C)]
+struct EventType {
+    class: u32,
+    kind: u32,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: Ref;
+
+    fn GetApplicationEventTarget() -> Ref;
+    fn InstallEventHandler(
+        target: Ref,
+        handler: extern "C" fn(Ref, Ref, Ref) -> i32,
+        count: usize,
+        types: *const EventType,
+        user: Ref,
+        out: *mut Ref,
+    ) -> i32;
+    fn RegisterEventHotKey(code: u32, modifiers: u32, id: HotKeyId, target: Ref, options: u32, out: *mut Ref) -> i32;
+    fn UnregisterEventHotKey(hotkey: Ref) -> i32;
+    fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> Ref;
+    fn TISGetInputSourceProperty(source: Ref, key: Ref) -> *const NSData;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        code: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead_keys: *mut u32,
+        max: usize,
+        len: *mut usize,
+        out: *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> u8;
+    fn CGEventSourceCreate(state: i32) -> Ref;
+    fn CGEventCreateKeyboardEvent(source: Ref, code: u16, down: bool) -> Ref;
+    fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventPost(tap: u32, event: Ref);
+    fn CFRelease(object: Ref);
+}
+
+unsafe extern "C" {
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(queue: *const c_void, context: Ref, work: extern "C" fn(Ref));
+    fn malloc_zone_pressure_relief(zone: Ref, goal: usize) -> usize;
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Local midnight, `days` days before the day `at` falls in.
+pub fn day_start(at: i64, days: i32) -> i64 {
+    let secs: libc::time_t = at.div_euclid(1000);
+    // SAFETY: plain C calls on local values. `mktime` normalizes the day, which
+    // also gets daylight saving changes right.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut tm);
+        tm.tm_hour = 0;
+        tm.tm_min = 0;
+        tm.tm_sec = 0;
+        tm.tm_mday -= days;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm) * 1000
+    }
+}
+
+/// Runs `work` on the main thread, from any thread.
+pub fn on_main(work: extern "C" fn(*mut c_void)) {
+    // SAFETY: the main queue lives as long as the process, no context is passed.
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), work) }
+}
+
+/// Asks malloc to return free pages to the system.
+pub fn trim_memory() {
+    // SAFETY: a null zone means "all zones".
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// A system-wide shortcut, active until dropped.
+pub struct RegisteredHotkey(Ref);
+
+impl RegisteredHotkey {
+    pub fn new(hotkey: Hotkey) -> Option<RegisteredHotkey> {
+        let mut out = std::ptr::null_mut();
+        let id = HotKeyId { signature: u32::from_be_bytes(*b"ClSt"), id: 1 };
+        // SAFETY: documented Carbon call. `out` is only used on success.
+        let status = unsafe {
+            RegisterEventHotKey(hotkey.key_code, hotkey.modifiers, id, GetApplicationEventTarget(), 0, &mut out)
+        };
+        (status == 0 && !out.is_null()).then_some(RegisteredHotkey(out))
+    }
+}
+
+impl Drop for RegisteredHotkey {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`, unregistered once.
+        unsafe { UnregisterEventHotKey(self.0) };
+    }
+}
+
+/// Installs the callback for every registered hotkey. Call once.
+pub fn on_hotkey(handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32) {
+    let pressed = EventType { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
+    // SAFETY: the handler is a plain function, valid for the whole process.
+    unsafe {
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            handler,
+            1,
+            &pressed,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// Whether macOS lets us press Command-V for the user. With `ask`, macOS shows
+/// its own dialog when the permission is missing.
+pub fn can_paste(ask: bool) -> bool {
+    let key = NSString::from_str("AXTrustedCheckOptionPrompt");
+    let options = NSDictionary::from_slices(&[&*key], &[&*NSNumber::new_bool(ask)]);
+    // SAFETY: NSDictionary is toll-free bridged to CFDictionary.
+    unsafe { AXIsProcessTrustedWithOptions(&*options) != 0 }
+}
+
+/// Presses Command-V in the active app.
+pub fn press_paste() {
+    const COMMAND: u64 = 0x0010_0000;
+    const LEFT_COMMAND: u64 = 0x0000_0008;
+    press_key(paste_key_code(), COMMAND | LEFT_COMMAND);
+}
+
+/// Sends a key press to whatever has the keyboard.
+pub fn press_key(code: u16, flags: u64) {
+    const SESSION_TAP: u32 = 1;
+    // SAFETY: each object is checked for null and released once.
+    unsafe {
+        let source = CGEventSourceCreate(0);
+        for down in [true, false] {
+            let event = CGEventCreateKeyboardEvent(source, code, down);
+            if !event.is_null() {
+                CGEventSetFlags(event, flags);
+                CGEventPost(SESSION_TAP, event);
+                CFRelease(event);
+            }
+        }
+        if !source.is_null() {
+            CFRelease(source);
+        }
+    }
+}
+
+/// The key that types V with Command held, which moves on layouts like Dvorak.
+fn paste_key_code() -> u16 {
+    const V_ON_QWERTY: u16 = 9;
+    if translate(V_ON_QWERTY, modifier::COMMAND).as_deref() == Some("v") {
+        return V_ON_QWERTY;
+    }
+    (0..128).find(|c| translate(*c, modifier::COMMAND).as_deref() == Some("v")).unwrap_or(V_ON_QWERTY)
+}
+
+fn translate(code: u16, modifiers: u32) -> Option<String> {
+    const DISPLAY: u16 = 3;
+    const NO_DEAD_KEYS: u32 = 1;
+    // SAFETY: the layout data belongs to `source`, released after its last use.
+    unsafe {
+        let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        if source.is_null() {
+            return None;
+        }
+        let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData).as_ref();
+        let text = data.and_then(|d| {
+            let (mut dead, mut len, mut buf) = (0u32, 0usize, [0u16; 8]);
+            let status = UCKeyTranslate(
+                d.as_bytes_unchecked().as_ptr().cast(),
+                code,
+                DISPLAY,
+                (modifiers >> 8) & 0xFF,
+                u32::from(LMGetKbdType()),
+                NO_DEAD_KEYS,
+                &mut dead,
+                buf.len(),
+                &mut len,
+                buf.as_mut_ptr(),
+            );
+            (status == 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+        });
+        CFRelease(source);
+        text
+    }
+}
+
+/// How a shortcut is written in menus, such as "⇧⌘C".
+pub fn describe(hotkey: Hotkey) -> String {
+    let mut s = String::new();
+    for (flag, symbol) in
+        [(modifier::CONTROL, '⌃'), (modifier::OPTION, '⌥'), (modifier::SHIFT, '⇧'), (modifier::COMMAND, '⌘')]
+    {
+        if hotkey.modifiers & flag != 0 {
+            s.push(symbol);
+        }
+    }
+    let named = match hotkey.key_code {
+        36 => "↩",
+        48 => "⇥",
+        49 => "␣",
+        51 => "⌫",
+        53 => "⎋",
+        117 => "⌦",
+        123 => "←",
+        124 => "→",
+        125 => "↓",
+        126 => "↑",
+        122 => "F1",
+        120 => "F2",
+        99 => "F3",
+        118 => "F4",
+        96 => "F5",
+        97 => "F6",
+        98 => "F7",
+        100 => "F8",
+        101 => "F9",
+        109 => "F10",
+        103 => "F11",
+        111 => "F12",
+        _ => "",
+    };
+    if named.is_empty() {
+        let key = translate(hotkey.key_code as u16, 0).filter(|k| !k.trim().is_empty());
+        s.push_str(&key.map_or_else(|| format!("#{}", hotkey.key_code), |k| k.to_uppercase()));
+    } else {
+        s.push_str(named);
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_start_at_local_midnight() {
+        let t = now();
+        let today = day_start(t, 0);
+        assert!(today <= t && t - today < 25 * 3_600_000);
+        let yesterday = day_start(t, 1);
+        assert!((23..=25).contains(&((today - yesterday) / 3_600_000)));
+        assert_eq!(day_start(today, 0), today);
+    }
+
+    #[test]
+    fn shortcuts_are_readable() {
+        let h = |key_code, modifiers| describe(Hotkey { key_code, modifiers });
+        assert_eq!(h(49, modifier::CONTROL | modifier::OPTION), "⌃⌥␣");
+        assert_eq!(h(122, 0), "F1");
+        assert!(h(8, modifier::SHIFT | modifier::COMMAND).starts_with("⇧⌘"));
+    }
+}

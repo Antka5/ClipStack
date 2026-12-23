@@ -1,0 +1,412 @@
+//! Small building blocks shared by the panel, the preview and the settings.
+
+use crate::app::app;
+use crate::strings::{italian, tr};
+use crate::system;
+use block2::RcBlock;
+use clipstack_core::{Clip, Kind, text};
+use objc2::rc::Retained;
+use objc2::runtime::{Bool, Sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBackgroundStyle, NSBezierPath,
+    NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
+    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView,
+    NSTableView, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+};
+use objc2_foundation::{
+    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, ns_string,
+};
+use std::ptr::NonNull;
+
+pub const ROW_HEIGHT: f64 = 44.0;
+pub const HEADER_HEIGHT: f64 = 26.0;
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+// MARK: Drawing
+
+fn drawn(size: NSSize, draw: impl Fn(NSRect) + 'static) -> Retained<NSImage> {
+    let block = RcBlock::new(move |r: NSRect| {
+        draw(r);
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(size, false, &block)
+}
+
+/// Three stacked cards. The front one fills up for a moment after each copy.
+pub fn menu_icon(active: bool) -> Retained<NSImage> {
+    let image = drawn(NSSize::new(18.0, 18.0), move |_| {
+        NSColor::blackColor().set();
+        let line = |x0: f64, x1: f64, y: f64| {
+            let p = NSBezierPath::bezierPath();
+            p.setLineWidth(1.5);
+            p.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
+            p.moveToPoint(NSPoint::new(x0, y));
+            p.lineToPoint(NSPoint::new(x1, y));
+            p.stroke();
+        };
+        line(6.0, 12.0, 16.0);
+        line(4.5, 13.5, 13.5);
+        let card = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(2.75, 2.25, 12.5, 8.5), 2.2, 2.2);
+        card.setLineWidth(1.5);
+        card.stroke();
+        if active {
+            card.fill();
+        }
+    });
+    image.setTemplate(true);
+    image
+}
+
+/// Stretchable mask giving a translucent window round corners.
+pub fn corner_mask(radius: f64) -> Retained<NSImage> {
+    let side = radius * 2.0 + 1.0;
+    let image = drawn(NSSize::new(side, side), move |r| {
+        NSColor::blackColor().set();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius).fill();
+    });
+    image.setCapInsets(NSEdgeInsets { top: radius, left: radius, bottom: radius, right: radius });
+    image
+}
+
+/// App icons carry versions up to 1024 pixels. Keep only the size on screen.
+pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
+    let pixels = (side * 2.0) as NSInteger;
+    // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
+    let bitmap = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), pixels, pixels, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
+        )
+    }?;
+    bitmap.setSize(NSSize::new(side, side));
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    image.drawInRect(rect(0.0, 0.0, side, side));
+    NSGraphicsContext::restoreGraphicsState_class();
+    let small = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
+    small.addRepresentation(&bitmap);
+    Some(small)
+}
+
+pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        Some(&NSString::from_str(description)),
+    )
+}
+
+// MARK: Text
+
+/// Secondary text for use directly on glass. There the system color is blended
+/// with the background and nearly disappears in dark mode.
+pub fn soft_text() -> Retained<NSColor> {
+    let pick = RcBlock::new(|look: NonNull<NSAppearance>| -> NonNull<NSColor> {
+        // SAFETY: AppKit passes a valid appearance, and the constants are its own.
+        let dark = unsafe {
+            let names = NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]);
+            let best = look.as_ref().bestMatchFromAppearancesWithNames(&names);
+            best.is_some_and(|n| &*n == NSAppearanceNameDarkAqua)
+        };
+        let color = NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.65);
+        NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
+    });
+    // SAFETY: the block returns an autoreleased color, as documented.
+    unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
+}
+
+pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&NSString::from_str(s), mtm);
+    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setTextColor(Some(color));
+    l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    l
+}
+
+pub fn icon_button(
+    mtm: MainThreadMarker,
+    name: &str,
+    tip: &str,
+    target: &objc2::runtime::AnyObject,
+    action: Sel,
+) -> Retained<NSButton> {
+    let image = symbol(name, tip).unwrap_or_default();
+    // SAFETY: callers pass an action their target implements.
+    let b = unsafe { NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm) };
+    b.setBordered(false);
+    b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    b.setToolTip(Some(&NSString::from_str(tip)));
+    b
+}
+
+fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) -> String {
+    let d = NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0);
+    NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&d, date, time).to_string()
+}
+
+/// Short and relative, for the list.
+pub fn when(at: i64, now: i64) -> String {
+    let minutes = (now - at) / 60_000;
+    if minutes < 1 {
+        tr("now", "adesso").into()
+    } else if minutes < 60 {
+        format!("{minutes} {}", tr("min ago", "min fa"))
+    } else if at >= system::day_start(now, 1) {
+        format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
+    } else {
+        format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle)
+    }
+}
+
+/// Complete, for the preview.
+pub fn full_date(at: i64) -> String {
+    format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::ShortStyle)
+}
+
+/// Safe in file names.
+pub fn file_stamp(at: i64) -> String {
+    let f = NSDateFormatter::new();
+    f.setDateFormat(Some(ns_string!("yyyy-MM-dd HH.mm.ss")));
+    f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0)).to_string()
+}
+
+pub fn clip_title(c: &Clip) -> String {
+    match (c.kind, c.size) {
+        (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr("Image", "Immagine")),
+        (Kind::Image, None) => tr("Image", "Immagine").into(),
+        _ if c.title.is_empty() => tr("Formatted text", "Testo formattato").into(),
+        _ => c.title.clone(),
+    }
+}
+
+pub fn clip_subtitle(c: &Clip, now: i64) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(c.app_name.clone());
+    // For a link the site is already in the title.
+    if c.kind != Kind::Link {
+        parts.extend(c.source_url.as_deref().and_then(text::host).map(String::from));
+    }
+    if c.copies > 1 {
+        parts.push(if italian() {
+            format!("copiato {} volte", c.copies)
+        } else {
+            format!("copied {} times", c.copies)
+        });
+    }
+    parts.push(when(c.last_at, now));
+    parts.join(" · ")
+}
+
+// MARK: List
+
+pub struct CellIvars {
+    icon: Retained<NSImageView>,
+    title: Retained<NSTextField>,
+    subtitle: Retained<NSTextField>,
+    key: Retained<NSTextField>,
+}
+
+define_class!(
+    // SAFETY: NSTableCellView may be subclassed and ClipCell has no Drop.
+    #[unsafe(super(NSTableCellView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackCell"]
+    #[ivars = CellIvars]
+    pub struct ClipCell;
+
+    unsafe impl NSObjectProtocol for ClipCell {}
+
+    impl ClipCell {
+        #[unsafe(method(setBackgroundStyle:))]
+        fn set_background_style(&self, style: NSBackgroundStyle) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
+            let v = self.ivars();
+            if style == NSBackgroundStyle::Emphasized {
+                let on = NSColor::alternateSelectedControlTextColor();
+                v.title.setTextColor(Some(&on));
+                v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
+                v.key.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
+            } else {
+                v.title.setTextColor(Some(&NSColor::labelColor()));
+                v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                v.key.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+            }
+        }
+    }
+);
+
+impl ClipCell {
+    pub fn new(mtm: MainThreadMarker) -> Retained<ClipCell> {
+        let icon = NSImageView::new(mtm);
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        let title = label(mtm, "", 13.0, &NSColor::labelColor());
+        // SAFETY: AppKit font weight constant.
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium })));
+        let subtitle = label(mtm, "", 11.0, &NSColor::secondaryLabelColor());
+        let key = label(mtm, "", 11.0, &NSColor::tertiaryLabelColor());
+        key.setAlignment(NSTextAlignment::Right);
+        let this = Self::alloc(mtm).set_ivars(CellIvars { icon, title, subtitle, key });
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, ROW_HEIGHT)] };
+        let v = this.ivars();
+        this.addSubview(&v.icon);
+        for l in [&v.title, &v.subtitle, &v.key] {
+            this.addSubview(l);
+        }
+        this
+    }
+
+    pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
+        let v = self.ivars();
+        v.icon.setImage(picture);
+        let icon_width = if wide { 48.0 } else { 24.0 };
+        v.icon.setFrame(rect(10.0, 7.0, icon_width, 30.0));
+        let x = 10.0 + icon_width + 10.0;
+        let title = clip_title(clip);
+        v.title.setStringValue(&NSString::from_str(&title));
+        v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
+        v.title.setFrame(rect(x, 22.0, width - x - 44.0, 17.0));
+        v.subtitle.setFrame(rect(x, 6.0, width - x - 44.0, 15.0));
+        v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
+        v.key.setFrame(rect(width - 42.0, 14.0, 32.0, 15.0));
+    }
+}
+
+define_class!(
+    // SAFETY: NSTableRowView may be subclassed and ClipRow has no Drop.
+    #[unsafe(super(NSTableRowView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackRow"]
+    pub struct ClipRow;
+
+    unsafe impl NSObjectProtocol for ClipRow {}
+
+    impl ClipRow {
+        /// The search field has the keyboard, but the selection is still live.
+        #[unsafe(method(isEmphasized))]
+        fn is_emphasized(&self) -> bool { true }
+
+        #[unsafe(method(drawSelectionInRect:))]
+        fn draw_selection(&self, _: NSRect) {
+            NSColor::controlAccentColor().set();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 8.0, 8.0).fill();
+        }
+    }
+);
+
+impl ClipRow {
+    pub fn new(mtm: MainThreadMarker) -> Retained<ClipRow> {
+        // SAFETY: plain initializer.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSTableView may be subclassed and HoverTable has no Drop.
+    #[unsafe(super(NSTableView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackTable"]
+    pub struct HoverTable;
+
+    unsafe impl NSObjectProtocol for HoverTable {}
+
+    impl HoverTable {
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            if self.trackingAreas().is_empty() {
+                let options = NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect;
+                // SAFETY: the owner is this view, which owns the area.
+                let area = unsafe {
+                    NSTrackingArea::initWithRect_options_owner_userInfo(
+                        NSTrackingArea::alloc(), rect(0.0, 0.0, 0.0, 0.0), options, Some(self), None,
+                    )
+                };
+                self.addTrackingArea(&area);
+            }
+        }
+
+        /// The row under the mouse is selected, as in a menu.
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
+            app().with_panel(|p| p.hover(row));
+        }
+
+        /// Never take the keyboard from the search field.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool { false }
+    }
+);
+
+impl HoverTable {
+    pub fn new(mtm: MainThreadMarker) -> Retained<HoverTable> {
+        // SAFETY: plain initializer.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed and Flipped has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackFlipped"]
+    pub struct Flipped;
+
+    unsafe impl NSObjectProtocol for Flipped {}
+
+    impl Flipped {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool { true }
+    }
+);
+
+impl Flipped {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Flipped> {
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
+    }
+}
+
+// MARK: Menus
+
+/// Menu bar apps show no menus, but text fields still need the Edit shortcuts.
+pub fn install_main_menu(mtm: MainThreadMarker) {
+    let main = NSMenu::new(mtm);
+    let edit = NSMenu::new(mtm);
+    for (title, action, key) in [
+        ("Undo", sel!(undo:), "z"),
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+        ("Close", sel!(performClose:), "w"),
+    ] {
+        // SAFETY: standard actions, handled by whatever has the keyboard.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        };
+        edit.addItem(&item);
+    }
+    let holder = NSMenuItem::new(mtm);
+    holder.setSubmenu(Some(&edit));
+    main.addItem(&holder);
+    NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
+}
+
+pub fn views(list: &[&NSView]) -> Retained<NSArray<NSView>> {
+    NSArray::from_slice(list)
+}

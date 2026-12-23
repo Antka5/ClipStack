@@ -1,0 +1,22 @@
+//! ClipStack: a light clipboard manager living in the macOS menu bar.
+
+mod app;
+mod images;
+mod panel;
+mod pasteboard;
+mod prefs;
+mod preview;
+#[cfg(feature = "self-test")]
+mod selftest;
+mod strings;
+mod system;
+mod views;
+
+fn main() {
+    let mtm = objc2::MainThreadMarker::new().expect("main() runs on the main thread");
+    #[cfg(feature = "self-test")]
+    if std::env::args().any(|a| a == "--self-test") {
+        return selftest::run(mtm);
+    }
+    app::run(mtm);
+}

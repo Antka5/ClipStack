@@ -1,0 +1,93 @@
+//! Reading and writing the system pasteboard.
+
+use crate::strings::tr;
+use clipstack_core::{Capture, Representation, Settings, classify::is_image, uti};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
+use objc2_foundation::{NSArray, NSData, NSString};
+
+/// Larger copies are left alone: they would only fill the disk.
+const MAX_BYTES: usize = 100_000_000;
+/// Set by macOS on content that arrived from another Apple device.
+const REMOTE: &str = "com.apple.is-remote-clipboard";
+
+/// Where a copy came from.
+#[derive(Clone, Debug, Default)]
+pub struct Origin {
+    pub id: Option<String>,
+    pub name: Option<String>,
+}
+
+impl Origin {
+    /// The app in front is the one the user just copied from.
+    pub fn frontmost() -> Origin {
+        match NSWorkspace::sharedWorkspace().frontmostApplication() {
+            Some(a) => Origin {
+                id: a.bundleIdentifier().map(|s| s.to_string()),
+                name: a.localizedName().map(|s| s.to_string()),
+            },
+            None => Origin::default(),
+        }
+    }
+}
+
+/// Reads the pasteboard, unless its contents are private, ignored or empty.
+/// Types are checked first, so private data is never even read.
+pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option<Capture> {
+    if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
+        return None;
+    }
+    let all: Vec<String> = board.types()?.iter().map(|t| t.to_string()).collect();
+    if all.iter().any(|t| uti::PRIVATE.contains(&t.as_str())) {
+        return None;
+    }
+    let has_files = all.iter().any(|t| t == uti::FILE_URL);
+    if has_files && !settings.save_files {
+        return None;
+    }
+    let origin = if all.iter().any(|t| t == REMOTE) {
+        Origin { id: None, name: Some(tr("Another device", "Altro dispositivo").into()) }
+    } else {
+        origin
+    };
+
+    let mut capture = Capture { app_id: origin.id, app_name: origin.name, ..Default::default() };
+    let mut total = 0;
+    for (index, item) in board.pasteboardItems()?.iter().enumerate() {
+        let types: Vec<String> = item.types().iter().map(|t| t.to_string()).collect();
+        let offers = |t: &str| types.iter().any(|o| o == t);
+        // One image format is enough, and asking for more makes apps render them.
+        let image = uti::IMAGES.into_iter().find(|t| offers(t)).filter(|_| settings.save_images && !has_files);
+        let wanted = uti::STORED.into_iter().filter(|t| !is_image(t)).chain(image).chain([uti::CHROMIUM_SOURCE]);
+        for t in wanted.filter(|t| offers(t)) {
+            let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
+            total += data.length();
+            if total > MAX_BYTES {
+                return None;
+            }
+            capture.reps.push(Representation { item: index as u32, uti: t.into(), data: data.to_vec() });
+        }
+    }
+    Some(capture)
+}
+
+/// Replaces the pasteboard contents and returns the new change count, so the
+/// monitor can tell our own writes from the user's copies.
+pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> isize {
+    let has_text = reps.iter().any(|r| r.uti == uti::TEXT);
+    let mut items: Vec<(u32, Retained<NSPasteboardItem>)> = Vec::new();
+    for r in reps.iter().filter(|r| !(plain && has_text) || r.uti == uti::TEXT) {
+        if items.last().is_none_or(|(n, _)| *n != r.item) {
+            items.push((r.item, NSPasteboardItem::new()));
+        }
+        if let Some((_, item)) = items.last() {
+            item.setData_forType(&NSData::with_bytes(&r.data), &NSString::from_str(&r.uti));
+        }
+    }
+    let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+        items.into_iter().map(|(_, i)| ProtocolObject::from_retained(i)).collect();
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&objects));
+    board.changeCount()
+}

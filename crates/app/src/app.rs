@@ -1,0 +1,724 @@
+//! Owns the history and connects pasteboard, menu bar icon, panel and settings.
+
+use crate::panel::Panel;
+use crate::pasteboard::{self, Origin};
+use crate::prefs::Prefs;
+use crate::strings::tr;
+use crate::system::{self, RegisteredHotkey};
+use crate::{images, views};
+use clipstack_core::store::Thumbnail;
+use clipstack_core::{Capture, Kind, Representation, Retention, Settings, Store, text, uti};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
+    NSControlStateValueOn, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK,
+    NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+};
+use objc2_foundation::{
+    NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
+};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+const CHECK_EVERY: f64 = 0.5;
+const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
+/// Pixels per side of the pictures shown in the list, enough for Retina.
+const THUMBNAIL_PIXELS: u32 = 128;
+
+thread_local! {
+    static APP: OnceCell<&'static App> = const { OnceCell::new() };
+}
+
+/// The running app. Lives until the process ends.
+pub fn app() -> &'static App {
+    APP.with(|a| *a.get().expect("the app is created before any callback"))
+}
+
+/// A picture prepared off the main thread, ready to be stored.
+struct Prepared {
+    capture: Capture,
+    thumb: Option<Thumbnail>,
+    at: i64,
+}
+
+pub struct Ivars {
+    store: RefCell<Store>,
+    settings: RefCell<Settings>,
+    dir: PathBuf,
+    board: Retained<NSPasteboard>,
+    /// False in self-tests: no hotkey, no synthetic keys, no sounds.
+    live: bool,
+    seen: Cell<isize>,
+    paused: Cell<bool>,
+    front: RefCell<Origin>,
+    status: RefCell<Option<Retained<NSStatusItem>>>,
+    hotkey: RefCell<Option<RegisteredHotkey>>,
+    panel: RefCell<Option<Retained<Panel>>>,
+    /// Closed, but possibly still on the call stack: freed on the next turn.
+    closing: RefCell<Option<Retained<Panel>>>,
+    closing_prefs: RefCell<Option<Retained<Prefs>>>,
+    prefs: RefCell<Option<Retained<Prefs>>>,
+    prepared: (Sender<Prepared>, Receiver<Prepared>),
+    pending: Cell<u32>,
+    purged: Cell<i64>,
+    asked: Cell<bool>,
+    pastes: Cell<u32>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and App has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackApp"]
+    #[ivars = Ivars]
+    pub struct App;
+
+    unsafe impl NSObjectProtocol for App {}
+
+    impl App {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _: &NSTimer) {
+            let front = self.ivars().front.borrow().clone();
+            self.check_pasteboard(front);
+            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
+                self.purge();
+            }
+        }
+
+        /// Attributes a copy made just before switching apps to the right one.
+        #[unsafe(method(appActivated:))]
+        fn app_activated(&self, note: &NSNotification) {
+            let previous = self.ivars().front.borrow().clone();
+            self.check_pasteboard(previous);
+            // SAFETY: the notification carries the application under this key.
+            let app = note.userInfo().and_then(|i| i.objectForKey(unsafe { NSWorkspaceApplicationKey }));
+            let origin = match app.and_then(|a| a.downcast::<NSRunningApplication>().ok()) {
+                Some(a) => Origin {
+                    id: a.bundleIdentifier().map(|s| s.to_string()),
+                    name: a.localizedName().map(|s| s.to_string()),
+                },
+                None => Origin::frontmost(),
+            };
+            *self.ivars().front.borrow_mut() = origin;
+        }
+
+        #[unsafe(method(statusClicked:))]
+        fn status_clicked(&self, _: Option<&AnyObject>) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            let menu = event.is_some_and(|e| {
+                e.r#type() == NSEventType::RightMouseDown || e.modifierFlags().contains(NSEventModifierFlags::Control)
+            });
+            if menu { self.show_menu() } else { self.toggle_panel(true) }
+        }
+
+        #[unsafe(method(openFromMenu:))]
+        fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
+
+        #[unsafe(method(togglePause:))]
+        fn toggle_pause(&self, _: Option<&AnyObject>) { self.set_paused(!self.paused()) }
+
+        #[unsafe(method(openSettings:))]
+        fn open_settings_action(&self, _: Option<&AnyObject>) { self.open_settings() }
+
+        #[unsafe(method(clearHistory:))]
+        fn clear_history(&self, _: Option<&AnyObject>) { self.confirm_clear() }
+
+        #[unsafe(method(quit:))]
+        fn quit(&self, _: Option<&AnyObject>) { NSApplication::sharedApplication(self.mtm()).terminate(None) }
+
+        #[unsafe(method(pressPaste:))]
+        fn press_paste(&self, _: Option<&AnyObject>) { system::press_paste() }
+
+        #[unsafe(method(reap:))]
+        fn reap(&self, _: Option<&AnyObject>) {
+            self.ivars().closing.borrow_mut().take();
+            self.ivars().closing_prefs.borrow_mut().take();
+            self.ivars().store.borrow().release_memory();
+            system::trim_memory();
+        }
+
+        #[unsafe(method(unflash:))]
+        fn unflash(&self, _: Option<&AnyObject>) { self.draw_icon(false) }
+    }
+);
+
+extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+    app().toggle_panel(false);
+    0
+}
+
+extern "C" fn pictures_ready(_: *mut c_void) {
+    app().store_prepared();
+}
+
+/// Logs a storage error. The app keeps working: one lost clip is not a crash.
+fn check<T>(what: &str, r: Result<T, impl std::fmt::Display>) -> Option<T> {
+    r.map_err(|e| eprintln!("clipstack: {what}: {e}")).ok()
+}
+
+/// Where the history lives, readable only by this user.
+fn data_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    home.join("Library/Application Support/ClipStack")
+}
+
+pub fn run(mtm: MainThreadMarker) {
+    let ns = NSApplication::sharedApplication(mtm);
+    ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let dir = data_dir();
+    let first_run = !dir.join("history.sqlite").exists();
+    let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
+        Ok(a) => a,
+        Err(e) => {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(tr(
+                "ClipStack cannot open its history",
+                "ClipStack non riesce ad aprire la cronologia",
+            )));
+            alert.setInformativeText(&NSString::from_str(&e));
+            alert.runModal();
+            return;
+        }
+    };
+    app.go_live();
+    if first_run {
+        app.open_settings();
+    }
+    ns.run();
+}
+
+impl App {
+    pub fn start(
+        mtm: MainThreadMarker,
+        dir: PathBuf,
+        board: Retained<NSPasteboard>,
+        live: bool,
+    ) -> Result<&'static App, String> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+        // Also fixes the permissions of a folder that already existed.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let (store, damaged) =
+            Store::open_or_recover(&dir.join("history.sqlite"), system::now()).map_err(|e| e.to_string())?;
+        if let Some(p) = damaged {
+            eprintln!("clipstack: damaged history moved to {}", p.display());
+        }
+        let settings = store.settings().map_err(|e| e.to_string())?;
+        let seen = board.changeCount();
+        let this = App::alloc(mtm).set_ivars(Ivars {
+            store: RefCell::new(store),
+            settings: RefCell::new(settings),
+            dir,
+            board,
+            live,
+            seen: Cell::new(seen),
+            paused: Cell::new(false),
+            front: RefCell::default(),
+            status: RefCell::default(),
+            hotkey: RefCell::default(),
+            panel: RefCell::default(),
+            closing: RefCell::default(),
+            closing_prefs: RefCell::default(),
+            prefs: RefCell::default(),
+            prepared: channel(),
+            pending: Cell::new(0),
+            purged: Cell::new(0),
+            asked: Cell::new(false),
+            pastes: Cell::new(0),
+        });
+        // SAFETY: NSObject's designated initializer.
+        let this: Retained<App> = unsafe { msg_send![super(this), init] };
+        let this: &'static App = Box::leak(Box::new(this));
+        APP.with(|a| a.set(this)).map_err(|_| "already running".to_string())?;
+        this.purge();
+        Ok(this)
+    }
+
+    /// Icon, hotkey, timer: everything that touches the user's desktop.
+    pub fn go_live(&self) {
+        let mtm = self.mtm();
+        views::install_main_menu(mtm);
+
+        let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        status.setAutosaveName(Some(ns_string!("ClipStack")));
+        if let Some(b) = status.button(mtm) {
+            // SAFETY: the target is this object, which is never freed.
+            unsafe {
+                b.setTarget(Some(self));
+                b.setAction(Some(sel!(statusClicked:)));
+            }
+            b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
+            b.setToolTip(Some(ns_string!("ClipStack")));
+        }
+        *self.ivars().status.borrow_mut() = Some(status);
+        self.draw_icon(false);
+
+        system::on_hotkey(hotkey_pressed);
+        self.set_hotkey_enabled(true);
+
+        *self.ivars().front.borrow_mut() = Origin::frontmost();
+        // SAFETY: selectors exist on this class and take one object argument.
+        unsafe {
+            NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(
+                self,
+                sel!(appActivated:),
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+            );
+            let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
+                CHECK_EVERY,
+                self,
+                sel!(tick:),
+                None,
+                true,
+            );
+            // Lets macOS group our wake-ups with others and save energy.
+            timer.setTolerance(CHECK_EVERY / 5.0);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+
+    // MARK: Copies
+
+    pub fn check_pasteboard(&self, origin: Origin) {
+        let v = self.ivars();
+        let count = v.board.changeCount();
+        if v.seen.replace(count) == count || v.paused.get() {
+            return;
+        }
+        let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
+        let Some((capture, kind)) = read.and_then(Capture::normalize) else { return };
+        let at = system::now();
+        if kind != Kind::Image {
+            return self.keep(&capture, kind, None, at);
+        }
+        // Compressing a large screenshot takes a while: not on the main thread.
+        v.pending.set(v.pending.get() + 1);
+        let send = v.prepared.0.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(prepare(capture, at));
+            system::trim_memory();
+            system::on_main(pictures_ready);
+        });
+    }
+
+    fn store_prepared(&self) {
+        while let Ok(p) = self.ivars().prepared.1.try_recv() {
+            self.ivars().pending.set(self.ivars().pending.get() - 1);
+            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at);
+        }
+    }
+
+    fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64) {
+        let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
+        if check("cannot store a clip", stored).is_none() {
+            return;
+        }
+        self.signal(capture, kind);
+        if let Some(p) = self.ivars().panel.borrow().as_ref() {
+            p.reload();
+        }
+    }
+
+    /// Tells the user a copy was kept, in the ways they chose.
+    fn signal(&self, capture: &Capture, kind: Kind) {
+        if !self.ivars().live {
+            return;
+        }
+        let s = self.ivars().settings.borrow();
+        if s.sound
+            && let Some(sound) = NSSound::soundNamed(ns_string!("Pop"))
+        {
+            sound.play();
+        }
+        if s.notify {
+            let body = match kind {
+                Kind::Image => tr("Image", "Immagine").to_string(),
+                _ => capture.title(kind),
+            };
+            notify(tr("Copied", "Copiato"), text::prefix(&body, 100));
+        }
+        if s.flash_icon {
+            self.draw_icon(true);
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe { self.performSelector_withObject_afterDelay(sel!(unflash:), None, 0.35) };
+        }
+    }
+
+    pub fn purge(&self) {
+        let now = system::now();
+        self.ivars().purged.set(now);
+        let limits = Retention::from(&*self.ivars().settings.borrow());
+        check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
+        // Files made for drag and drop are only needed for a moment.
+        if let Ok(files) = std::fs::read_dir(self.drag_dir()) {
+            for f in files.flatten() {
+                let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
+                if age.is_some_and(|a| a.as_secs() > 3600) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+    }
+
+    fn drag_dir(&self) -> PathBuf {
+        self.ivars().dir.join("Drag")
+    }
+
+    // MARK: Panel
+
+    pub fn toggle_panel(&self, from_icon: bool) {
+        if self.ivars().panel.borrow().is_some() { self.close_panel() } else { self.open_panel(from_icon) }
+    }
+
+    pub fn open_panel(&self, from_icon: bool) {
+        if self.ivars().panel.borrow().is_some() {
+            return;
+        }
+        let front = self.ivars().front.borrow().clone();
+        self.check_pasteboard(front);
+        let icon = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window());
+        let panel = Panel::new(self.mtm(), icon.map(|w| w.frame()), from_icon);
+        *self.ivars().panel.borrow_mut() = Some(panel.clone());
+        panel.show();
+    }
+
+    pub fn close_panel(&self) {
+        // Taken out first: closing makes the window resign key, which calls us again.
+        let Some(panel) = self.ivars().panel.borrow_mut().take() else { return };
+        panel.close();
+        *self.ivars().closing.borrow_mut() = Some(panel);
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.0) };
+    }
+
+    pub fn with_panel<R>(&self, f: impl FnOnce(&Panel) -> R) -> Option<R> {
+        let panel = self.ivars().panel.borrow().clone();
+        panel.map(|p| f(&p))
+    }
+
+    pub fn store(&self) -> std::cell::Ref<'_, Store> {
+        self.ivars().store.borrow()
+    }
+
+    // MARK: Actions on a clip
+
+    /// Puts the clip back on the pasteboard and, if asked, pastes it.
+    pub fn use_clip(&self, id: i64, plain: bool, paste: bool) {
+        let v = self.ivars();
+        let Some(reps) = check("cannot read a clip", v.store.borrow().representations(id)) else { return };
+        if reps.is_empty() {
+            return;
+        }
+        v.seen.set(pasteboard::write(&v.board, &reps, plain));
+        check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        self.close_panel();
+        if paste && v.settings.borrow().paste_directly {
+            self.paste();
+        }
+    }
+
+    fn paste(&self) {
+        let v = self.ivars();
+        v.pastes.set(v.pastes.get() + 1);
+        if !v.live {
+            return;
+        }
+        // Asks for the permission once per launch, not at every paste.
+        if system::can_paste(!v.asked.replace(true)) {
+            // The app behind needs a moment to get the keyboard back.
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe { self.performSelector_withObject_afterDelay(sel!(pressPaste:), None, 0.06) };
+        }
+    }
+
+    pub fn delete(&self, id: i64) {
+        check("cannot delete a clip", self.ivars().store.borrow().delete(id));
+        self.with_panel(Panel::reload);
+    }
+
+    pub fn toggle_pin(&self, id: i64) {
+        {
+            let store = self.ivars().store.borrow();
+            let pinned = check("cannot read a clip", store.clip(id)).flatten().is_some_and(|c| c.pinned);
+            check("cannot pin a clip", store.set_pinned(id, !pinned));
+        }
+        self.with_panel(Panel::reload);
+    }
+
+    pub fn ignore_app(&self, bundle_id: &str) {
+        let mut s = self.settings();
+        if !s.ignored_apps.iter().any(|a| a == bundle_id) {
+            s.ignored_apps.push(bundle_id.into());
+            self.apply(s);
+        }
+    }
+
+    /// Opens the page a clip came from, or the link itself.
+    pub fn open_source(&self, id: i64) {
+        let Some(url) = self.source_of(id) else { return };
+        self.close_panel();
+        if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url))
+            && self.ivars().live
+        {
+            NSWorkspace::sharedWorkspace().openURL(&url);
+        }
+    }
+
+    pub fn source_of(&self, id: i64) -> Option<String> {
+        let store = self.ivars().store.borrow();
+        let clip = check("cannot read a clip", store.clip(id)).flatten()?;
+        let link = || check("cannot read a clip", store.text(id, 4096)).flatten().map(|t| t.trim().to_string());
+        if clip.kind == Kind::Link { link() } else { clip.source_url }
+    }
+
+    pub fn save_image(&self, id: i64) {
+        let Some(image) = check("cannot read a clip", self.ivars().store.borrow().image(id)).flatten() else { return };
+        self.close_panel();
+        let mtm = self.mtm();
+        come_forward(mtm);
+        let save = NSSavePanel::savePanel(mtm);
+        save.setNameFieldStringValue(&NSString::from_str(&image_name(&image)));
+        if save.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = save.URL().and_then(|u| u.path()) else { return };
+        if let Err(e) = std::fs::write(path.to_string(), &image.data) {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(tr("The image was not saved", "L'immagine non è stata salvata")));
+            alert.setInformativeText(&NSString::from_str(&e.to_string()));
+            alert.runModal();
+        }
+    }
+
+    /// Writes the picture to a file, for the app it is being dragged to.
+    pub fn image_file(&self, id: i64) -> Option<PathBuf> {
+        let image = check("cannot read a clip", self.ivars().store.borrow().image(id)).flatten()?;
+        check("cannot prepare the drag", export(&self.drag_dir(), id, &image))
+    }
+
+    // MARK: Settings
+
+    pub fn settings(&self) -> Settings {
+        self.ivars().settings.borrow().clone()
+    }
+
+    pub fn apply(&self, s: Settings) {
+        check("cannot save the settings", self.ivars().store.borrow_mut().save_settings(&s));
+        let old = self.ivars().settings.replace(s.clone());
+        if old.hotkey != s.hotkey {
+            self.set_hotkey_enabled(true);
+        }
+        if Retention::from(&old) != Retention::from(&s) {
+            // Not right away: a wrong click must not delete anything. The timer
+            // applies the new limits a few minutes from now.
+            self.ivars().purged.set(system::now());
+        }
+    }
+
+    /// Off while recording a new shortcut, or pressing it would open the panel.
+    pub fn set_hotkey_enabled(&self, on: bool) -> bool {
+        let mut slot = self.ivars().hotkey.borrow_mut();
+        // The old one must go first, or registering the same keys fails.
+        *slot = None;
+        if on && self.ivars().live {
+            *slot = RegisteredHotkey::new(self.ivars().settings.borrow().hotkey);
+        }
+        slot.is_some()
+    }
+
+    pub fn open_settings(&self) {
+        self.close_panel();
+        let mtm = self.mtm();
+        if self.ivars().prefs.borrow().is_none() {
+            let prefs = Prefs::new(mtm);
+            *self.ivars().prefs.borrow_mut() = Some(prefs);
+        }
+        if let Some(p) = self.ivars().prefs.borrow().as_ref() {
+            p.show();
+        }
+        if self.ivars().live {
+            come_forward(mtm);
+        }
+    }
+
+    pub fn settings_closed(&self) {
+        // Called while the window is still closing, so it is freed later.
+        let prefs = self.ivars().prefs.borrow_mut().take();
+        *self.ivars().closing_prefs.borrow_mut() = prefs;
+        self.set_hotkey_enabled(true);
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    pub fn paused(&self) -> bool {
+        self.ivars().paused.get()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.ivars().paused.set(paused);
+        // Whatever was copied while paused stays out for good.
+        self.ivars().seen.set(self.ivars().board.changeCount());
+        self.draw_icon(false);
+        self.with_panel(Panel::update_footer);
+    }
+
+    pub fn confirm_clear(&self) {
+        self.close_panel();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(tr("Clear the history?", "Svuotare la cronologia?")));
+        alert.setInformativeText(&NSString::from_str(tr(
+            "Pinned clips are kept. This cannot be undone.",
+            "Gli elementi fissati restano. Non si può annullare.",
+        )));
+        alert.addButtonWithTitle(&NSString::from_str(tr("Clear", "Svuota")));
+        alert.addButtonWithTitle(&NSString::from_str(tr("Cancel", "Annulla")));
+        come_forward(self.mtm());
+        if alert.runModal() == NSAlertFirstButtonReturn {
+            check("cannot clear the history", self.ivars().store.borrow().clear());
+            if let Some(p) = self.ivars().prefs.borrow().as_ref() {
+                p.refresh();
+            }
+        }
+    }
+
+    // MARK: Menu bar
+
+    fn draw_icon(&self, active: bool) {
+        if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
+            b.setImage(Some(&views::menu_icon(active)));
+            b.setAppearsDisabled(self.paused());
+        }
+    }
+
+    fn show_menu(&self) {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let add = |title: &str, action, on: bool| {
+            // SAFETY: every action below exists on this class.
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(action),
+                    ns_string!(""),
+                )
+            };
+            // SAFETY: the target is never freed.
+            unsafe { item.setTarget(Some(self)) };
+            item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+            menu.addItem(&item);
+        };
+        add(tr("Open history", "Apri cronologia"), sel!(openFromMenu:), false);
+        add(tr("Pause", "Pausa"), sel!(togglePause:), self.paused());
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(tr("Clear history…", "Svuota cronologia…"), sel!(clearHistory:), false);
+        add(tr("Settings…", "Impostazioni…"), sel!(openSettings:), false);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(tr("Quit ClipStack", "Esci da ClipStack"), sel!(quit:), false);
+
+        let status = self.ivars().status.borrow().clone();
+        if let Some(s) = status {
+            // Attached only while open, so a normal click still opens the panel.
+            s.setMenu(Some(&menu));
+            if let Some(b) = s.button(mtm) {
+                // SAFETY: a plain click on our own button.
+                unsafe { b.performClick(None) };
+            }
+            s.setMenu(None);
+        }
+    }
+
+    pub fn live(&self) -> bool {
+        self.ivars().live
+    }
+
+    // MARK: Self-test hooks
+
+    #[cfg(feature = "self-test")]
+    pub fn pastes(&self) -> u32 {
+        self.ivars().pastes.get()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn prefs(&self) -> Option<Retained<Prefs>> {
+        self.ivars().prefs.borrow().clone()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn pending(&self) -> u32 {
+        self.ivars().pending.get()
+    }
+}
+
+/// Puts our windows in front. The newer `activate` politely waits for the active
+/// app to give way, so a window opened from the menu bar could stay hidden.
+fn come_forward(mtm: MainThreadMarker) {
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
+/// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
+fn prepare(mut capture: Capture, at: i64) -> Prepared {
+    if let Some(r) = capture.reps.iter_mut().find(|r| r.uti == uti::TIFF)
+        && let Some(png) = images::to_png(&r.data)
+    {
+        *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
+    }
+    let thumb = capture.image().and_then(|r| images::scaled(&r.data, THUMBNAIL_PIXELS)).map(|s| Thumbnail {
+        png: s.png,
+        width: s.width,
+        height: s.height,
+    });
+    Prepared { capture, thumb, at }
+}
+
+fn export(dir: &Path, id: i64, image: &Representation) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{id} {}", image_name(image)));
+    std::fs::write(&path, &image.data)?;
+    Ok(path)
+}
+
+fn image_name(image: &Representation) -> String {
+    let ext = match image.uti.as_str() {
+        uti::JPEG => "jpg",
+        uti::HEIC => "heic",
+        uti::GIF => "gif",
+        uti::TIFF => "tiff",
+        _ => "png",
+    };
+    format!("{} {}.{ext}", tr("Image", "Immagine"), views::file_stamp(system::now()))
+}
+
+/// macOS refuses notifications from programs that are not in an app bundle.
+fn notify(title: &str, body: &str) {
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return;
+    }
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    content.setBody(&NSString::from_str(body));
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(ns_string!("copy"), &content, None);
+    center.addNotificationRequest_withCompletionHandler(&request, None);
+}
+
+/// Shows the system permission dialog the first time notifications are enabled.
+pub fn ask_for_notifications() {
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return;
+    }
+    let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
+    UNUserNotificationCenter::currentNotificationCenter()
+        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
