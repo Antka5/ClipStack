@@ -273,9 +273,9 @@ impl ClipCell {
     pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
         let v = self.ivars();
         v.icon.setImage(picture);
-        let icon_width = if wide { 48.0 } else { 24.0 };
-        v.icon.setFrame(rect(10.0, 7.0, icon_width, 30.0));
-        let x = 10.0 + icon_width + 10.0;
+        let icon = if wide { rect(10.0, 4.0, 64.0, 36.0) } else { rect(10.0, 7.0, 24.0, 30.0) };
+        v.icon.setFrame(icon);
+        let x = 10.0 + icon.size.width + 10.0;
         let title = clip_title(clip);
         v.title.setStringValue(&NSString::from_str(&title));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));

@@ -35,7 +35,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
 - **Search** that ignores case and accents.
-- **Images** can be dragged into other apps or saved as files.
+- **Images** open in a large preview when you point at them, and can be dragged into other apps or saved as files.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.

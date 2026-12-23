@@ -23,7 +23,8 @@ use std::process::Command;
 
 const STAGE: NSSize = NSSize::new(960.0, 620.0);
 const BAR: f64 = 28.0;
-const PANEL: NSPoint = NSPoint::new(238.0, 556.0);
+/// Leaves room for the preview, 424 points wide with the picture of the demo.
+const PANEL: NSPoint = NSPoint::new(86.0, 556.0);
 
 fn rgb(hex: u32, alpha: f64) -> Retained<NSColor> {
     let part = |shift: u32| f64::from(hex >> shift & 0xFF) / 255.0;

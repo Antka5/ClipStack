@@ -2,7 +2,7 @@
 //! thrown away when it closes, so it costs no memory while hidden.
 
 use crate::app::app;
-use crate::preview::Preview;
+use crate::preview::{MAX_ROOM, Preview};
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, ClipCell, ClipRow, HEADER_HEIGHT, HoverTable, ROW_HEIGHT, rect};
@@ -435,7 +435,9 @@ impl Panel {
         let x = wanted.x.min(right - size.width - MARGIN).max(area.origin.x + MARGIN);
         let y = wanted.y.min(top - 4.0).max(area.origin.y + size.height + MARGIN);
         v.window.setFrame_display(rect(x, y - size.height, size.width, size.height), false);
-        v.preview_left.set(x + size.width + crate::preview::WIDTH + 2.0 * MARGIN > right);
+        // One side for all previews, or they would jump around while browsing.
+        let (room_left, room_right) = (x - area.origin.x, right - x - size.width);
+        v.preview_left.set(room_right < MAX_ROOM && room_left > room_right);
     }
 
     pub fn show(&self) {
@@ -887,7 +889,7 @@ impl Panel {
             unsafe { v.window.addChildWindow_ordered(p.window(), NSWindowOrderingMode::Above) };
             p
         });
-        preview.show(&clip, self, v.window.frame(), v.preview_left.get());
+        preview.show(&clip, self, &v.window, v.preview_left.get());
     }
 
     #[cfg(feature = "self-test")]
