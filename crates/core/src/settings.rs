@@ -24,12 +24,25 @@ pub enum PanelPosition {
     Center = 2,
 }
 
+/// What the user changed by dragging the panel or its edges. Nothing by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Arrangement {
+    /// The top left corner, in millionths of the screen from its own top left:
+    /// screens differ, and the panel opens on the one in use.
+    pub spot: Option<(u32, u32)>,
+    /// In points. A side that was never pulled keeps its usual length.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub hotkey: Hotkey,
     /// Off by default: it takes a permission that lets an app control the Mac.
     pub paste_directly: bool,
     pub position: PanelPosition,
+    /// Wins over `position`.
+    pub panel: Arrangement,
     pub sound: bool,
     /// Which one: the app knows the names.
     pub sound_name: String,
@@ -60,6 +73,7 @@ impl Default for Settings {
             hotkey: Hotkey { key_code: 8, modifiers: modifier::COMMAND | modifier::SHIFT },
             paste_directly: false,
             position: PanelPosition::Cursor,
+            panel: Arrangement::default(),
             sound: false,
             sound_name: "pop".into(),
             notify: false,
@@ -90,10 +104,14 @@ impl Default for Settings {
 impl Settings {
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         let b = |v: bool| if v { "1" } else { "0" }.to_string();
+        let maybe = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
         vec![
             ("hotkey", format!("{},{}", self.hotkey.key_code, self.hotkey.modifiers)),
             ("paste_directly", b(self.paste_directly)),
             ("position", (self.position as i64).to_string()),
+            ("panel_spot", self.panel.spot.map(|(x, y)| format!("{x},{y}")).unwrap_or_default()),
+            ("panel_width", maybe(self.panel.width)),
+            ("panel_height", maybe(self.panel.height)),
             ("sound", b(self.sound)),
             ("sound_name", self.sound_name.clone()),
             ("notify", b(self.notify)),
@@ -119,19 +137,21 @@ impl Settings {
             Some("0") => false,
             _ => or,
         };
-        let number = |k: &str, or: u32| map.get(k).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let maybe = |k: &str| map.get(k).and_then(|v| v.parse().ok());
+        let number = |k: &str, or: u32| maybe(k).unwrap_or(or);
+        let pair = |k: &str| {
+            let (a, b) = map.get(k)?.split_once(',')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        };
         Settings {
-            hotkey: map
-                .get("hotkey")
-                .and_then(|v| v.split_once(','))
-                .and_then(|(k, m)| Some(Hotkey { key_code: k.parse().ok()?, modifiers: m.parse().ok()? }))
-                .unwrap_or(d.hotkey),
+            hotkey: pair("hotkey").map_or(d.hotkey, |(key_code, modifiers)| Hotkey { key_code, modifiers }),
             paste_directly: flag("paste_directly", d.paste_directly),
             position: match map.get("position").map(String::as_str) {
                 Some("1") => PanelPosition::MenuBar,
                 Some("2") => PanelPosition::Center,
                 _ => PanelPosition::Cursor,
             },
+            panel: Arrangement { spot: pair("panel_spot"), width: maybe("panel_width"), height: maybe("panel_height") },
             sound: flag("sound", d.sound),
             sound_name: map.get("sound_name").cloned().unwrap_or(d.sound_name),
             notify: flag("notify", d.notify),
@@ -166,6 +186,7 @@ mod tests {
         let s = Settings {
             hotkey: Hotkey { key_code: 9, modifiers: modifier::CONTROL },
             position: PanelPosition::Center,
+            panel: Arrangement { spot: Some((250_000, 1_000)), width: Some(640), height: None },
             sound: true,
             sound_name: "drop".into(),
             paste_directly: true,
@@ -187,8 +208,16 @@ mod tests {
 
     #[test]
     fn damaged_values_use_defaults() {
-        let bad = [("hotkey", "x"), ("sound", "maybe"), ("max_mb", "-4"), ("position", "9")]
-            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let bad = [
+            ("hotkey", "x"),
+            ("sound", "maybe"),
+            ("max_mb", "-4"),
+            ("position", "9"),
+            ("panel_spot", "12,"),
+            ("panel_width", "wide"),
+            ("panel_height", "-1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
         assert_eq!(Settings::from_pairs(&bad.into()), Settings::default());
     }
 

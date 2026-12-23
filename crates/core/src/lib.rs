@@ -10,7 +10,7 @@ pub mod version;
 
 pub use classify::{Capture, Representation, uti};
 pub use query::Query;
-pub use settings::{Hotkey, PanelPosition, Settings};
+pub use settings::{Arrangement, Hotkey, PanelPosition, Settings};
 pub use store::{Clip, Inserted, Retention, Row, Store};
 pub use version::Version;
 

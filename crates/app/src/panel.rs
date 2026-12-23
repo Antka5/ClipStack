@@ -6,23 +6,23 @@ use crate::preview::{MAX_ROOM, Preview};
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, ClipCell, ClipRow, HEADER_HEIGHT, HoverTable, ROW_HEIGHT, rect};
-use clipstack_core::{Kind, PanelPosition, Query, Row};
+use clipstack_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSDragOperation, NSEvent, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont,
-    NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
-    NSScrollView, NSSearchField, NSSearchFieldDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSEvent,
+    NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel,
+    NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate,
+    NSTableCellView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSInteger, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect,
-    NSSize, NSString, NSURL, ns_string,
+    NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint,
+    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -33,6 +33,10 @@ const MAX_LIST: f64 = 480.0;
 const MIN_LIST: f64 = 180.0;
 const TOP: f64 = 76.0;
 const FOOTER: f64 = 32.0;
+/// At the right of the text in the footer.
+const BUTTONS: f64 = 110.0;
+/// The shortest list one can make by hand: a title and two clips.
+const SHORTEST: f64 = HEADER_HEIGHT + 2.0 * ROW_HEIGHT;
 pub const RADIUS: f64 = 14.0;
 
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
@@ -87,6 +91,59 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
     out
 }
 
+/// Seconds without changes after which the panel has been moved or resized.
+const SETTLE_AFTER: f64 = 0.15;
+/// A click may slip by this many points without moving or resizing the panel for good.
+const SLIP: f64 = 5.0;
+
+/// Brings a window inside an area. It gets smaller only if there is no other way.
+fn fit(window: NSRect, area: NSRect) -> NSRect {
+    let (width, height) = (window.size.width.min(area.size.width), window.size.height.min(area.size.height));
+    let x = window.origin.x.min(area.max().x - width).max(area.origin.x);
+    let top = window.max().y.min(area.max().y).max(area.origin.y + height);
+    rect(x, top - height, width, height)
+}
+
+/// Where the user may leave the panel: anywhere but over the menu bar.
+fn below_menu_bar(screen: &NSScreen) -> NSRect {
+    let all = screen.frame();
+    rect(all.origin.x, all.origin.y, all.size.width, screen.visibleFrame().max().y - all.origin.y)
+}
+
+const WHOLE: f64 = 1_000_000.0;
+
+/// The top left corner of a window as `Arrangement` keeps it. That corner,
+/// because a longer or shorter list moves the bottom.
+fn spot(window: NSRect, screen: NSRect) -> (u32, u32) {
+    let part = |length: f64, whole: f64| (length / whole * WHOLE).round().clamp(0.0, WHOLE) as u32;
+    let from_top = screen.max().y - window.max().y;
+    (part(window.origin.x - screen.origin.x, screen.size.width), part(from_top, screen.size.height))
+}
+
+fn corner(spot: (u32, u32), screen: NSRect) -> NSPoint {
+    let length = |part: u32, whole: f64| f64::from(part) / WHOLE * whole;
+    let (x, from_top) = (length(spot.0, screen.size.width), length(spot.1, screen.size.height));
+    NSPoint::new((screen.origin.x + x).round(), (screen.max().y - from_top).round())
+}
+
+/// What is left to remember when the user takes the window from a frame to another.
+fn rearrange(mine: Arrangement, before: NSRect, now: NSRect, screen: NSRect) -> Arrangement {
+    // Something already changed on purpose follows the hand exactly.
+    let counts = |by: f64, mine: bool| by.abs() > if mine { 0.0 } else { SLIP };
+    // Pulling an edge leaves the opposite one where it was: the panel has not moved.
+    let shift = |low: f64, high: f64| counts(low.abs().min(high.abs()), mine.spot.is_some());
+    let moved = shift(now.min().x - before.min().x, now.max().x - before.max().x)
+        || shift(now.min().y - before.min().y, now.max().y - before.max().y);
+    let side = |mine: Option<u32>, before: f64, now: f64| {
+        if counts(now - before, mine.is_some()) { Some(now.round() as u32) } else { mine }
+    };
+    Arrangement {
+        spot: (moved || mine.spot.is_some()).then(|| spot(now, screen)),
+        width: side(mine.width, before.size.width, now.size.width),
+        height: side(mine.height, before.size.height, now.size.height),
+    }
+}
+
 define_class!(
     // SAFETY: NSPanel may be subclassed and KeyPanel has no Drop.
     #[unsafe(super(NSPanel))]
@@ -112,6 +169,14 @@ define_class!(
     }
 );
 
+/// What decides the usual place of the panel, as it was on opening.
+struct Opening {
+    mouse: NSPoint,
+    /// Frame of the menu bar icon, when there is one.
+    icon: Option<NSRect>,
+    from_icon: bool,
+}
+
 pub struct Ivars {
     window: Retained<KeyPanel>,
     table: Retained<HoverTable>,
@@ -119,12 +184,19 @@ pub struct Ivars {
     empty: Retained<NSTextField>,
     hint: Retained<NSTextField>,
     pause: OnceCell<Retained<NSButton>>,
+    /// Only there when it has something to undo.
+    reset: OnceCell<Retained<NSButton>>,
     chips: RefCell<Vec<Retained<NSButton>>>,
     entries: RefCell<Vec<Entry>>,
     filter: Cell<usize>,
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
     preview: RefCell<Option<Preview>>,
     preview_left: Cell<bool>,
+    opening: Opening,
+    /// Without the changes of the user.
+    usual_size: Cell<NSSize>,
+    /// The last frame we know about. A different one comes from the user.
+    known: Cell<NSRect>,
 }
 
 define_class!(
@@ -187,7 +259,23 @@ define_class!(
 
     unsafe impl NSWindowDelegate for Panel {
         #[unsafe(method(windowDidResignKey:))]
-        fn resigned_key(&self, _: &NSNotification) { app().close_panel() }
+        fn resigned_key(&self, _: &NSNotification) {
+            // Tests run unattended, where any other window may take the keyboard.
+            if app().live() {
+                app().close_panel();
+            }
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn moved(&self, _: &NSNotification) { self.soon(sel!(settle:), SETTLE_AFTER) }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, _: &NSNotification) {
+            self.ivars().window.invalidateShadow();
+            // It steps aside, instead of running after the edge.
+            self.close_preview();
+            self.soon(sel!(settle:), SETTLE_AFTER);
+        }
     }
 
     unsafe impl NSMenuDelegate for Panel {
@@ -209,6 +297,15 @@ define_class!(
 
         #[unsafe(method(updatePreview:))]
         fn update_preview_action(&self, _: Option<&AnyObject>) { self.update_preview() }
+
+        #[unsafe(method(settle:))]
+        fn settle_action(&self, _: Option<&AnyObject>) {
+            let dragging = app().live() && NSEvent::pressedMouseButtons() & 1 == 1;
+            if dragging { self.soon(sel!(settle:), SETTLE_AFTER) } else { self.settle() }
+        }
+
+        #[unsafe(method(resetPanel:))]
+        fn reset_panel(&self, _: Option<&AnyObject>) { app().reset_panel() }
 
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _: Option<&AnyObject>) { app().set_paused(!app().paused()) }
@@ -249,6 +346,13 @@ define_class!(
     }
 );
 
+/// The most useful keys and what they do.
+fn keys() -> String {
+    let t = tr();
+    let choose = if app().settings().paste_directly { t.key_paste } else { t.key_copy };
+    format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
+}
+
 /// A translucent, rounded, floating window that never activates the app.
 pub fn glass(mtm: MainThreadMarker, window: &NSPanel, size: NSSize) -> Retained<NSVisualEffectView> {
     // SAFETY: the window is owned by a Retained, which releases it.
@@ -280,11 +384,14 @@ impl Panel {
             msg_send![
                 KeyPanel::alloc(mtm),
                 initWithContentRect: rect(0.0, 0.0, WIDTH, 400.0),
-                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                styleMask: NSWindowStyleMask::Borderless
+                    | NSWindowStyleMask::NonactivatingPanel
+                    | NSWindowStyleMask::Resizable,
                 backing: NSBackingStoreType::Buffered,
                 defer: false
             ]
         };
+        window.setMovableByWindowBackground(true);
         let soft = views::soft_text();
         let this = Self::alloc(mtm).set_ivars(Ivars {
             window,
@@ -293,21 +400,27 @@ impl Panel {
             empty: views::label(mtm, "", 13.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
             pause: OnceCell::new(),
+            reset: OnceCell::new(),
             chips: RefCell::default(),
             entries: RefCell::default(),
             filter: Cell::new(0),
             icons: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
+            opening: Opening { mouse: NSEvent::mouseLocation(), icon, from_icon },
+            usual_size: Cell::default(),
+            known: Cell::default(),
         });
         // SAFETY: NSObject's designated initializer.
         let this: Retained<Panel> = unsafe { msg_send![super(this), init] };
         this.load();
-        this.build(icon, from_icon);
+        this.build();
         this
     }
 
-    fn build(&self, icon: Option<NSRect>, from_icon: bool) {
+    /// Lays everything out at the usual size. From there the contents follow the window.
+    fn build(&self) {
+        use NSAutoresizingMaskOptions as Follow;
         let mtm = self.mtm();
         let v = self.ivars();
         let content: f64 = v
@@ -318,9 +431,13 @@ impl Panel {
             .sum();
         let list = content.clamp(MIN_LIST, MAX_LIST);
         let size = NSSize::new(WIDTH, TOP + list + FOOTER + MARGIN);
+        v.usual_size.set(size);
+        // Before its contents, or they would take the change for a resize.
+        v.window.setContentSize(size);
         let page = glass(mtm, &v.window, size);
 
         v.search.setFrame(rect(MARGIN + 2.0, size.height - 38.0, WIDTH - 2.0 * MARGIN - 4.0, 28.0));
+        v.search.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin);
         v.search.setPlaceholderString(Some(&NSString::from_str(tr().search)));
         v.search.setFocusRingType(NSFocusRingType::None);
         v.search.setFont(Some(&NSFont::systemFontOfSize(13.0)));
@@ -348,6 +465,7 @@ impl Panel {
             b.sizeToFit();
             let w = b.frame().size.width;
             b.setFrame(rect(x, size.height - 69.0, w, 22.0));
+            b.setAutoresizingMask(Follow::ViewMinYMargin);
             x += w + 4.0;
             page.addSubview(&b);
             v.chips.borrow_mut().push(b);
@@ -355,6 +473,7 @@ impl Panel {
 
         let area = rect(MARGIN, FOOTER + MARGIN, WIDTH - 2.0 * MARGIN, list);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), area);
+        scroll.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewHeightSizable);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
@@ -387,30 +506,47 @@ impl Panel {
 
         v.empty.setAlignment(NSTextAlignment::Center);
         v.empty.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 10.0, WIDTH - 40.0, 20.0));
+        v.empty.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
         page.addSubview(&v.empty);
 
-        v.hint.setFrame(rect(MARGIN + 10.0, 11.0, WIDTH - 100.0, 15.0));
+        v.hint.setFrame(rect(MARGIN + 10.0, 11.0, WIDTH - BUTTONS, 15.0));
+        v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
         page.addSubview(&v.hint);
         let gear = views::icon_button(mtm, "gearshape", tr().settings, self, sel!(openSettings:));
-        gear.setFrame(rect(WIDTH - 36.0, 8.0, 22.0, 22.0));
-        page.addSubview(&gear);
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
-        pause.setFrame(rect(WIDTH - 62.0, 8.0, 22.0, 22.0));
-        page.addSubview(&pause);
+        let reset = views::icon_button(mtm, "arrow.counterclockwise", tr().reset_panel, self, sel!(resetPanel:));
+        for (b, from_right) in [(&gear, 36.0), (&pause, 62.0), (&reset, 88.0)] {
+            b.setFrame(rect(WIDTH - from_right, 8.0, 22.0, 22.0));
+            b.setAutoresizingMask(Follow::ViewMinXMargin);
+            page.addSubview(b);
+        }
         let _ = v.pause.set(pause);
+        let _ = v.reset.set(reset);
 
-        self.place(size, icon, from_icon);
+        // The narrowest that shows every filter, and the footer whatever it says.
+        let footer = [keys(), tr().paused.to_string()].map(|s| {
+            v.hint.setStringValue(&NSString::from_str(&s));
+            // Margins included, which `intrinsicContentSize` leaves out.
+            v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
+        });
+        let least = footer.into_iter().fold(x + MARGIN - 2.0, f64::max).ceil();
+        v.window.setMinSize(NSSize::new(least, TOP + SHORTEST + FOOTER + MARGIN));
         self.update_footer();
         self.update_empty();
+        self.arrange();
     }
 
-    fn place(&self, size: NSSize, icon: Option<NSRect>, from_icon: bool) {
+    // MARK: Place and size
+
+    /// As the user left the panel, or else as usual.
+    pub fn arrange(&self) {
         let v = self.ivars();
-        let mouse = NSEvent::mouseLocation();
-        let position = if from_icon { PanelPosition::MenuBar } else { app().settings().position };
-        let anchor = match (position, icon) {
-            (PanelPosition::MenuBar, Some(i)) => NSPoint::new(i.origin.x, i.origin.y - 4.0),
-            _ => mouse,
+        let settings = app().settings();
+        let (mine, opening) = (settings.panel, &v.opening);
+        let position = if opening.from_icon { PanelPosition::MenuBar } else { settings.position };
+        let anchor = match (position, opening.icon) {
+            (PanelPosition::MenuBar, Some(i)) if mine.spot.is_none() => NSPoint::new(i.origin.x, i.origin.y - 4.0),
+            _ => opening.mouse,
         };
         let screens = NSScreen::screens(self.mtm());
         let holds = |s: &NSScreen, p: NSPoint| {
@@ -418,26 +554,66 @@ impl Panel {
             (f.origin.x..=f.origin.x + f.size.width).contains(&p.x)
                 && (f.origin.y..=f.origin.y + f.size.height).contains(&p.y)
         };
-        let Some(area) =
-            screens.iter().find(|s| holds(s, anchor)).or_else(|| screens.firstObject()).map(|s| s.visibleFrame())
-        else {
+        let Some(screen) = screens.iter().find(|s| holds(s, anchor)).or_else(|| screens.firstObject()) else { return };
+        let (usual, least) = (v.usual_size.get(), v.window.minSize());
+        let width = mine.width.map_or(usual.width, f64::from).max(least.width);
+        let height = mine.height.map_or(usual.height, f64::from).max(least.height);
+        let area = screen.visibleFrame();
+        // Our own choices keep away from the edges. The user may not want to.
+        let inside = rect(
+            area.origin.x + MARGIN,
+            area.origin.y + MARGIN,
+            area.size.width - 2.0 * MARGIN,
+            area.size.height - MARGIN - 4.0,
+        );
+        let (corner, room) = match (mine.spot, position) {
+            (Some(spot), _) => (corner(spot, screen.frame()), below_menu_bar(&screen)),
+            (None, PanelPosition::Center) => {
+                (NSPoint::new(area.mid().x - width / 2.0, area.mid().y + height / 2.0), inside)
+            }
+            (None, _) => (anchor, inside),
+        };
+        self.put(fit(rect(corner.x, corner.y - height, width, height), room), &screen);
+    }
+
+    fn put(&self, frame: NSRect, screen: &NSScreen) {
+        let v = self.ivars();
+        v.window.setFrame_display(frame, false);
+        // Asked back, because macOS may align it to the pixels.
+        v.known.set(v.window.frame());
+        // One side for all previews, or they would jump around while browsing.
+        let area = screen.visibleFrame();
+        let (room_left, room_right) = (frame.origin.x - area.origin.x, area.max().x - frame.max().x);
+        v.preview_left.set(room_right < MAX_ROOM && room_left > room_right);
+        if let Some(b) = v.reset.get() {
+            b.setHidden(app().settings().panel == Arrangement::default());
+        }
+        if v.window.isVisible() {
+            self.schedule_preview(0.0);
+        }
+    }
+
+    /// Remembers what the user did to the window, if anything, and brings it back
+    /// when a part of it is outside the screen.
+    fn settle(&self) {
+        let v = self.ivars();
+        let (now, before) = (v.window.frame(), v.known.get());
+        let Some(screen) = v.window.screen().filter(|_| now != before) else {
+            // An edge put back where it was closed the preview all the same.
+            if v.preview.borrow().is_none() {
+                self.schedule_preview(0.0);
+            }
             return;
         };
-        let (right, top) = (area.origin.x + area.size.width, area.origin.y + area.size.height);
-        let wanted = match position {
-            PanelPosition::Center => NSPoint::new(
-                area.origin.x + (area.size.width - size.width) / 2.0,
-                area.origin.y + (area.size.height + size.height) / 2.0,
-            ),
-            _ => anchor,
-        };
-        // Clamped to the screen. `max` last: on a tiny screen the top left wins.
-        let x = wanted.x.min(right - size.width - MARGIN).max(area.origin.x + MARGIN);
-        let y = wanted.y.min(top - 4.0).max(area.origin.y + size.height + MARGIN);
-        v.window.setFrame_display(rect(x, y - size.height, size.width, size.height), false);
-        // One side for all previews, or they would jump around while browsing.
-        let (room_left, room_right) = (x - area.origin.x, right - x - size.width);
-        v.preview_left.set(room_right < MAX_ROOM && room_left > room_right);
+        let room = below_menu_bar(&screen);
+        // Moved outside, it comes back whole. Pulled outside, it ends at the edge.
+        let frame = fit(if now.size == before.size { now } else { NSIntersectionRect(now, room) }, room);
+        let s = app().settings();
+        let panel = rearrange(s.panel, before, frame, screen.frame());
+        if panel != s.panel {
+            app().apply(Settings { panel, ..s });
+        }
+        self.put(frame, &screen);
     }
 
     pub fn show(&self) {
@@ -446,15 +622,14 @@ impl Panel {
         self.select_first();
         crate::app::present(&v.window, true);
         v.window.makeFirstResponder(Some(&v.search));
-        // Set last, or activation changes while opening would close it. Tests run
-        // unattended, where any other window may take the keyboard.
-        if app().live() {
-            v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
-        }
+        v.known.set(v.window.frame());
+        // Set last, or activation changes while opening would close it.
+        v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
     }
 
     pub fn close(&self) {
         let v = self.ivars();
+        self.settle();
         // SAFETY: cancels only requests made by this object.
         unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(self) };
         v.window.setDelegate(None);
@@ -465,10 +640,7 @@ impl Panel {
             v.table.setDelegate(None);
             v.table.setTarget(None);
         }
-        if let Some(p) = v.preview.borrow_mut().take() {
-            v.window.removeChildWindow(p.window());
-            p.close();
-        }
+        self.close_preview();
         v.window.orderOut(None);
         v.window.setContentView(None);
         v.window.close();
@@ -525,14 +697,7 @@ impl Panel {
     pub fn update_footer(&self) {
         let v = self.ivars();
         let paused = app().paused();
-        let direct = app().settings().paste_directly;
-        let t = tr();
-        let hint = if paused {
-            t.paused.to_string()
-        } else {
-            let choose = if direct { t.key_paste } else { t.key_copy };
-            format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
-        };
+        let hint = if paused { tr().paused.to_string() } else { keys() };
         v.hint.setStringValue(&NSString::from_str(&hint));
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
@@ -543,6 +708,10 @@ impl Panel {
 
     fn entry(&self, row: NSInteger) -> Option<Entry> {
         usize::try_from(row).ok().and_then(|r| self.ivars().entries.borrow().get(r).copied())
+    }
+
+    pub fn is_clip(&self, row: NSInteger) -> bool {
+        matches!(self.entry(row), Some(Entry::Clip { .. }))
     }
 
     fn row_of(&self, id: i64) -> Option<NSInteger> {
@@ -560,13 +729,14 @@ impl Panel {
     fn cell(&self, row: NSInteger) -> Option<Retained<NSView>> {
         let mtm = self.mtm();
         let v = self.ivars();
-        let width = WIDTH - 2.0 * MARGIN;
+        let width = v.table.frame().size.width;
         match self.entry(row)? {
             Entry::Header(s) => {
                 let cell =
                     NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, HEADER_HEIGHT));
                 let l = views::label(mtm, s.title(), 11.0, &NSColor::secondaryLabelColor());
                 l.setFrame(rect(10.0, 4.0, width - 20.0, 15.0));
+                l.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
                 cell.addSubview(&l);
                 Some(Retained::into_super(cell))
             }
@@ -865,24 +1035,31 @@ impl Panel {
     // MARK: Preview
 
     fn schedule_preview(&self, delay: f64) {
-        // SAFETY: cancels and schedules a selector that exists on this class.
+        self.soon(sel!(updatePreview:), delay);
+    }
+
+    /// Runs an action of this class once, `delay` seconds after the last request.
+    fn soon(&self, action: Sel, delay: f64) {
+        // SAFETY: callers pass an action this class implements.
         unsafe {
-            NSObject::cancelPreviousPerformRequestsWithTarget(self);
-            self.performSelector_withObject_afterDelay(sel!(updatePreview:), None, delay);
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, action, None);
+            self.performSelector_withObject_afterDelay(action, None, delay);
+        }
+    }
+
+    fn close_preview(&self) {
+        let v = self.ivars();
+        if let Some(p) = v.preview.borrow_mut().take() {
+            v.window.removeChildWindow(p.window());
+            p.close();
         }
     }
 
     pub fn update_preview(&self) {
         let v = self.ivars();
         let clip = self.selected().and_then(|id| app().store().clip(id).ok().flatten());
+        let Some(clip) = clip else { return self.close_preview() };
         let mut slot = v.preview.borrow_mut();
-        let Some(clip) = clip else {
-            if let Some(p) = slot.take() {
-                v.window.removeChildWindow(p.window());
-                p.close();
-            }
-            return;
-        };
         let preview = slot.get_or_insert_with(|| {
             let p = Preview::new(self.mtm());
             // SAFETY: a plain child window, detached before either one goes away.
@@ -898,6 +1075,18 @@ impl Panel {
         use objc2::Message;
         let main: &objc2_app_kit::NSWindow = &v.window;
         (main.retain(), v.preview.borrow().as_ref().map(|p| p.window().retain()))
+    }
+
+    /// Nothing when there is nothing to undo.
+    #[cfg(feature = "self-test")]
+    pub fn reset_button(&self) -> Option<Retained<NSButton>> {
+        self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
+    }
+
+    /// Whether the last change to the window has been taken in.
+    #[cfg(feature = "self-test")]
+    pub fn settled(&self) -> bool {
+        self.ivars().window.frame() == self.ivars().known.get()
     }
 
     #[cfg(feature = "self-test")]
@@ -952,5 +1141,55 @@ mod tests {
             ]
         );
         assert!(sections(&[], now).is_empty());
+    }
+
+    #[test]
+    fn windows_stay_in_their_area() {
+        let area = rect(100.0, 50.0, 1000.0, 600.0);
+        let fits = rect(300.0, 200.0, 400.0, 300.0);
+        assert_eq!(fit(fits, area), fits);
+        assert_eq!(fit(rect(-500.0, -500.0, 400.0, 300.0), area), rect(100.0, 50.0, 400.0, 300.0));
+        assert_eq!(fit(rect(5000.0, 5000.0, 400.0, 300.0), area), rect(700.0, 350.0, 400.0, 300.0));
+        assert_eq!(fit(rect(0.0, 0.0, 5000.0, 5000.0), area), area);
+    }
+
+    #[test]
+    fn the_panel_goes_back_to_its_corner() {
+        let screen = rect(-1920.0, 200.0, 1920.0, 1080.0);
+        let window = rect(-1503.0, 411.0, 420.0, 596.0);
+        let at = spot(window, screen);
+        assert_eq!(corner(at, screen), NSPoint::new(-1503.0, 1007.0));
+        // The list got shorter: the search field stays where it was.
+        assert_eq!(spot(rect(-1503.0, 600.0, 420.0, 407.0), screen), at);
+        // Twice as large, twice as far.
+        assert_eq!(corner(at, rect(0.0, 0.0, 3840.0, 2160.0)), NSPoint::new(834.0, 1614.0));
+        // Damaged settings are brought back by `fit`.
+        assert!(corner((u32::MAX, u32::MAX), screen).x > screen.max().x);
+    }
+
+    #[test]
+    fn only_what_the_user_changed_is_remembered() {
+        let (screen, usual) = (rect(0.0, 0.0, 2000.0, 1000.0), rect(500.0, 200.0, 420.0, 600.0));
+        let untouched = Arrangement::default();
+        let after = |mine, now| rearrange(mine, usual, now, screen);
+        assert_eq!(after(untouched, usual), untouched);
+        assert_eq!(after(untouched, rect(503.0, 196.0, 420.0, 600.0)), untouched, "a click that slips");
+        assert_eq!(after(untouched, rect(500.0, 198.0, 420.0, 602.0)), untouched, "the same, on an edge");
+
+        let moved = after(untouched, rect(600.0, 100.0, 420.0, 600.0));
+        assert_eq!(moved, Arrangement { spot: Some((300_000, 300_000)), ..untouched });
+        let wider = Arrangement { width: Some(520), ..untouched };
+        assert_eq!(after(untouched, rect(500.0, 200.0, 520.0, 600.0)), wider, "from the right edge");
+        assert_eq!(after(untouched, rect(400.0, 200.0, 520.0, 600.0)), wider, "from the left edge");
+        let taller = Arrangement { height: Some(700), ..untouched };
+        assert_eq!(after(untouched, rect(500.0, 200.0, 420.0, 700.0)), taller, "from the top edge");
+        // Another app put it on a half of the screen.
+        let half = after(untouched, rect(0.0, 0.0, 1000.0, 1000.0));
+        assert_eq!(half, Arrangement { spot: Some((0, 0)), width: Some(1000), height: Some(1000) });
+
+        // Once changed on purpose, every point counts.
+        let mine = Arrangement { spot: Some((250_000, 200_000)), width: Some(420), height: None };
+        let nudged = after(mine, rect(501.0, 200.0, 421.0, 600.0));
+        assert_eq!(nudged, Arrangement { spot: Some((250_500, 200_000)), width: Some(421), height: None });
     }
 }

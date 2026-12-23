@@ -22,7 +22,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
 use crate::views::ClipCell;
-use clipstack_core::{Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
+use clipstack_core::{Arrangement, Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
@@ -30,7 +30,7 @@ use objc2_app_kit::{
     NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
     NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSScreen, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -43,6 +43,8 @@ use std::path::{Path, PathBuf};
 const MAX_IDLE_MB: f64 = 30.0;
 const MAX_USED_MB: f64 = 40.0;
 const MAX_GROWTH_MB: f64 = 3.0;
+/// On top of what the usual panel takes while it is open.
+const MAX_LARGE_MB: f64 = 25.0;
 
 thread_local! {
     static FAILED: Cell<u32> = const { Cell::new(0) };
@@ -120,6 +122,7 @@ pub fn run(mtm: MainThreadMarker) {
         updates(mtm, &dir);
         replacing(&dir);
         pictures(mtm, &board, &dir);
+        arranging(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -313,7 +316,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().open_panel(false);
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
-    check!("preview is shown", app().with_panel(|p| p.windows().1.is_some()) == Some(true));
+    check!("preview is shown", preview(mtm, 0.0).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
     let second = app().with_panel(|p| p.selected()).flatten();
@@ -673,14 +676,10 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         copy(mtm, board, "CleanShot X", items);
         app().open_panel(false);
         let preview = preview(mtm, 0.0).expect("the preview is open");
-        let panel = app().with_panel(|p| p.windows().0.frame()).expect("the panel is open");
-        let screen = objc2_app_kit::NSScreen::screens(mtm);
-        let screen = screen.iter().map(|s| s.visibleFrame()).find(|s| inside(panel, *s)).expect("on a screen");
-        let apart = preview.origin.x >= panel.origin.x + panel.size.width
-            || preview.origin.x + preview.size.width <= panel.origin.x;
+        let fits = beside(preview, frame()) && on_screen(mtm, preview);
         app().close_panel();
         spin(mtm, 0.1);
-        (preview.size, apart && inside(preview, screen))
+        (preview.size, fits)
     };
     let (text, text_fits) = show(&[&[(uti::TEXT, b"solo testo")]]);
     let (small, small_fits) = show(&[&[(uti::PNG, &painting(120, 80, 2, NSBitmapImageFileType::PNG))]]);
@@ -703,11 +702,235 @@ fn preview(mtm: MainThreadMarker, width: f64) -> Option<NSRect> {
     })
 }
 
+/// Where the panel is.
+fn frame() -> NSRect {
+    app().with_panel(|p| p.windows().0.frame()).expect("the panel is open")
+}
+
+/// Not over each other.
+fn beside(a: NSRect, b: NSRect) -> bool {
+    a.origin.x >= b.max().x || a.max().x <= b.origin.x
+}
+
+fn on_screen(mtm: MainThreadMarker, a: NSRect) -> bool {
+    NSScreen::screens(mtm).iter().any(|s| inside(a, s.frame()))
+}
+
 fn inside(a: NSRect, b: NSRect) -> bool {
     a.origin.x >= b.origin.x
         && a.origin.y >= b.origin.y
         && a.origin.x + a.size.width <= b.origin.x + b.size.width
         && a.origin.y + a.size.height <= b.origin.y + b.size.height
+}
+
+// MARK: Place and size
+
+/// Where the panel is once it has taken in what was done to its window. Waits for
+/// that and not for a fixed time, which a busy computer may not make.
+fn arranged(mtm: MainThreadMarker) -> NSRect {
+    for _ in 0..40 {
+        spin(mtm, 0.1);
+        if app().with_panel(|p| p.settled()) == Some(true) {
+            break;
+        }
+    }
+    frame()
+}
+
+/// Presses the mouse at a point of the panel, moves it and lets it go. Only the
+/// panel sees these events: the real pointer stays where it is.
+fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let before = window.frame();
+    let event = |kind, by: f64| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, NSPoint::new(from.x + by, from.y), NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
+        )
+        .expect("an event")
+    };
+    // Queued first: from the press on, macOS follows the mouse until it is let go.
+    let ns = NSApplication::sharedApplication(mtm);
+    for step in 1..=5 {
+        ns.postEvent_atStart(&event(NSEventType::LeftMouseDragged, by * f64::from(step) / 5.0), false);
+    }
+    ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, by), false);
+    window.sendEvent(&event(NSEventType::LeftMouseDown, 0.0));
+    (0..20).map(|_| arranged(mtm)).find(|now| *now != before).unwrap_or(before)
+}
+
+/// Moves and resizes the panel as macOS does for whoever drags it.
+fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let mine = || app().settings().panel;
+    let usual = Arrangement::default();
+    let drag = |to: NSRect| {
+        app().with_panel(|p| p.windows().0.setFrame_display(to, true));
+        arranged(mtm)
+    };
+    let reopen = |from_icon: bool| {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(from_icon);
+        spin(mtm, 0.05);
+        frame()
+    };
+    let grown = |f: NSRect, width: f64, height: f64| {
+        // From the bottom right corner: the top left one stays.
+        let size = NSSize::new(f.size.width + width, f.size.height + height);
+        NSRect::new(NSPoint::new(f.origin.x, f.origin.y - height), size)
+    };
+    let moved = |f: NSRect, x: f64, y: f64| NSRect::new(NSPoint::new(f.origin.x + x, f.origin.y + y), f.size);
+    // The list takes what the window gives, and its rows take all of the list.
+    let filled = || {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let page = window.contentView().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        let (page, room) = (page.frame().size, list.frame().size);
+        (page.width - room.width, page.height - room.height) == (16.0, 116.0)
+            && (0..40).any(|_| {
+                let mut rows = Vec::new();
+                widths(&list, &mut rows);
+                let drawn = !rows.is_empty() && rows.iter().all(|w| *w == room.width);
+                if !drawn {
+                    spin(mtm, 0.05);
+                }
+                drawn
+            })
+    };
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    ["uno", "due"].iter().for_each(|s| text(s));
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, 6, NSBitmapImageFileType::PNG))]]);
+    app().open_panel(false);
+    spin(mtm, 0.05);
+    let first = frame();
+    check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
+    check!("and its list fills it", filled());
+    preview(mtm, 0.0);
+    drag(moved(first, 3.0, -2.0));
+    check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
+    let slipped = frame();
+    app().with_panel(|p| p.windows().0.setFrame_display(grown(slipped, 90.0, 0.0), true));
+    drag(slipped);
+    check!("nor does an edge put back where it was", mine() == usual && preview(mtm, 0.0).is_some());
+
+    // The hand on it. From here on the frame is set instead, to know what to expect.
+    let first = reopen(false);
+    let (width, height) = (first.size.width, first.size.height);
+    let moves = |x: f64, from_top: f64| {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        page.hitTest(NSPoint::new(x, height - from_top)).expect("something there").mouseDownCanMoveWindow()
+    };
+    check!("its empty spots move it", moves(width - 20.0, 58.0) && moves(30.0, height - 18.0));
+    check!("what can be used does not", ![24.0, 58.0, 125.0].iter().any(|y| moves(40.0, *y)));
+    let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
+    check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
+    app().reset_panel();
+
+    // One edge.
+    let first = reopen(false);
+    let wide = drag(grown(first, 140.0, 0.0));
+    check!(
+        "a wider panel is remembered",
+        mine() == Arrangement { width: Some(560), ..usual } && wide.size.width == 560.0
+    );
+    check!("the list grows with it", filled());
+    let seen = preview(mtm, 0.0);
+    check!("the preview comes back next to it", seen.is_some_and(|p| beside(p, wide) && on_screen(mtm, p)));
+    ["tre", "quattro", "cinque", "sei", "sette", "otto"].iter().for_each(|s| text(s));
+    let longer = reopen(false);
+    check!("a longer list still makes it taller", longer.size.width == 560.0 && longer.size.height > wide.size.height);
+    check!("and it still opens in the middle", (longer.mid().x - first.mid().x).abs() <= 1.0);
+
+    // Both, then another place.
+    let large = drag(grown(longer, 20.0, 30.0));
+    check!("a taller panel is remembered", mine().height == Some(large.size.height as u32) && mine().spot.is_none());
+    let away = drag(moved(large, -90.0, 40.0));
+    check!("and so is where it was left", mine().spot.is_some() && away == moved(large, -90.0, 40.0));
+    check!("it opens there again", reopen(false) == away);
+    check!("from the icon too", reopen(true) == away);
+    app().store().clear().expect("cleared");
+    ["uno", "due"].iter().for_each(|s| text(s));
+    check!("with any number of clips", reopen(false) == away && filled());
+
+    // Out of the screen.
+    let screen = app().with_panel(|p| p.windows().0.screen()).flatten().expect("on a screen").frame();
+    let corner = drag(NSRect::new(NSPoint::new(screen.max().x - 80.0, screen.origin.y - 200.0), away.size));
+    check!("left halfway out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
+    let seen = preview(mtm, 0.0);
+    check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
+    check!("and there it stays", reopen(false) == corner);
+    let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {
+        NSSize::new(corner.size.width, corner.size.height + 300.0)
+    }));
+    check!("pulled out, it ends at the edge", cut == corner);
+    let all = drag(screen);
+    let seen = preview(mtm, 0.0);
+    check!("it can fill the screen", all.size.width == screen.size.width && on_screen(mtm, all) && filled());
+    check!("the preview is then over it", seen.is_some_and(|p| inside(p, all)));
+
+    // Back to how it was.
+    let button = app().with_panel(|p| p.reset_button()).flatten();
+    check!("a button undoes all this", button.is_some());
+    if let Some(b) = button {
+        // SAFETY: a click with no sender is allowed.
+        unsafe { b.performClick(None) };
+    }
+    spin(mtm, 0.3);
+    check!("size and place are the usual ones", mine() == usual && frame() == first && filled());
+    check!("and the button is gone", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
+    check!("with the preview next to it", preview(mtm, 0.0).is_some_and(|p| beside(p, first)));
+
+    // Closed in a hurry, or with odd settings.
+    app().with_panel(|p| p.windows().0.setFrame_display(moved(first, 70.0, 0.0), true));
+    let again = reopen(false);
+    check!("closing right after a move still counts", again == moved(first, 70.0, 0.0));
+    app().apply(Settings { panel: Arrangement { spot: None, width: Some(1), height: Some(1) }, ..app().settings() });
+    let small = reopen(false);
+    check!(format!("never too small ({} × {})", small.size.width, small.size.height), {
+        filled() && small.size.width > 250.0 && small.size.height > 200.0 && small.size.width < first.size.width
+    });
+
+    // The settings tell the same story.
+    drag(moved(small, 50.0, 0.0));
+    let spot = mine().spot;
+    app().open_settings();
+    if let Some(p) = app().prefs() {
+        spin(mtm, 0.1);
+        check!("the settings say it opens where it was left", p.places() == (4, 3) && p.reset_button().is_some());
+        let height = p.window().frame().size.height;
+        p.choose_place(1);
+        let other = app().settings();
+        check!("another place can be chosen", other.position == PanelPosition::MenuBar && mine().spot.is_none());
+        check!("which leaves its size alone", mine().width == Some(1) && p.reset_button().is_some());
+        p.choose_place(3);
+        check!("or the same one again", spot.is_some() && mine().spot == spot);
+        if let Some(b) = p.reset_button() {
+            // SAFETY: a click with no sender is allowed.
+            unsafe { b.performClick(None) };
+        }
+        spin(mtm, 0.3);
+        check!("and all undone", mine() == usual && p.places().1 == 1 && p.reset_button().is_none());
+        check!("the page takes the room back", p.window().frame().size.height < height - 15.0);
+        p.window().close();
+    }
+    spin(mtm, 0.1);
+    app().open_settings();
+    check!("then there are three places again", app().prefs().is_some_and(|p| p.places() == (3, 1)));
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+/// How wide the clips in the list are.
+fn widths(view: &NSView, out: &mut Vec<f64>) {
+    if view.downcast_ref::<ClipCell>().is_some() {
+        out.push(view.frame().size.width);
+    }
+    view.subviews().iter().for_each(|v| widths(&v, out));
 }
 
 // MARK: Real keys
@@ -849,7 +1072,8 @@ fn settled(mtm: MainThreadMarker) -> f64 {
     (0..80).map(sample).fold(f64::MAX, f64::min)
 }
 
-/// A thousand clips, a hundred of them Retina screenshots, then forty openings.
+/// A thousand clips, a hundred of them Retina screenshots, then forty openings
+/// and a large one.
 fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     println!("     empty: {:.1} MB", footprint());
     for i in 0..1000u32 {
@@ -872,8 +1096,8 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     // In the middle, so the room for the preview does not depend on the pointer.
     app().apply(Settings { position: clipstack_core::PanelPosition::Center, ..app().settings() });
     let mut opening = Vec::new();
-    let mut pictures = true;
-    let mut cycle = |opening: &mut Vec<f64>| {
+    let pictures = Cell::new(true);
+    let cycle = |opening: &mut Vec<f64>| {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -884,7 +1108,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         for _ in 0..3 {
             press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
         }
-        pictures &= preview(mtm, crate::preview::WIDTH + 1.0).is_some();
+        pictures.set(pictures.get() && preview(mtm, crate::preview::WIDTH + 1.0).is_some());
         spin(mtm, 0.15);
         let open = footprint();
         autoreleasepool(|_| app().close_panel());
@@ -904,10 +1128,17 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     println!("     panel open on a picture: {open:.1} MB at most");
     println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
     println!("     opening takes {:.0} ms (median)", opening[opening.len() / 2]);
-    check!("a large picture was shown every time", pictures);
+    check!("a large picture was shown every time", pictures.get());
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
+
+    // Wide rows with something drawn in them would make macOS turn to the GPU.
+    let panel = Arrangement { width: Some(900), height: Some(900), ..Arrangement::default() };
+    app().apply(Settings { panel, ..app().settings() });
+    let large = cycle(&mut opening);
+    println!("     a large panel, on the same picture: {large:.1} MB");
+    check!(format!("a large panel takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
 }
 
 // MARK: Languages
@@ -920,6 +1151,8 @@ fn cut(window: &NSWindow) -> Vec<String> {
             return;
         }
         let (size, wanted) = (view.frame().size, view.intrinsicContentSize());
+        // Without the margins macOS keeps around the contents, as in `wanted`.
+        let room = view.alignmentRectForFrame(view.frame()).size.width;
         let label = view.downcast_ref::<NSTextField>();
         let text = label
             .map(|l| l.stringValue())
@@ -931,10 +1164,10 @@ fn cut(window: &NSWindow) -> Vec<String> {
             let (left, right) = (on_window.origin.x, on_window.origin.x + on_window.size.width);
             let short = match label.filter(|l| l.cell().is_some_and(|c| c.wraps())) {
                 Some(l) => l.sizeThatFits(NSSize::new(size.width, 10_000.0)).height > size.height + 1.0,
-                None => wanted.width > size.width + 1.0,
+                None => wanted.width > room + 1.0,
             };
             if short || left < 0.0 || right > width {
-                out.push(format!("\"{text}\" ({:.0} of {:.0}, {left:.0} to {right:.0})", size.width, wanted.width));
+                out.push(format!("\"{text}\" ({room:.0} of {:.0}, {left:.0} to {right:.0})", wanted.width));
             }
         }
         view.subviews().iter().for_each(|v| visit(&v, width, out));
@@ -983,6 +1216,18 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
+            }
+        }
+        app().close_panel();
+        // As narrow as it gets, with all of its buttons.
+        let narrow = Arrangement { spot: Some((100_000, 100_000)), width: Some(1), height: Some(1) };
+        app().apply(Settings { panel: narrow, ..app().settings() });
+        app().open_panel(false);
+        for paused in [true, false] {
+            app().set_paused(paused);
+            spin(mtm, 0.05);
+            if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+                look(&[main], "narrow");
             }
         }
         app().close_panel();
@@ -1079,9 +1324,19 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.2);
     }
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    let before = app().settings();
+    let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
+    app().apply(Settings { panel, ..before.clone() });
+    app().open_panel(false);
+    spin(mtm, 0.6);
+    if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+        check!("screenshot: panel, another size", shoot(&[main], &dir.join("panel-resized.png")));
+    }
     app().open_settings();
     if let Some(p) = app().prefs() {
-        app().apply(Settings { paste_directly: true, ..app().settings() });
+        spin(mtm, 0.4);
+        check!("screenshot: panel moved", shoot(&[p.window()], &dir.join("settings-moved.png")));
+        app().apply(Settings { paste_directly: true, ..before });
         p.refresh();
         spin(mtm, 0.4);
         check!("screenshot: pasting on", shoot(&[p.window()], &dir.join("settings-pasting.png")));

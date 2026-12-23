@@ -86,7 +86,8 @@ pub const STRINGS: Strings = Strings {
     about: "About",
 
     // Settings, General. "Open", "On selection" and "On copy" are followed by a
-    // colon and by where, or what happens.
+    // colon and by where, or what happens. "Where you left it" is there only after
+    // dragging the panel, and "it" is the panel.
     language: "Language",
     automatic: "Automatic (same as the Mac)",
     shortcut: "Shortcut",
@@ -97,6 +98,10 @@ pub const STRINGS: Strings = Strings {
     at_pointer: "At the mouse pointer",
     under_icon: "Under the menu bar icon",
     in_the_middle: "In the middle of the screen",
+    where_left: "Where you left it",
+    move_note: "Drag an empty spot of the panel to move it, or an edge to resize it.",
+    // A button here and one in the panel, where this is its tip.
+    reset_panel: "Reset position and size",
     on_selection: "On selection",
     paste_directly: "Paste into the active app",
     may_paste: "Allowed to paste",

@@ -5,7 +5,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::views::{self, rect};
-use clipstack_core::{Hotkey, PanelPosition, Settings, settings::modifier};
+use clipstack_core::{Arrangement, Hotkey, PanelPosition, Settings, settings::modifier};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -53,6 +53,9 @@ fn days_name(days: u32) -> &'static str {
 fn space_name(mb: u32) -> String {
     if mb == 0 { tr().no_limit.into() } else { strings::bytes(u64::from(mb) * 1_000_000) }
 }
+
+/// In the order of the menu. Where the panel was left comes after these.
+const PLACES: [PanelPosition; 3] = [PanelPosition::Cursor, PanelPosition::MenuBar, PanelPosition::Center];
 
 /// One control per setting. The tag of each control is its position here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,6 +214,10 @@ pub struct Ivars {
     window: Retained<NSWindow>,
     ignored: Retained<NSTableView>,
     usage: Retained<NSTextField>,
+    places: OnceCell<Retained<NSPopUpButton>>,
+    /// Where the panel was left, to go back to it after trying the other places.
+    spot: Cell<Option<(u32, u32)>>,
+    reset: OnceCell<Retained<NSButton>>,
     permission: Retained<NSTextField>,
     allow: Retained<NSButton>,
     hint: Retained<NSTextField>,
@@ -268,6 +275,12 @@ define_class!(
             self.refresh();
         }
 
+        #[unsafe(method(resetPanel:))]
+        fn reset_panel(&self, _: Option<&AnyObject>) {
+            app().reset_panel();
+            self.refresh();
+        }
+
         #[unsafe(method(clear:))]
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
 
@@ -315,6 +328,9 @@ impl Prefs {
             window,
             ignored: NSTableView::new(mtm),
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
+            places: OnceCell::new(),
+            spot: Cell::default(),
+            reset: OnceCell::new(),
             permission: views::label(mtm, "", 11.0, &NSColor::secondaryLabelColor()),
             allow: NSButton::new(mtm),
             hint: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
@@ -352,6 +368,19 @@ impl Prefs {
             v.usage.setStringValue(&NSString::from_str(&s));
         }
         let s = app().settings();
+        if let Some(places) = v.places.get() {
+            if s.panel.spot.is_some() {
+                v.spot.set(s.panel.spot);
+                if places.numberOfItems() == PLACES.len() as NSInteger {
+                    places.addItemWithTitle(&NSString::from_str(tr().where_left));
+                }
+            }
+            let usual = PLACES.iter().position(|p| *p == s.position).unwrap_or(0);
+            places.selectItemAtIndex(if s.panel.spot.is_some() { PLACES.len() } else { usual } as NSInteger);
+        }
+        if let Some(reset) = v.reset.get() {
+            reset.setHidden(s.panel == Arrangement::default());
+        }
         let allowed = system::can_paste(false);
         v.permission.setStringValue(&NSString::from_str(if allowed { tr().may_paste } else { tr().may_not_paste }));
         v.allow.setHidden(allowed);
@@ -420,14 +449,18 @@ impl Prefs {
             [tr().automatic].into_iter().chain(Language::ALL.map(Language::name)).map(String::from).collect();
         let language = self.popup(Field::Language, &names, strings::choice().map_or(0, |l| l as usize + 1));
         let recorder = Recorder::new(mtm);
-        let position = self.popup(
+        let v = self.ivars();
+        let places = self.popup(
             Field::Position,
             &[tr().at_pointer.into(), tr().under_icon.into(), tr().in_the_middle.into()],
-            s.position as usize,
+            0,
         );
+        let reset = self.button(tr().reset_panel, sel!(resetPanel:));
+        let position = self.column(&[&places, &self.note(tr().move_note, 250.0), &reset]);
+        let _ = v.places.set(places);
+        let _ = v.reset.set(reset);
         let paste = self.checkbox(Field::Paste, tr().paste_directly, s.paste_directly);
 
-        let v = self.ivars();
         v.allow.setTitle(&NSString::from_str(tr().allow));
         v.allow.setBezelStyle(NSBezelStyle::Push);
         v.allow.setControlSize(NSControlSize::Small);
@@ -441,13 +474,7 @@ impl Prefs {
         v.paste_status.addArrangedSubview(&v.allow);
         v.hint.setStringValue(&NSString::from_str(tr().allow_note));
         style_note(&v.hint, 250.0);
-        let pasting = NSStackView::new(mtm);
-        pasting.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        pasting.setAlignment(NSLayoutAttribute::Leading);
-        pasting.setSpacing(6.0);
-        for view in [&*paste as &NSView, &v.paste_status, &v.hint] {
-            pasting.addArrangedSubview(view);
-        }
+        let pasting = self.column(&[&paste, &v.paste_status, &v.hint]);
 
         let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr().play_sound, s.sound);
@@ -595,6 +622,18 @@ impl Prefs {
         page
     }
 
+    /// Controls that belong together, one under the other. Hidden ones take no room.
+    fn column(&self, controls: &[&NSView]) -> Retained<NSStackView> {
+        let stack = NSStackView::new(self.mtm());
+        stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        stack.setAlignment(NSLayoutAttribute::Leading);
+        stack.setSpacing(6.0);
+        for c in controls {
+            stack.addArrangedSubview(c);
+        }
+        stack
+    }
+
     fn note(&self, s: &str, width: f64) -> Retained<NSTextField> {
         let note = NSTextField::wrappingLabelWithString(&NSString::from_str(s), self.mtm());
         style_note(&note, width);
@@ -672,7 +711,9 @@ impl Prefs {
                 return app().set_language(choice);
             }
             Field::Position => {
-                s.position = [PanelPosition::Cursor, PanelPosition::MenuBar, PanelPosition::Center][index.min(2)];
+                let usual = PLACES.get(index);
+                s.position = usual.copied().unwrap_or(s.position);
+                s.panel.spot = if usual.is_some() { None } else { self.ivars().spot.get() };
             }
             Field::Paste => s.paste_directly = on,
             Field::Flash => s.flash_icon = on,
@@ -770,6 +811,26 @@ impl Prefs {
         allow.setHidden(false);
         // SAFETY: a click with no sender is allowed.
         unsafe { allow.performClick(None) };
+    }
+
+    /// How many places the panel can open at, and which one is chosen.
+    #[cfg(feature = "self-test")]
+    pub fn places(&self) -> (isize, isize) {
+        self.ivars().places.get().map_or((0, -1), |p| (p.numberOfItems(), p.indexOfSelectedItem()))
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn choose_place(&self, index: isize) {
+        if let Some(places) = self.ivars().places.get() {
+            places.selectItemAtIndex(index);
+            self.change(places);
+        }
+    }
+
+    /// Nothing when there is nothing to undo.
+    #[cfg(feature = "self-test")]
+    pub fn reset_button(&self) -> Option<Retained<NSButton>> {
+        self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
     }
 
     #[cfg(feature = "self-test")]

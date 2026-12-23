@@ -3,17 +3,17 @@
 use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
-use block2::RcBlock;
+use block2::{RcBlock, StackBlock};
 use clipstack_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBackgroundStyle, NSBezierPath,
-    NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
-    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem,
-    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSView,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSAutoresizingMaskOptions,
+    NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont,
+    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSLineCapStyle,
+    NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField,
+    NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSObjectProtocol, NSPoint, NSRect,
@@ -245,6 +245,29 @@ define_class!(
                 v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
                 v.key.setTextColor(Some(&NSColor::tertiaryLabelColor()));
             }
+            self.setNeedsDisplay(true);
+        }
+
+        /// The selection is the color of a layer. Drawing it would take a bitmap as
+        /// large as the row, and macOS makes the wide ones with the GPU: 70 MB more
+        /// while the panel is open.
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let Some(layer) = self.layer() else { return };
+            let paint = StackBlock::new(|| {
+                let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
+                let color = selected.then(|| NSColor::controlAccentColor().CGColor());
+                // SAFETY: two properties of CALayer, with their types.
+                unsafe {
+                    let _: () = msg_send![&*layer, setBackgroundColor: color.as_deref()];
+                    let _: () = msg_send![&*layer, setCornerRadius: 8.0f64];
+                }
+            });
+            // As drawings do. On light glass the same color would be darker.
+            NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
     }
 );
@@ -265,13 +288,17 @@ impl ClipCell {
         let v = this.ivars();
         this.addSubview(&v.icon);
         for l in [&v.title, &v.subtitle, &v.key] {
+            l.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             this.addSubview(l);
         }
+        v.key.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
         this
     }
 
     pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
         let v = self.ivars();
+        // Before its contents, which follow the width from here on.
+        self.setFrameSize(NSSize::new(width, ROW_HEIGHT));
         v.icon.setImage(picture);
         let icon = if wide { rect(10.0, 4.0, 64.0, 36.0) } else { rect(10.0, 7.0, 24.0, 30.0) };
         v.icon.setFrame(icon);
@@ -300,11 +327,9 @@ define_class!(
         #[unsafe(method(isEmphasized))]
         fn is_emphasized(&self) -> bool { true }
 
+        /// The clip shows it. Without this, macOS would add a selection of its own.
         #[unsafe(method(drawSelectionInRect:))]
-        fn draw_selection(&self, _: NSRect) {
-            NSColor::controlAccentColor().set();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 8.0, 8.0).fill();
-        }
+        fn draw_selection(&self, _: NSRect) {}
     }
 );
 
@@ -348,6 +373,19 @@ define_class!(
         fn mouse_moved(&self, event: &NSEvent) {
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             app().with_panel(|p| p.hover(row));
+        }
+
+        /// Clips are there to be clicked and dragged. The titles and the space
+        /// under the last clip move the panel, like its other empty spots.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
+            let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
+            match self.window().filter(|_| !clip) {
+                Some(w) => w.performWindowDragWithEvent(event),
+                // SAFETY: same signature as the overridden method.
+                None => unsafe { msg_send![super(self), mouseDown: event] },
+            }
         }
 
         /// Never take the keyboard from the search field.
