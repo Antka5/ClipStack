@@ -44,6 +44,8 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `--keys` always needs the screen and the keyboard for a few seconds, and CI does not run it.
 
+`./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
+
 Interface text goes through `tr("English", "Italiano")`: please fill in both.
 
 ## Release

@@ -3,12 +3,14 @@
 //!
 //! `--self-test DIR` checks behaviour and saves screenshots in DIR.
 //! `--self-test --memory` measures memory with a thousand clips.
+//! `--self-test --demo DIR` saves the frames of the animation in the README.
+//! `scripts/make-demo.sh` turns them into a GIF.
 //! `--self-test --keys` presses real keys: the global shortcut, Return and the
 //! resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
 //!
-//! Windows stay behind the desktop picture, except with `--keys`. Add
-//! `--visible` to see them.
+//! Windows stay behind the desktop picture, except with `--keys` and `--demo`.
+//! Add `--visible` to see them.
 
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
@@ -16,7 +18,7 @@ use crate::prefs::Prefs;
 use crate::sounds;
 use crate::system;
 use crate::update::{self, Place, Release};
-use clipstack_core::{Hotkey, Kind, Query, Settings, Version, settings::modifier, uti};
+use clipstack_core::{Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
@@ -78,7 +80,7 @@ pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys) = (has("--memory"), has("--keys"));
-    HIDDEN.with(|h| h.set(!keys && !has("--visible")));
+    HIDDEN.with(|h| h.set(!keys && !has("--demo") && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
@@ -99,6 +101,8 @@ pub fn run(mtm: MainThreadMarker) {
     App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
     if memory {
         measure(mtm, &board);
+    } else if has("--demo") {
+        crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
         real_keys(mtm, &board);
     } else {
@@ -122,7 +126,7 @@ pub fn run(mtm: MainThreadMarker) {
 // MARK: Helpers
 
 /// Lets the app live for a while, handling events as usual.
-fn spin(mtm: MainThreadMarker, seconds: f64) {
+pub fn spin(mtm: MainThreadMarker, seconds: f64) {
     let ns = NSApplication::sharedApplication(mtm);
     let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
     while std::time::Instant::now() < end {
@@ -154,7 +158,7 @@ fn origin(name: &str) -> Origin {
 type Item<'a> = &'a [(&'a str, &'a [u8])];
 
 /// What another app does when the user copies.
-fn copy(mtm: MainThreadMarker, board: &NSPasteboard, from: &str, items: &[Item]) {
+pub fn copy(mtm: MainThreadMarker, board: &NSPasteboard, from: &str, items: &[Item]) {
     // The run loop drains a pool after every event. Do the same here.
     autoreleasepool(|_| write_items(board, items));
     autoreleasepool(|_| app().check_pasteboard(origin(from)));
@@ -188,7 +192,7 @@ fn titles(q: &str) -> Vec<String> {
 }
 
 /// Presses a key in the panel, through the same path as the real keyboard.
-fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFlags) {
+pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFlags) {
     let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
     let s = NSString::from_str(chars);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
@@ -202,7 +206,7 @@ fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFl
 }
 
 /// A drawing that looks like a screenshot, as `kind` data.
-fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
+pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
     autoreleasepool(|_| {
         // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
         let rep = unsafe {
@@ -792,7 +796,8 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
 
 fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
-    app().apply(Settings::default());
+    // Where the pointer happens to be must not decide where windows go.
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
     let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
     copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe ClipStack team"))]]);
     let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
@@ -815,7 +820,8 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.6);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             let windows: Vec<Retained<NSWindow>> = [Some(main), preview].into_iter().flatten().collect();
-            check!(format!("screenshot: panel, {name}"), shoot(&windows, &dir.join(format!("panel-{name}.png"))));
+            let path = dir.join(format!("panel-{name}.png"));
+            check!(format!("screenshot: panel, {name}"), shoot(&windows, &path));
         }
         app().close_panel();
         spin(mtm, 0.2);
