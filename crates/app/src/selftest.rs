@@ -316,7 +316,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().open_panel(false);
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
-    check!("preview is shown", app().with_panel(|p| p.windows().1.is_some()) == Some(true));
+    check!("preview is shown", preview(mtm, 0.0).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
     let second = app().with_panel(|p| p.selected()).flatten();
@@ -725,10 +725,23 @@ fn inside(a: NSRect, b: NSRect) -> bool {
 
 // MARK: Place and size
 
+/// Where the panel is once it has taken in what was done to its window. Waits for
+/// that and not for a fixed time, which a busy computer may not make.
+fn arranged(mtm: MainThreadMarker) -> NSRect {
+    for _ in 0..40 {
+        spin(mtm, 0.1);
+        if app().with_panel(|p| p.settled()) == Some(true) {
+            break;
+        }
+    }
+    frame()
+}
+
 /// Presses the mouse at a point of the panel, moves it and lets it go. Only the
 /// panel sees these events: the real pointer stays where it is.
-fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) {
+fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let before = window.frame();
     let event = |kind, by: f64| {
         NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind, NSPoint::new(from.x + by, from.y), NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
@@ -742,7 +755,7 @@ fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) {
     }
     ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, by), false);
     window.sendEvent(&event(NSEventType::LeftMouseDown, 0.0));
-    spin(mtm, 0.3);
+    (0..20).map(|_| arranged(mtm)).find(|now| *now != before).unwrap_or(before)
 }
 
 /// Moves and resizes the panel as macOS does for whoever drags it.
@@ -752,8 +765,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     let usual = Arrangement::default();
     let drag = |to: NSRect| {
         app().with_panel(|p| p.windows().0.setFrame_display(to, true));
-        spin(mtm, 0.3);
-        frame()
+        arranged(mtm)
     };
     let reopen = |from_icon: bool| {
         app().close_panel();
@@ -774,11 +786,16 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let page = window.contentView().expect("contents");
         let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
         let (page, room) = (page.frame().size, list.frame().size);
-        let mut rows = Vec::new();
-        widths(&list, &mut rows);
         (page.width - room.width, page.height - room.height) == (16.0, 116.0)
-            && !rows.is_empty()
-            && rows.iter().all(|w| *w == room.width)
+            && (0..40).any(|_| {
+                let mut rows = Vec::new();
+                widths(&list, &mut rows);
+                let drawn = !rows.is_empty() && rows.iter().all(|w| *w == room.width);
+                if !drawn {
+                    spin(mtm, 0.05);
+                }
+                drawn
+            })
     };
 
     app().store().clear().expect("cleared");
@@ -793,6 +810,10 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     preview(mtm, 0.0);
     drag(moved(first, 3.0, -2.0));
     check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
+    let slipped = frame();
+    app().with_panel(|p| p.windows().0.setFrame_display(grown(slipped, 90.0, 0.0), true));
+    drag(slipped);
+    check!("nor does an edge put back where it was", mine() == usual && preview(mtm, 0.0).is_some());
 
     // The hand on it. From here on the frame is set instead, to know what to expect.
     let first = reopen(false);
@@ -803,8 +824,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     };
     check!("its empty spots move it", moves(width - 20.0, 58.0) && moves(30.0, height - 18.0));
     check!("what can be used does not", ![24.0, 58.0, 125.0].iter().any(|y| moves(40.0, *y)));
-    pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0);
-    let pulled = frame().size.width;
+    let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
     check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
     app().reset_panel();
 

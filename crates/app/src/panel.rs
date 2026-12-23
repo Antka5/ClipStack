@@ -598,7 +598,13 @@ impl Panel {
     fn settle(&self) {
         let v = self.ivars();
         let (now, before) = (v.window.frame(), v.known.get());
-        let Some(screen) = v.window.screen().filter(|_| now != before) else { return };
+        let Some(screen) = v.window.screen().filter(|_| now != before) else {
+            // An edge put back where it was closed the preview all the same.
+            if v.preview.borrow().is_none() {
+                self.schedule_preview(0.0);
+            }
+            return;
+        };
         let room = below_menu_bar(&screen);
         // Moved outside, it comes back whole. Pulled outside, it ends at the edge.
         let frame = fit(if now.size == before.size { now } else { NSIntersectionRect(now, room) }, room);
@@ -1075,6 +1081,12 @@ impl Panel {
     #[cfg(feature = "self-test")]
     pub fn reset_button(&self) -> Option<Retained<NSButton>> {
         self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
+    }
+
+    /// Whether the last change to the window has been taken in.
+    #[cfg(feature = "self-test")]
+    pub fn settled(&self) -> bool {
+        self.ivars().window.frame() == self.ivars().known.get()
     }
 
     #[cfg(feature = "self-test")]
