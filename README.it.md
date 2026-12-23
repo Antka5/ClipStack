@@ -19,7 +19,7 @@ ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto 
 - **Cerca** ignorando maiuscole e accenti.
 - **Immagini** da trascinare in altre app o salvare come file.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
-- **Incolla direttamente** nell'app attiva, con o senza formattazione.
+- **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
 - **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti.
 
@@ -29,7 +29,14 @@ Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
 1. Scarica lo zip dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest) e sposta `ClipStack.app` in Applicazioni.
 2. Aprilo. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
-3. Per incollare direttamente, premi **Consenti…** nelle impostazioni di ClipStack. Si apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi chiederti quali app può controllare: scegli quelle in cui incolli. Senza permesso l'elemento viene solo copiato e lo incolli con ⌘V.
+
+Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
+
+### Incollare senza ⌘V
+
+ClipStack può premere ⌘V al posto tuo: attiva **Incolla nell'app attiva** nelle impostazioni e premi **Consenti…**. macOS non ha un permesso piccolo per questo, quindi avvisa che l'app potrebbe controllare tutto il Mac. ClipStack lo usa solo per premere ⌘V.
+
+Il pulsante apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se ClipStack non è nell'elenco, premi **+** e sceglilo. macOS può poi farti scegliere quali app può controllare: indica quelle in cui incolli.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Le altre sono nel [README inglese](README.md#shortcuts).
 

@@ -27,6 +27,7 @@ pub enum PanelPosition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub hotkey: Hotkey,
+    /// Off by default: it takes a permission that lets an app control the Mac.
     pub paste_directly: bool,
     pub position: PanelPosition,
     pub sound: bool,
@@ -55,7 +56,7 @@ impl Default for Settings {
         Settings {
             // Shift-Command-C, the same as Maccy.
             hotkey: Hotkey { key_code: 8, modifiers: modifier::COMMAND | modifier::SHIFT },
-            paste_directly: true,
+            paste_directly: false,
             position: PanelPosition::Cursor,
             sound: false,
             notify: false,
@@ -161,7 +162,7 @@ mod tests {
             hotkey: Hotkey { key_code: 9, modifiers: modifier::CONTROL },
             position: PanelPosition::Center,
             sound: true,
-            paste_directly: false,
+            paste_directly: true,
             text_days: 7,
             ignored_apps: vec!["a.b".into(), "c.d".into()],
             check_updates: false,
@@ -189,5 +190,10 @@ mod tests {
     fn copying_is_silent_by_default() {
         let d = Settings::default();
         assert!(!d.sound && !d.notify);
+    }
+
+    #[test]
+    fn no_permission_is_needed_by_default() {
+        assert!(!Settings::default().paste_directly);
     }
 }

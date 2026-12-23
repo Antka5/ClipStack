@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- ClipStack no longer needs any permission. Choosing a clip copies it, and you paste it with ⌘V. If you want ClipStack to paste by itself, turn on **Paste into the active app** in the settings: only then it asks. If you already used ClipStack, your setting stays as it was.
+
 ## 0.1.1
 
 - ClipStack looks for a new version once a day and offers it in a window: install it, skip it or decide later. You can also check by hand from the menu or the settings, and turn the daily check off.
