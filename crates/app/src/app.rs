@@ -9,7 +9,7 @@ use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
 use clipstack_core::store::Thumbnail;
-use clipstack_core::{Capture, Kind, Representation, Retention, Settings, Store, text, uti};
+use clipstack_core::{Arrangement, Capture, Kind, Representation, Retention, Settings, Store, text, uti};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -425,6 +425,12 @@ impl App {
         *self.ivars().closing.borrow_mut() = Some(panel);
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.0) };
+    }
+
+    /// Forgets where the panel was dragged and how large it was made.
+    pub fn reset_panel(&self) {
+        self.apply(Settings { panel: Arrangement::default(), ..self.settings() });
+        self.with_panel(Panel::arrange);
     }
 
     pub fn with_panel<R>(&self, f: impl FnOnce(&Panel) -> R) -> Option<R> {

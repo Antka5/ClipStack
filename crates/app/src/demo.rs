@@ -129,6 +129,8 @@ impl Set<'_> {
         app().open_panel(false);
         app().with_panel(|p| {
             let origin = self.stage.frame().origin;
+            // Or it would take this for the hand of the user, and offer to undo it.
+            p.windows().0.setDelegate(None);
             p.windows().0.setFrameTopLeftPoint(NSPoint::new(origin.x + PANEL.x, origin.y + PANEL.y));
             p.update_preview();
             // Drawn by the system, which ignores the accent colour chosen here.

@@ -132,6 +132,8 @@ impl Preview {
             old.removeFromSuperview();
         }
         let x = if left { panel.origin.x - width - GAP } else { panel.origin.x + panel.size.width + GAP };
+        // A very wide panel leaves no room: better over it than outside the screen.
+        let x = x.min(screen.max().x - width - GAP).max(screen.origin.x + GAP);
         // Level with the panel, or higher when it would not fit.
         let bottom = (panel.origin.y + panel.size.height - height).max(screen.origin.y + GAP);
         self.window.setFrame_display(rect(x, bottom, width, height), false);
