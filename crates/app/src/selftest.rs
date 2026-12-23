@@ -3,28 +3,33 @@
 //!
 //! `--self-test DIR` checks behaviour and saves screenshots in DIR.
 //! `--self-test --memory` measures memory with a thousand clips.
+//! `--self-test --demo DIR` saves the frames of the animation in the README.
+//! `scripts/make-demo.sh` turns them into a GIF.
 //! `--self-test --keys` presses real keys: the global shortcut, Return and the
 //! resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
 
 use crate::app::{App, app};
+use crate::panel::Panel;
 use crate::pasteboard::Origin;
 use crate::system;
 use crate::update::{self, Place, Release};
-use clipstack_core::{Hotkey, Kind, Query, Settings, Version, settings::modifier, uti};
+use crate::views;
+use clipstack_core::{Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
     NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSWindow, NSWindowStyleMask,
+    NSEventModifierFlags, NSEventType, NSFont, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
+    NSScreen, NSStandardKeyBindingResponding, NSTextAlignment, NSTextField, NSTextView, NSWindow, NSWindowOrderingMode,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +70,8 @@ pub fn run(mtm: MainThreadMarker) {
     App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
     if memory {
         measure(mtm, &board);
+    } else if has("--demo") {
+        demo(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
         real_keys(mtm, &board);
     } else {
@@ -729,7 +736,8 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
 
 fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
-    app().apply(Settings::default());
+    // Where the pointer happens to be must not decide where windows go.
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
     let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
     copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe ClipStack team"))]]);
     let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
@@ -752,7 +760,8 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.6);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             let windows: Vec<Retained<NSWindow>> = [Some(main), preview].into_iter().flatten().collect();
-            check!(format!("screenshot: panel, {name}"), shoot(&windows, &dir.join(format!("panel-{name}.png"))));
+            let path = dir.join(format!("panel-{name}.png"));
+            check!(format!("screenshot: panel, {name}"), shoot(&windows, None, &path));
         }
         app().close_panel();
         spin(mtm, 0.2);
@@ -763,7 +772,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().apply(Settings { paste_directly: true, ..app().settings() });
         p.refresh();
         spin(mtm, 0.4);
-        check!("screenshot: pasting on", shoot(&[p.window()], &dir.join("settings-pasting.png")));
+        check!("screenshot: pasting on", shoot(&[p.window()], None, &dir.join("settings-pasting.png")));
         app().apply(Settings { paste_directly: false, ..app().settings() });
         p.refresh();
     }
@@ -771,7 +780,10 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         if let Some(p) = app().prefs() {
             p.select_tab(i as isize);
             spin(mtm, 0.6);
-            check!(format!("screenshot: {name}"), shoot(&[p.window()], &dir.join(format!("settings-{name}.png"))));
+            check!(
+                format!("screenshot: {name}"),
+                shoot(&[p.window()], None, &dir.join(format!("settings-{name}.png")))
+            );
         }
     }
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
@@ -782,19 +794,164 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             spin(mtm, 0.6);
             check!(
                 format!("screenshot: update, {name}"),
-                shoot(&[w.window()], &dir.join(format!("update-{name}.png")))
+                shoot(&[w.window()], None, &dir.join(format!("update-{name}.png")))
             );
             w.set_busy(true);
             spin(mtm, 0.4);
-            check!(format!("screenshot: busy, {name}"), shoot(&[w.window()], &dir.join(format!("busy-{name}.png"))));
+            check!(
+                format!("screenshot: busy, {name}"),
+                shoot(&[w.window()], None, &dir.join(format!("busy-{name}.png")))
+            );
         }
         app().updates().close();
         spin(mtm, 0.2);
     }
 }
 
-/// Saves our own windows, shadows and translucency included.
-fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
+/// Copies and pastes in a note, one saved picture per step.
+fn demo(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    const STAGE: NSSize = NSSize::new(960.0, 620.0);
+    let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
+    std::fs::create_dir_all(dir).expect("folder");
+    NSApplication::sharedApplication(mtm)
+        .setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    for (app, text) in [
+        ("Notes", "Milk, bread, two lemons"),
+        ("Mail", "Lunch on Thursday at 12:30, usual place?"),
+        ("Safari", "https://example.com/articles/clipboard"),
+        ("Terminal", "git commit -m \"First release\""),
+        ("Notes", "Visits are up 18% on last week, mostly from search."),
+    ] {
+        copy(mtm, board, app, &[&[(uti::TEXT, t(text))]]);
+    }
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let png = painting(440, 248, 4, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), (uti::CHROMIUM_SOURCE, t("https://example.com/dashboard"))]]);
+
+    // The sharpest screen, so the pictures look good on any other.
+    let screens = NSScreen::screens(mtm);
+    let screen = screens.iter().max_by(|a, b| a.backingScaleFactor().total_cmp(&b.backingScaleFactor()));
+    let area = screen.expect("a screen").visibleFrame();
+    let corner = NSPoint::new(
+        (area.origin.x + (area.size.width - STAGE.width) / 2.0).round(),
+        (area.origin.y + (area.size.height - STAGE.height) / 2.0).round(),
+    );
+    let at = |x: f64, y: f64, w: f64, h: f64| views::rect(corner.x + x, corner.y + y, w, h);
+    let window = |frame: NSRect, style: NSWindowStyleMask| {
+        // SAFETY: standard initializer. `Retained` is the only owner.
+        unsafe {
+            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            w.setReleasedWhenClosed(false);
+            w.setIgnoresMouseEvents(true);
+            w
+        }
+    };
+    let stage = window(at(0.0, 0.0, STAGE.width, STAGE.height), NSWindowStyleMask::Borderless);
+    stage.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.80, 0.86, 0.94, 1.0)));
+    let caption = NSTextField::labelWithString(ns_string!(""), mtm);
+    caption.setFont(Some(&NSFont::systemFontOfSize_weight(24.0, 0.3)));
+    caption.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.17, 0.27, 1.0)));
+    caption.setAlignment(NSTextAlignment::Center);
+    caption.setFrame(views::rect(0.0, 22.0, STAGE.width, 34.0));
+    stage.contentView().expect("view").addSubview(&caption);
+
+    let note = window(at(40.0, 84.0, 500.0, 480.0), NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
+    note.setTitle(ns_string!("Weekly update"));
+    let page = NSTextView::initWithFrame(NSTextView::alloc(mtm), views::rect(0.0, 0.0, 500.0, 480.0));
+    page.setRichText(true);
+    page.setImportsGraphics(true);
+    page.setFont(Some(&NSFont::systemFontOfSize(16.0)));
+    page.setTextContainerInset(NSSize::new(14.0, 14.0));
+    page.setString(ns_string!("Hi Anna,\n\n"));
+    note.setContentView(Some(&page));
+    stage.orderFront(None);
+    let place = note.frame();
+    // SAFETY: both windows live until the end. A child always stays in front.
+    unsafe { stage.addChildWindow_ordered(&note, NSWindowOrderingMode::Above) };
+
+    let mut area = stage.frame();
+    let first = screens.firstObject().expect("a screen").frame();
+    area.origin.y = first.size.height - area.origin.y - area.size.height;
+    let (count, list) = (Cell::new(0), RefCell::new(String::new()));
+    let frame = |text: &str, seconds: f64| {
+        caption.setStringValue(&NSString::from_str(text));
+        spin(mtm, 0.35);
+        // Someone may be using the Mac: put everything back just before shooting.
+        note.setFrame_display(place, true);
+        let mut windows = vec![stage.clone(), note.clone()];
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let ready = (0..40).any(|_| {
+                main.makeKeyWindow();
+                spin(mtm, 0.05);
+                main.isKeyWindow()
+            });
+            check!("the panel has the keyboard", ready);
+            windows.push(main);
+            windows.extend(preview);
+        }
+        let name = format!("{:02}.png", count.replace(count.get() + 1));
+        check!(format!("frame {name}: {text}"), shoot(&windows, Some(area), &dir.join(&name)));
+        list.borrow_mut().push_str(&format!("file '{name}'\nduration {seconds}\n"));
+    };
+    // The text view inside the search field of a panel.
+    let editor = |p: &Panel| {
+        // SAFETY: no object is passed, so the editor in use is returned.
+        let editor = unsafe { p.windows().0.fieldEditor_forObject(true, None) };
+        editor.and_then(|e| e.downcast::<NSTextView>().ok()).expect("editor")
+    };
+    let open = || {
+        app().open_panel(false);
+        app().with_panel(|p| {
+            p.windows().0.setFrameTopLeftPoint(at(236.0, 540.0, 0.0, 0.0).origin);
+            p.update_preview();
+            editor(p).setInsertionPointColor(Some(&NSColor::systemBlueColor()));
+        });
+    };
+    let choose = || press(mtm, 36, "\r", NSEventModifierFlags::empty());
+    let paste = || check!("the note takes the clip", page.readSelectionFromPasteboard(board));
+
+    frame("Everything you copy, one shortcut away", 1.6);
+    open();
+    frame("⇧⌘C  open", 1.5);
+    frame("↩  copy", 0.8);
+    choose();
+    paste();
+    frame("⌘V  paste", 1.3);
+    // SAFETY: standard text actions, which ignore the sender.
+    unsafe {
+        page.moveToEndOfDocument(None);
+        page.insertNewline(None);
+        page.insertNewline(None);
+    }
+    open();
+    frame("⇧⌘C  open", 0.8);
+    for (typed, seconds) in [("v", 0.16), ("vi", 0.16), ("vis", 0.16), ("visi", 0.16), ("visit", 1.0)] {
+        app().with_panel(|p| {
+            p.type_text(typed);
+            // The caret goes after the text, as when typing.
+            editor(p).setSelectedRange(NSRange::new(typed.len(), 0));
+        });
+        frame("Type to search", seconds);
+    }
+    frame("↩  copy", 0.8);
+    choose();
+    paste();
+    frame("⌘V  paste", 2.4);
+    // ffmpeg ignores the duration of the last entry.
+    let last = format!("file '{:02}.png'\n", count.get() - 1);
+    list.borrow_mut().push_str(&last);
+    std::fs::write(dir.join("frames.txt"), list.borrow().as_bytes()).expect("list");
+}
+
+/// Saves our own windows, shadows and translucency included. Everything, or only
+/// what is inside `area`, measured from the top left of the first screen.
+fn shoot(windows: &[Retained<NSWindow>], area: Option<NSRect>, path: &Path) -> bool {
     type Create = unsafe extern "C" fn(NSRect, *const c_void, u32) -> *mut c_void;
     const BEST_RESOLUTION: u32 = 1 << 3;
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -819,8 +976,8 @@ fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
         let create: Create = std::mem::transmute(f);
         let array = CFArrayCreate(std::ptr::null(), ids.as_ptr(), ids.len() as isize, std::ptr::null());
         let infinite = f64::INFINITY;
-        let null_rect = NSRect::new(NSPoint::new(infinite, infinite), NSSize::new(0.0, 0.0));
-        let image = create(null_rect, array, BEST_RESOLUTION);
+        let everything = NSRect::new(NSPoint::new(infinite, infinite), NSSize::new(0.0, 0.0));
+        let image = create(area.unwrap_or(everything), array, BEST_RESOLUTION);
         CFRelease(array.cast_mut());
         if image.is_null() {
             return false;

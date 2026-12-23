@@ -5,14 +5,18 @@
   <p><a href="README.md">English</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Scarica</a> · <a href="docs/roadmap.md">Roadmap</a></p>
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" alt="Il pannello di ClipStack con l'anteprima di un'immagine copiata">
-</picture>
+<p align="center">
+  <img src="docs/images/demo.gif" width="800" alt="ClipStack si apre con una scorciatoia: un'immagine viene scelta e incollata in una nota, poi si cerca un testo e si incolla anche quello">
+</p>
 
-ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto in Rust con l'interfaccia nativa del Mac e segue una regola: **la cronologia sta sul disco, non in memoria**. Con 1.000 elementi salvati occupa circa 15 MB di RAM. I dettagli della misura sono nel [README inglese](README.md#memory).
+ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto in Rust con l'interfaccia nativa del Mac e segue una regola: **la cronologia sta sul disco, non in memoria**. Con 1.000 elementi salvati occupa circa 15 MB di RAM; [Maccy](https://github.com/p0deje/Maccy), con la stessa cronologia, 61 MB. Qui trovi [come sono stati confrontati e quando conviene Maccy](docs/comparison.md), in inglese.
 
 ## Cosa fa
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+  <img src="docs/images/panel-light.png" width="746" alt="Il pannello di ClipStack con l'anteprima di un'immagine copiata">
+</picture>
 
 - **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
 - **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.

@@ -38,6 +38,8 @@ target/release/clipstack --self-test --memory      # memory limits
 target/release/clipstack --self-test --keys        # real key presses, needs Accessibility
 ```
 
+`./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes.
+
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Windows appear on screen for a few seconds. CI runs everything except `--keys`.
 
 Interface text goes through `tr("English", "Italiano")`: please fill in both.
