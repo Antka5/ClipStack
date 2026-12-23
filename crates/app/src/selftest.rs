@@ -1,0 +1,631 @@
+//! Drives the real app without touching the user's desktop: a private
+//! pasteboard, a temporary history, no hotkey and no synthetic keys.
+//!
+//! `--self-test DIR` checks behaviour and saves screenshots in DIR.
+//! `--self-test --memory` measures memory with a thousand clips.
+//! `--self-test --keys` presses real keys: the global shortcut, Return and the
+//! resulting Command-V. They go to a window of its own, and only while that
+//! window is in front. Needs the Accessibility permission.
+
+use crate::app::{App, app};
+use crate::pasteboard::Origin;
+use crate::system;
+use clipstack_core::{Hotkey, Kind, Query, Settings, settings::modifier, uti};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+use objc2_app_kit::{
+    NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
+    NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
+};
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+
+/// Memory promised in the README. Tests fail above these.
+const MAX_IDLE_MB: f64 = 30.0;
+const MAX_USED_MB: f64 = 40.0;
+const MAX_GROWTH_MB: f64 = 3.0;
+
+thread_local! {
+    static FAILED: Cell<u32> = const { Cell::new(0) };
+}
+
+macro_rules! check {
+    ($what:expr, $ok:expr) => {{
+        let ok = $ok;
+        println!("{} {}", if ok { "ok  " } else { "FAIL" }, $what);
+        if !ok {
+            FAILED.with(|f| f.set(f.get() + 1));
+        }
+    }};
+}
+
+pub fn run(mtm: MainThreadMarker) {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let (memory, keys) = (has("--memory"), has("--keys"));
+    let ns = NSApplication::sharedApplication(mtm);
+    if has("--target") {
+        return target(mtm);
+    }
+    ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    ns.finishLaunching();
+
+    let dir = std::env::temp_dir().join(format!("clipstack-self-test-{}", std::process::id()));
+    // Named after the process: "unique" names collide when tests run in parallel.
+    let board =
+        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("clipstack-self-test-{}", std::process::id())));
+    App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
+    if memory {
+        measure(mtm, &board);
+    } else if keys {
+        real_keys(mtm, &board);
+    } else {
+        let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
+        behaviour(mtm, &board, &dir);
+        if let Some(shots) = shots {
+            std::fs::create_dir_all(&shots).expect("screenshot folder");
+            screenshots(mtm, &board, &shots);
+        }
+    }
+    // SAFETY: gives the private pasteboard back to the system.
+    let _: () = unsafe { msg_send![&*board, releaseGlobally] };
+    let _ = std::fs::remove_dir_all(&dir);
+    let failed = FAILED.with(Cell::get);
+    println!("{}", if failed == 0 { "all good".to_string() } else { format!("{failed} failed") });
+    std::process::exit(i32::from(failed > 0));
+}
+
+// MARK: Helpers
+
+/// Lets the app live for a while, handling events as usual.
+fn spin(mtm: MainThreadMarker, seconds: f64) {
+    let ns = NSApplication::sharedApplication(mtm);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
+    while std::time::Instant::now() < end {
+        autoreleasepool(|_| {
+            let until = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            // SAFETY: standard manual event loop.
+            let mode = unsafe { NSDefaultRunLoopMode };
+            if let Some(e) =
+                ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)
+            {
+                ns.sendEvent(&e);
+            }
+        });
+    }
+}
+
+fn origin(name: &str) -> Origin {
+    let id = match name {
+        "Safari" => "com.apple.Safari",
+        "Terminal" => "com.apple.Terminal",
+        "Finder" => "com.apple.finder",
+        "Notes" => "com.apple.Notes",
+        "Mail" => "com.apple.mail",
+        _ => "com.example.test",
+    };
+    Origin { id: Some(id.into()), name: Some(name.into()) }
+}
+
+type Item<'a> = &'a [(&'a str, &'a [u8])];
+
+/// What another app does when the user copies.
+fn copy(mtm: MainThreadMarker, board: &NSPasteboard, from: &str, items: &[Item]) {
+    // The run loop drains a pool after every event. Do the same here.
+    autoreleasepool(|_| write_items(board, items));
+    autoreleasepool(|_| app().check_pasteboard(origin(from)));
+    for _ in 0..500 {
+        if app().pending() == 0 {
+            break;
+        }
+        spin(mtm, 0.01);
+    }
+}
+
+fn write_items(board: &NSPasteboard, items: &[Item]) {
+    let items: Vec<Retained<objc2::runtime::ProtocolObject<dyn NSPasteboardWriting>>> = items
+        .iter()
+        .map(|item| {
+            let i = NSPasteboardItem::new();
+            for (t, data) in *item {
+                i.setData_forType(&NSData::with_bytes(data), &NSString::from_str(t));
+            }
+            objc2::runtime::ProtocolObject::from_retained(i)
+        })
+        .collect();
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&items));
+}
+
+fn titles(q: &str) -> Vec<String> {
+    let store = app().store();
+    let rows = store.rows(&Query::parse(q), None).expect("rows");
+    rows.iter().map(|r| store.clip(r.id).expect("clip").expect("exists").title).collect()
+}
+
+/// Presses a key in the panel, through the same path as the real keyboard.
+fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFlags) {
+    let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
+    let s = NSString::from_str(chars);
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+    );
+    if let Some(e) = event {
+        autoreleasepool(|_| window.sendEvent(&e));
+    }
+    drop(window);
+    spin(mtm, 0.02);
+}
+
+/// A drawing that looks like a screenshot, as `kind` data.
+fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
+    autoreleasepool(|_| {
+        // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .expect("bitmap");
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("context");
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        let (w, h) = (width as f64, height as f64);
+        let fill = |x: f64, y: f64, fw: f64, fh: f64, r: f64, c: (f64, f64, f64)| {
+            NSColor::colorWithSRGBRed_green_blue_alpha(c.0, c.1, c.2, 1.0).set();
+            let frame = NSRect::new(NSPoint::new(x * w, y * h), NSSize::new(fw * w, fh * h));
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, r * w, r * w).fill();
+        };
+        let hue = f64::from(seed % 7) / 7.0;
+        fill(0.0, 0.0, 1.0, 1.0, 0.0, (0.90 - hue * 0.2, 0.94, 0.98));
+        fill(0.0, 0.88, 1.0, 0.12, 0.0, (0.16, 0.45 + hue * 0.3, 0.55));
+        for i in 0..5 {
+            let y = 0.72 - f64::from(i) * 0.12;
+            fill(0.06, y, 0.34 - f64::from((seed + i) % 3) * 0.06, 0.05, 0.008, (0.45, 0.6, 0.72));
+        }
+        fill(0.5, 0.12, 0.44, 0.66, 0.02, (1.0, 1.0, 1.0));
+        for i in 0..5 {
+            let tall = 0.14 + f64::from((seed * 7 + i * 5) % 9) * 0.045;
+            fill(0.54 + f64::from(i) * 0.075, 0.17, 0.05, tall, 0.006, (0.12, 0.62, 0.58));
+        }
+        NSGraphicsContext::restoreGraphicsState_class();
+        let none: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        // SAFETY: an empty dictionary is always a valid set of properties.
+        unsafe { rep.representationUsingType_properties(kind, &none) }.expect("encoded").to_vec()
+    })
+}
+
+// MARK: Behaviour
+
+fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let none = NSEventModifierFlags::empty();
+    let command = NSEventModifierFlags::Command;
+    let shift = NSEventModifierFlags::Shift;
+    let mode = std::fs::metadata(dir).expect("folder").permissions().mode() & 0o777;
+    check!("history folder is private", mode == 0o700);
+
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, "Prima nota".as_bytes())]]);
+    check!("text is stored", titles("") == ["Prima nota"]);
+    check!("source app is searchable", titles("app:notes").len() == 1 && titles("app:mail").is_empty());
+
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"hunter2"), ("org.nspasteboard.ConcealedType", b"")]]);
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"temp"), ("org.nspasteboard.TransientType", b"")]]);
+    check!("private content is not stored", titles("").len() == 1);
+
+    app().apply(Settings { ignored_apps: vec!["com.apple.mail".into()], ..app().settings() });
+    copy(mtm, board, "Mail", &[&[(uti::TEXT, b"dalla posta")]]);
+    check!("ignored app is not stored", titles("").len() == 1);
+
+    app().set_paused(true);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"in pausa")]]);
+    app().set_paused(false);
+    app().check_pasteboard(origin("Notes"));
+    check!("nothing is stored while paused, nor right after", titles("").len() == 1);
+
+    let tiff = painting(1600, 1000, 1, NSBitmapImageFileType::TIFF);
+    copy(mtm, board, "Safari", &[&[(uti::TIFF, &tiff), (uti::CHROMIUM_SOURCE, b"https://example.com/foto")]]);
+    let image = app().store().rows(&Query::default(), Some(Kind::Image)).expect("rows");
+    check!("image is stored", image.len() == 1);
+    if let Some(r) = image.first() {
+        let clip = app().store().clip(r.id).expect("clip").expect("exists");
+        let data = app().store().image(r.id).expect("image").expect("exists");
+        check!("image size is right", clip.size == Some((1600, 1000)));
+        check!("TIFF is compressed to PNG", data.uti == uti::PNG && data.data.len() * 10 < tiff.len());
+        check!("source page is kept", clip.source_url.as_deref() == Some("https://example.com/foto"));
+        check!("thumbnail is made", app().store().thumbnail(r.id).expect("thumb").is_some_and(|t| t.len() < 40_000));
+        let file = app().image_file(r.id);
+        check!("dragged image becomes a file", file.is_some_and(|f| std::fs::read(f).is_ok_and(|d| d == data.data)));
+    }
+
+    let urls: Vec<String> = ["uno.pdf", "due file.txt"]
+        .iter()
+        .map(|n| {
+            let path = dir.join(n);
+            std::fs::write(&path, n).expect("sample file");
+            format!("file://{}", path.display()).replace(' ', "%20")
+        })
+        .collect();
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, urls[0].as_bytes())], &[(uti::FILE_URL, urls[1].as_bytes())]]);
+    check!("files are stored together", titles("tipo:file") == ["uno.pdf, due file.txt"]);
+
+    let html = b"<b>Testo</b> ricco";
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"Testo ricco"), (uti::HTML, html)]]);
+
+    // Panel and keyboard.
+    app().open_panel(false);
+    spin(mtm, 0.3);
+    check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
+    check!("preview is shown", app().with_panel(|p| p.windows().1.is_some()) == Some(true));
+    let first = app().with_panel(|p| p.selected()).flatten();
+    press(mtm, 125, "\u{F701}", none);
+    let second = app().with_panel(|p| p.selected()).flatten();
+    check!("arrow moves the selection", first.is_some() && second.is_some() && first != second);
+    press(mtm, 126, "\u{F700}", none);
+    press(mtm, 126, "\u{F700}", none);
+    let last = app().with_panel(|p| p.selected()).flatten();
+    press(mtm, 125, "\u{F701}", none);
+    check!("selection wraps around", last != first && app().with_panel(|p| p.selected()).flatten() == first);
+
+    app().with_panel(|p| p.type_text("prima"));
+    check!("search filters the list", app().with_panel(|p| p.count()) == Some(1));
+    press(mtm, 53, "\u{1b}", none);
+    check!("escape clears the search first", app().with_panel(|p| p.count()) == Some(4));
+    press(mtm, 48, "\t", none);
+    check!("tab moves to the text filter", app().with_panel(|p| p.count()) == Some(2));
+    press(mtm, 48, "\t", shift);
+
+    press(mtm, 36, "\r", shift);
+    spin(mtm, 0.1);
+    let types: Vec<String> = board.types().map(|t| t.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
+    check!(
+        "shift-return copies plain text only",
+        types.iter().any(|t| t == uti::TEXT) && !types.iter().any(|t| t == uti::HTML)
+    );
+    check!("choosing closes the panel and pastes", app().with_panel(|_| ()).is_none() && app().pastes() == 1);
+    app().check_pasteboard(origin("Notes"));
+    check!("our own copy is not stored again", titles("").len() == 4);
+
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    press(mtm, 36, "\r", none);
+    let rich = board.dataForType(&NSString::from_str(uti::HTML)).map(|d| d.to_vec());
+    check!("return keeps the formatting", rich.as_deref() == Some(&html[..]));
+
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    press(mtm, 21, "4", command);
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("command-4 uses the fourth clip", text.as_deref() == Some("Prima nota"));
+    check!("a used clip moves to the top", titles("").first().map(String::as_str) == Some("Prima nota"));
+
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 35, "p", command);
+    let pinned =
+        |q: &str| app().store().rows(&Query::parse(q), None).expect("rows").iter().filter(|r| r.pinned).count();
+    check!("command-P pins", pinned("") == 1 && titles("")[0] == "Testo ricco");
+    press(mtm, 35, "p", command);
+    check!("and unpins", pinned("") == 0);
+    let before = titles("").len();
+    press(mtm, 51, "\u{7f}", command);
+    check!("command-delete removes the clip", titles("").len() == before - 1 && titles("ricco").is_empty());
+    check!("another clip is selected", app().with_panel(|p| p.selected()).flatten().is_some());
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"arrivata adesso")]]);
+    check!("an open panel updates itself", app().with_panel(|p| p.count()) == Some(before));
+    press(mtm, 53, "\u{1b}", none);
+    check!("escape closes", app().with_panel(|_| ()).is_none());
+
+    let files = app().store().rows(&Query::default(), Some(Kind::File)).expect("rows")[0].id;
+    app().use_clip(files, false, true);
+    let back: Vec<String> = board
+        .pasteboardItems()
+        .map(|i| {
+            i.iter()
+                .filter_map(|i| i.stringForType(&NSString::from_str(uti::FILE_URL)))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    check!("all the files are pasted back", back == urls);
+
+    let before = titles("").len();
+    app().apply(Settings { max_mb: 1, text_days: 1, ..app().settings() });
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(300, 200, 9, NSBitmapImageFileType::PNG))]]);
+    check!("changing a limit deletes nothing right away", titles("").len() == before + 1);
+
+    app().open_settings();
+    for tab in 0..4 {
+        if let Some(p) = app().prefs() {
+            p.select_tab(tab);
+        }
+        spin(mtm, 0.1);
+    }
+    check!("settings open", app().prefs().is_some_and(|p| p.window().isVisible()));
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.1);
+    check!("settings are freed when closed", app().prefs().is_none());
+}
+
+// MARK: Real keys
+
+/// A plain window that writes down the keys it receives.
+fn target(mtm: MainThreadMarker) {
+    let ns = NSApplication::sharedApplication(mtm);
+    ns.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // SAFETY: standard initializer. The window lives until the process ends.
+    let window = unsafe {
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            NSRect::new(NSPoint::new(80.0, 80.0), NSSize::new(320.0, 120.0)),
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    window.setTitle(ns_string!("ClipStack test target"));
+    window.makeKeyAndOrderFront(None);
+    let log = block2::RcBlock::new(|e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a valid event.
+        let e = unsafe { e.as_ref() };
+        println!("key {} command {}", e.keyCode(), e.modifierFlags().contains(NSEventModifierFlags::Command));
+        std::ptr::null_mut()
+    });
+    // SAFETY: the monitor swallows every key, so nothing is ever pasted here.
+    let _monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &log) };
+    #[allow(deprecated)]
+    ns.activateIgnoringOtherApps(true);
+    println!("ready");
+    spin(mtm, 20.0);
+}
+
+fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    const K: u16 = 40;
+    const RETURN: u16 = 36;
+    const CONTROL_OPTION_COMMAND: u64 = 0x0004_0000 | 0x0008_0000 | 0x0010_0000;
+
+    if !system::can_paste(false) {
+        return println!("skip: no Accessibility permission");
+    }
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"incollami")]]);
+    let all = modifier::CONTROL | modifier::OPTION | modifier::COMMAND;
+    app().apply(Settings { hotkey: Hotkey { key_code: u32::from(K), modifiers: all }, ..Settings::default() });
+    app().go_live();
+    autoreleasepool(|_| write_items(board, &[&[(uti::TEXT, b"dal timer")]]));
+    let kept = (0..60).any(|_| {
+        spin(mtm, 0.05);
+        titles("").first().map(String::as_str) == Some("dal timer")
+    });
+    check!("a new copy is noticed by itself", kept);
+
+    let me = std::env::current_exe().expect("path");
+    let mut child =
+        Command::new(me).args(["--self-test", "--target"]).stdout(Stdio::piped()).spawn().expect("target window");
+    let pid = child.id() as i32;
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (sink, out) = (lines.clone(), child.stdout.take().expect("output"));
+    std::thread::spawn(move || {
+        for l in BufReader::new(out).lines().map_while(Result::ok) {
+            sink.lock().expect("lock").push(l);
+        }
+    });
+    let in_front = || {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|a| a.processIdentifier() == pid)
+    };
+    let wait = |what: &dyn Fn() -> bool| {
+        (0..60).any(|_| {
+            what() || {
+                spin(mtm, 0.05);
+                false
+            }
+        })
+    };
+    let is_open = || app().with_panel(|p| p.windows().0.isKeyWindow()) == Some(true);
+
+    // No key is ever sent unless the test window has the keyboard.
+    if wait(&in_front) {
+        system::press_key(K, CONTROL_OPTION_COMMAND);
+        check!("the global shortcut opens the panel", wait(&is_open));
+        check!("the other app stays in front", in_front());
+        if is_open() && in_front() {
+            system::press_key(RETURN, 0);
+            let pasted = || lines.lock().expect("lock").iter().any(|l| l == "key 9 command true");
+            check!("return pastes into the other app", wait(&pasted));
+            check!("and nothing else reaches it", lines.lock().expect("lock").len() == 2);
+            let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+            check!("the clip is on the pasteboard", text.as_deref() == Some("dal timer"));
+        }
+        if in_front() {
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            let opened = wait(&is_open);
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            check!("the shortcut also closes the panel", opened && wait(&|| app().with_panel(|_| ()).is_none()));
+        }
+        if in_front() {
+            app().open_panel(false);
+            wait(&is_open);
+            press(mtm, 43, ",", NSEventModifierFlags::Command);
+            let on_top = || app().prefs().is_some_and(|p| p.window().isKeyWindow());
+            check!("settings come to the front", wait(&on_top));
+        }
+    } else {
+        println!("skip: the test window could not come to the front");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+// MARK: Memory
+
+fn footprint() -> f64 {
+    // SAFETY: fills a plain struct about this very process.
+    unsafe {
+        let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast());
+        info.ri_phys_footprint as f64 / 1_048_576.0
+    }
+}
+
+/// A thousand clips, a hundred of them Retina screenshots, then forty openings.
+fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
+    println!("     empty: {:.1} MB", footprint());
+    for i in 0..1000u32 {
+        if i % 10 == 0 {
+            // Different pixels every time, or they would count as the same clip.
+            let mut png = painting(2560, 1440, i / 10, NSBitmapImageFileType::PNG);
+            png.extend(i.to_le_bytes());
+            copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+        } else {
+            let text = format!("Appunto numero {i}. {}", "Testo di prova abbastanza lungo. ".repeat(20));
+            copy(mtm, board, "Notes", &[&[(uti::TEXT, text.as_bytes())]]);
+        }
+    }
+    check!("a thousand clips stored", app().store().usage().expect("usage").0 == 1000);
+    spin(mtm, 0.5);
+    system::trim_memory();
+    let idle = footprint();
+    println!("     with 1000 clips, never opened: {idle:.1} MB");
+
+    let mut opening = Vec::new();
+    let cycle = |opening: &mut Vec<f64>| {
+        let t = std::time::Instant::now();
+        autoreleasepool(|_| app().open_panel(false));
+        opening.push(t.elapsed().as_secs_f64() * 1000.0);
+        for _ in 0..12 {
+            press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
+        }
+        spin(mtm, 0.15);
+        let open = footprint();
+        autoreleasepool(|_| app().close_panel());
+        spin(mtm, 0.15);
+        open
+    };
+    let mut open = 0.0f64;
+    for _ in 0..10 {
+        open = open.max(cycle(&mut opening));
+    }
+    let after_ten = footprint();
+    for _ in 0..30 {
+        open = open.max(cycle(&mut opening));
+    }
+    spin(mtm, 0.5);
+    let after_forty = footprint();
+    opening.sort_by(f64::total_cmp);
+    println!("     panel open: {open:.1} MB at most");
+    println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
+    println!("     opening takes {:.0} ms (median)", opening[opening.len() / 2]);
+    check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
+    check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
+}
+
+// MARK: Screenshots
+
+fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe ClipStack team"))]]);
+    let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    app().toggle_pin(pin);
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, t("file:///tmp/Quarterly%20report.pdf"))]]);
+    copy(mtm, board, "Mail", &[&[(uti::TEXT, t("Lunch on Thursday at 12:30, usual place?"))]]);
+    for _ in 0..3 {
+        copy(mtm, board, "Terminal", &[&[(uti::TEXT, t("git commit -m \"First release\""))]]);
+    }
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, t("https://example.com/articles/clipboard"))]]);
+    let png = painting(2560, 1440, 4, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), (uti::CHROMIUM_SOURCE, t("https://example.com/dashboard"))]]);
+
+    let ns = NSApplication::sharedApplication(mtm);
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        app().open_panel(false);
+        spin(mtm, 0.2);
+        press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+        spin(mtm, 0.6);
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let windows: Vec<Retained<NSWindow>> = [Some(main), preview].into_iter().flatten().collect();
+            check!(format!("screenshot: panel, {name}"), shoot(&windows, &dir.join(format!("panel-{name}.png"))));
+        }
+        app().close_panel();
+        spin(mtm, 0.2);
+    }
+    ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    app().open_settings();
+    for (i, name) in ["general", "history", "privacy", "about"].iter().enumerate() {
+        if let Some(p) = app().prefs() {
+            p.select_tab(i as isize);
+            spin(mtm, 0.6);
+            check!(format!("screenshot: {name}"), shoot(&[p.window()], &dir.join(format!("settings-{name}.png"))));
+        }
+    }
+}
+
+/// Saves our own windows, shadows and translucency included.
+fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
+    type Create = unsafe extern "C" fn(NSRect, *const c_void, u32) -> *mut c_void;
+    const BEST_RESOLUTION: u32 = 1 << 3;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayCreate(
+            allocator: *const c_void,
+            values: *const *const c_void,
+            count: isize,
+            callbacks: *const c_void,
+        ) -> *const c_void;
+        fn CFRelease(object: *mut c_void);
+    }
+    // Front to back, as raw window numbers.
+    let ids: Vec<*const c_void> = windows.iter().rev().map(|w| w.windowNumber() as usize as *const c_void).collect();
+    // SAFETY: the function is looked up because recent SDKs hide it. Its
+    // signature has not changed, and it needs no permission for our own windows.
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImageFromArray".as_ptr());
+        if f.is_null() {
+            return false;
+        }
+        let create: Create = std::mem::transmute(f);
+        let array = CFArrayCreate(std::ptr::null(), ids.as_ptr(), ids.len() as isize, std::ptr::null());
+        let infinite = f64::INFINITY;
+        let null_rect = NSRect::new(NSPoint::new(infinite, infinite), NSSize::new(0.0, 0.0));
+        let image = create(null_rect, array, BEST_RESOLUTION);
+        CFRelease(array.cast_mut());
+        if image.is_null() {
+            return false;
+        }
+        let rep: Option<Retained<NSBitmapImageRep>> =
+            msg_send![NSBitmapImageRep::alloc(), initWithCGImage: image.cast::<CgImage>()];
+        CFRelease(image);
+        let options: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        rep.and_then(|r| r.representationUsingType_properties(NSBitmapImageFileType::PNG, &options))
+            .is_some_and(|d| std::fs::write(path, d.to_vec()).is_ok())
+    }
+}
+
+/// Only gives the pointer the type Objective-C expects.
+#[repr(C)]
+struct CgImage {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: matches the encoding of CGImageRef.
+unsafe impl objc2::RefEncode for CgImage {
+    const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
+}
