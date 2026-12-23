@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds dist/ClipStack.app and a zip ready to share.
+# Builds dist/ClipStack.app, a disk image to install it from and a zip for updates.
 #
 #   ./scripts/bundle.sh              for this Mac
 #   ./scripts/bundle.sh --universal  for Apple Silicon and Intel
@@ -37,5 +37,17 @@ codesign --verify --strict "$app"
 zip="dist/ClipStack-$version.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
+
+# The link to Applications lets people install by dragging the app onto it.
+dmg="dist/ClipStack-$version.dmg"
+image=dist/image
+rm -rf "$dmg" "$image"
+mkdir "$image"
+ditto "$app" "$image/ClipStack.app"
+ln -s /Applications "$image/Applications"
+hdiutil create -volname ClipStack -srcfolder "$image" -format ULFO "$dmg" > /dev/null
+rm -rf "$image"
+
 echo "$app"
 echo "$zip"
+echo "$dmg"

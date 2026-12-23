@@ -52,6 +52,13 @@ jobs:
         run: |
           ./scripts/bundle.sh
           codesign -d -r- dist/ClipStack.app 2>&1 | grep 'certificate leaf'
+      - name: Install from the disk image
+        run: |
+          hdiutil attach dist/ClipStack-*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image"
+          test "$(readlink "$RUNNER_TEMP/image/Applications")" = /Applications
+          ditto "$RUNNER_TEMP/image/ClipStack.app" "$RUNNER_TEMP/ClipStack.app"
+          hdiutil detach "$RUNNER_TEMP/image"
+          codesign --verify --strict "$RUNNER_TEMP/ClipStack.app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
