@@ -1,4 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0d9488"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">AA</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22cdb5"/>
+      <stop offset="1" stop-color="#0a6a90"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6f5f5"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="344" y="232" width="336" height="200" rx="44" fill="#ffffff" fill-opacity="0.38"/>
+  <rect x="290" y="300" width="444" height="240" rx="52" fill="#ffffff" fill-opacity="0.62"/>
+  <rect x="232" y="380" width="560" height="412" rx="66" fill="url(#card)"/>
+  <rect x="412" y="336" width="200" height="96" rx="40" fill="#083f58"/>
+  <circle cx="512" cy="384" r="17" fill="#22cdb5"/>
+  <rect x="312" y="504" width="400" height="44" rx="22" fill="#0a6a90"/>
+  <rect x="312" y="588" width="400" height="44" rx="22" fill="#0a6a90" fill-opacity="0.45"/>
+  <rect x="312" y="672" width="236" height="44" rx="22" fill="#0a6a90" fill-opacity="0.45"/>
 </svg>
