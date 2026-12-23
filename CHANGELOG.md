@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Sixteen new sounds for when you copy something, eight modern and eight natural, besides Pop. Turn on **Play a sound** in the settings and choose one from the menu next to it: you hear it right away. Sounds are still off unless you want them.
+- A new icon: a carabiner that holds your clips together. The one in the menu bar opens for a moment when you copy something.
 - ClipStack now speaks ten languages: German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese join English and Italian. It follows the language of your Mac, or you choose another one at the top of the settings. If a translation sounds wrong, tell us on GitHub.
 - Search filters work in all of them, for example `typ:bilder` or `tipo:archivos`.
 - In the window with a new version, long buttons are no longer cut short.

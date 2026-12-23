@@ -11,8 +11,9 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBackgroundStyle, NSBezierPath,
     NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
-    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView,
-    NSTableView, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem,
+    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSView,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSObjectProtocol, NSPoint, NSRect,
@@ -37,26 +38,31 @@ fn drawn(size: NSSize, draw: impl Fn(NSRect) + 'static) -> Retained<NSImage> {
     NSImage::imageWithSize_flipped_drawingHandler(size, false, &block)
 }
 
-/// Three stacked cards. The front one fills up for a moment after each copy.
+/// A carabiner, like the app icon. Its gate swings open for a moment after each copy.
 pub fn menu_icon(active: bool) -> Retained<NSImage> {
+    /// Clockwise lean of the whole drawing, in degrees like every angle here.
+    const TILT: f64 = 35.0;
+    /// Lean of the straight sides, which touch a wide end and a narrow one.
+    const SIDE: f64 = 9.6;
     let image = drawn(NSSize::new(18.0, 18.0), move |_| {
-        NSColor::blackColor().set();
-        let line = |x0: f64, x1: f64, y: f64| {
-            let p = NSBezierPath::bezierPath();
-            p.setLineWidth(1.5);
-            p.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
-            p.moveToPoint(NSPoint::new(x0, y));
-            p.lineToPoint(NSPoint::new(x1, y));
-            p.stroke();
+        let from = |p: NSPoint, length: f64, angle: f64| {
+            let a = (angle - TILT).to_radians();
+            NSPoint::new(p.x + length * a.cos(), p.y + length * a.sin())
         };
-        line(6.0, 12.0, 16.0);
-        line(4.5, 13.5, 13.5);
-        let card = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(2.75, 2.25, 12.5, 8.5), 2.2, 2.2);
-        card.setLineWidth(1.5);
-        card.stroke();
-        if active {
-            card.fill();
-        }
+        let center = NSPoint::new(9.0, 9.0);
+        let (wide, narrow) = (from(center, 2.75, 90.0), from(center, 3.85, 270.0));
+        let (right, left) = (-SIDE - TILT, 180.0 + SIDE - TILT);
+        let p = NSBezierPath::bezierPath();
+        p.setLineWidth(1.6);
+        p.setLineCapStyle(NSLineCapStyle::Round);
+        p.setLineJoinStyle(NSLineJoinStyle::Round);
+        p.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(wide, 4.1, right, left);
+        p.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(narrow, 3.0, left, right + 360.0);
+        let hinge = from(narrow, 3.0, -SIDE);
+        let (length, swing) = if active { (3.7, 32.0) } else { (4.0, 0.0) };
+        p.lineToPoint(from(hinge, length, 90.0 - SIDE + swing));
+        NSColor::blackColor().set();
+        p.stroke();
     });
     image.setTemplate(true);
     image
