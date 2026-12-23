@@ -6,6 +6,8 @@
 - A new icon: a carabiner that holds your clips together. The one in the menu bar opens for a moment when you copy something.
 - ClipStack now speaks ten languages: German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese join English and Italian. It follows the language of your Mac, or you choose another one at the top of the settings. If a translation sounds wrong, tell us on GitHub.
 - Search filters work in all of them, for example `typ:bilder` or `tipo:archivos`.
+- Point at an image and you now see it large, so you can read what is in it. The images in the list are a little larger too.
+- Screenshots copied with CleanShot X and similar tools are now listed as images, with their preview. Until now they were listed as files, and the ones already in the history stay that way.
 - In the window with a new version, long buttons are no longer cut short.
 
 ## 0.1.2
