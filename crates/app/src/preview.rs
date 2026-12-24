@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
-use crate::views::{self, Flipped, Sizes, Swatch, rect};
+use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -427,9 +427,9 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
 /// A color, with its code under it.
 fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NSView>, NSSize) {
     let page = Flipped::new(mtm, NSRect::ZERO);
-    let swatch = Swatch::new(mtm, 8.0);
+    let swatch = Tile::new(mtm, 8.0);
     swatch.setFrame(rect(0.0, 0.0, INNER, SWATCH));
-    swatch.show(color);
+    swatch.show(Front::Color(color));
     page.addSubview(&swatch);
     let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &NSColor::labelColor());
     let (y, height) = (SWATCH + 8.0, code.intrinsicContentSize().height.ceil());

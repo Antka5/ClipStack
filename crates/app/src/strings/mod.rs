@@ -391,6 +391,11 @@ pub fn tr() -> &'static Strings {
     language().strings()
 }
 
+/// The history keeps where a clip came from in the language of that day.
+pub fn is_another_device(app: &str) -> bool {
+    Language::ALL.into_iter().any(|l| l.strings().another_device == app)
+}
+
 /// A size such as "1.5 MB", the way this language writes it.
 pub fn bytes(n: u64) -> String {
     text::bytes(n, tr().decimal_comma, tr().byte)

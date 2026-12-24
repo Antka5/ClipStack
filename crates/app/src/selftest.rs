@@ -30,7 +30,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, Swatch};
+use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, Tile};
 use crate::voice::{self, heard};
 use block2::RcBlock;
 use copylatch_core::{
@@ -200,6 +200,7 @@ pub fn run(mtm: MainThreadMarker) {
         holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
+        aligning(mtm, &board);
         moving(mtm, &dir);
         colors(mtm, &board);
         marking(mtm, &board);
@@ -3974,7 +3975,6 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     let mut wrong = Vec::new();
     let mut heights = Vec::new();
-    let mut thumbnail = 0.0f64;
     for lines in Look::LINES {
         for text_size in Look::TEXT_SIZES {
             app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
@@ -3983,16 +3983,12 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
             let clips = clips(&page);
             let rows = find::<NSTableCellView>(&page);
             wrong.extend(rows.iter().flat_map(|r| squeezed(r)).map(|s| format!("{lines} at {text_size}%: {s}")));
-            let pictures = clips.iter().flat_map(|c| find::<NSImageView>(c)).map(|v| v.frame().size);
-            thumbnail = pictures.fold(thumbnail, |most, s| most.max(s.width).max(s.height));
             check!(format!("{lines} lines at {text_size}%: every kind of clip is there"), clips.len() >= 4);
             app().close_panel();
         }
     }
     check!(format!("no text is cut, in rows from {} to {} points", heights[0], heights[14]), wrong.is_empty());
     wrong.iter().for_each(|w| println!("     {w}"));
-    // Two pixels for each point, and thumbnails have 128.
-    check!(format!("thumbnails stay sharp, at most {thumbnail} points long"), thumbnail <= 64.0);
     check!("larger text takes more room", heights.chunks(5).all(|h| h.is_sorted_by(|a, b| a < b)));
     // The last look is the largest: with two more clips the list has to scroll.
     ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
@@ -4013,11 +4009,183 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("all of it can be undone", undone);
 }
 
+// MARK: Rows
+
+/// Clips of every kind, with pictures of every shape.
+fn every_kind(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let text = |from: &str, s: &str| copy(mtm, board, from, &[&[(uti::TEXT, s.as_bytes())]]);
+    let picture = |png: Vec<u8>| copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+    let painted = |width, height| picture(painting(width, height, 4, NSBitmapImageFileType::PNG));
+    let (white, black) = (NSColor::whiteColor(), NSColor::blackColor());
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, b"file:///tmp/Holiday%20photos/")]]);
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, b"file:///tmp/Quarterly%20report.pdf")]]);
+    let line = "One line of a page, cut out of it, and long enough to go from one side to the other of the page";
+    picture(written(1200, 60, 15.0, Some(&white), &black, &[line]));
+    picture(drawing(400, 400, NSBitmapImageFileType::PNG, || {
+        black.set();
+        let ring = NSRect::new(NSPoint::new(70.0, 70.0), NSSize::new(260.0, 260.0));
+        let ring = NSBezierPath::bezierPathWithOvalInRect(ring);
+        ring.setLineWidth(50.0);
+        ring.stroke();
+    }));
+    painted(16, 16);
+    painted(800, 800);
+    text("Notes", "#FF8800");
+    text("Old app", "It came from an old app");
+    let link = b"https://example.com/recipes/lemon-cake";
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, link), ("com.apple.is-remote-clipboard", b"1")]]);
+    text("Safari", "https://example.com/trains/timetable?from=Turin&to=Venice&day=tomorrow&seats=2&class=second");
+    painted(1206, 2334);
+    let long = "Thanks, the second draft reads much better. I would only shorten the ending, and then it is ready.";
+    text("Mail", long);
+    painted(2560, 1440);
+    text("Terminal", "git switch -c first-release");
+}
+
+/// Where one sees what comes before the text of a clip. An icon has room around it.
+fn front(c: &ClipCell) -> NSRect {
+    if let Some(tile) = find::<Tile>(c).into_iter().find(|t| !t.isHidden()) {
+        return tile.frame();
+    }
+    let icon = &find::<NSImageView>(c)[0];
+    let image = icon.image().expect("an icon");
+    let pixels = image.representations().objectAtIndex(0).downcast::<NSBitmapImageRep>().expect("pixels");
+    let (wide, high, row) = (pixels.pixelsWide() as usize, pixels.pixelsHigh() as usize, pixels.bytesPerRow() as usize);
+    // SAFETY: rows of pixels, four bytes for each. The last one says how opaque it is.
+    let data = unsafe { std::slice::from_raw_parts(pixels.bitmapData(), row * high) };
+    // Its shadow does not count.
+    let solid = |x: usize, y: usize| data[y * row + x * 4 + 3] >= 128;
+    let columns: Vec<usize> = (0..wide).filter(|x| (0..high).any(|y| solid(*x, y))).collect();
+    let rows: Vec<usize> = (0..high).filter(|y| (0..wide).any(|x| solid(x, *y))).collect();
+    let (left, right, top, bottom) = (columns[0], columns[columns.len() - 1] + 1, rows[0], rows[rows.len() - 1] + 1);
+    let (at, point) = (icon.frame(), |pixels: usize| pixels as f64 * icon.frame().size.width / wide as f64);
+    NSRect::new(
+        NSPoint::new(at.origin.x + point(left), at.origin.y + point(high - bottom)),
+        NSSize::new(point(right - left), point(bottom - top)),
+    )
+}
+
+/// The rows are like those of a table, whatever is in them.
+fn aligning(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    every_kind(mtm, board);
+    let count = app().store().usage().expect("usage").0 as usize;
+    let panel = Arrangement { height: Some(500), ..Arrangement::default() };
+    let usual = Settings { position: PanelPosition::Center, panel, ..Settings::default() };
+    let on_tile = |c: &ClipCell| find::<Tile>(c).iter().any(|t| !t.isHidden());
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let (mut wrong, mut widest) = (Vec::new(), 0.0f64);
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
+            app().open_panel(false);
+            let mut rows = std::collections::BTreeMap::new();
+            // Tall rows do not all fit: from the last one, which is before the first, up a
+            // few at a time.
+            for _ in 0..count {
+                spin(mtm, 0.05);
+                for c in clips(&page()) {
+                    let title = find::<NSTextField>(&c)[0].clone();
+                    rows.insert(title.stringValue().to_string(), (front(&c), title.frame().origin.x, on_tile(&c)));
+                }
+                if rows.len() == count {
+                    break;
+                }
+                [0; 3].iter().for_each(|_| press(mtm, 126, "\u{F700}", NSEventModifierFlags::empty()));
+            }
+            app().close_panel();
+            let (tile, text, _) = *rows.values().find(|r| r.2).expect("a tile");
+            widest = widest.max(tile.size.width);
+            let mut bad = Vec::new();
+            for (name, (front, title, on_tile)) in &rows {
+                let (right, top) = (front.origin.x + front.size.width, front.origin.y + front.size.height);
+                let out = [
+                    tile.origin.x - front.origin.x,
+                    right - tile.origin.x - tile.size.width,
+                    tile.origin.y - front.origin.y,
+                    top - tile.origin.y - tile.size.height,
+                ];
+                let file = ["Holiday photos", "Quarterly report.pdf"].contains(&name.as_str());
+                // Too little to see.
+                let near = (tile.size.width / 20.0).max(1.0);
+                let fits = match (on_tile, file) {
+                    (true, _) => *front == tile,
+                    (_, false) => out.iter().all(|d| d.abs() <= near),
+                    // They have many shapes: in the middle, and never out of the column.
+                    (_, true) => out.iter().all(|d| *d <= near) && (out[0] - out[1]).abs() <= 2.0 * near,
+                };
+                if !fits || *title != text {
+                    bad.push(format!("{name}: {front:?}, text at {title}"));
+                }
+            }
+            if !bad.is_empty() || rows.len() != count {
+                wrong.push(format!("{lines} lines at {text_size}%, {} clips, {tile:?}: {bad:?}", rows.len()));
+            }
+        }
+    }
+    check!("icons, pictures and colors are one under the other, and so are the texts", wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+    // Two pixels for each point, and thumbnails have 128.
+    check!(format!("a square picture stays sharp, at most {widest} points wide"), widest <= 64.0);
+
+    app().apply(usual);
+    let symbol = |clip: &str| {
+        let c = clips(&page()).into_iter().find(|c| on_tile(c) && says(c, clip))?;
+        find::<Tile>(&c)[0].symbol()
+    };
+    // The history keeps the words of the language of that day.
+    for language in [Language::English, Language::Japanese] {
+        strings::speak(Some(language));
+        app().open_panel(false);
+        spin(mtm, 0.1);
+        let elsewhere = symbol("https://example.com/recipes/lemon-cake") == Some("laptopcomputer.and.iphone");
+        let gone = symbol("It came from an old app") == Some("app.dashed");
+        check!(format!("a clip without an icon has a symbol, in {}", language.name()), elsewhere && gone);
+        app().close_panel();
+    }
+    strings::speak(None);
+
+    // A click there is for the clip, not for the panel behind it.
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let clips = clips(&page());
+    let taken = clips.iter().all(|c| {
+        let hit = page().hitTest(c.convertPoint_toView(front(c).mid(), None)).expect("something there");
+        hit.isDescendantOf(c) && !hit.mouseDownCanMoveWindow()
+    });
+    check!(format!("each of {} clips can be taken by what comes before its text", clips.len()), taken);
+    app().close_panel();
+    app().apply(Settings::default());
+}
+
+/// The panel with a clip of every kind, in rows of every height.
+fn row_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    every_kind(mtm, board);
+    let before = app().settings();
+    let panel = Arrangement { height: Some(900), ..Arrangement::default() };
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        for lines in Look::LINES {
+            let look = Look { theme, tint: Tint::Blue, lines, ..Look::default() };
+            app().apply(Settings { look, panel, ..before.clone() });
+            app().open_panel(false);
+            app().with_panel(|p| p.select_first());
+            press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+            spin(mtm, 0.4);
+            let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+            let path = dir.join(format!("panel-rows-{lines}-{name}.png"));
+            check!(format!("screenshot: rows with {lines} lines, {name}"), shoot(&[window], &path));
+            app().close_panel();
+        }
+    }
+    app().apply(before);
+}
+
 // MARK: Colors
 
 /// The colors on show in a view, and the views that show them.
-fn swatches(view: &NSView) -> Vec<Retained<Swatch>> {
-    find::<Swatch>(view).into_iter().filter(|s| !s.isHiddenOrHasHiddenAncestor()).collect()
+fn swatches(view: &NSView) -> Vec<Retained<Tile>> {
+    find::<Tile>(view).into_iter().filter(|s| !s.isHiddenOrHasHiddenAncestor()).collect()
 }
 
 /// The edge of a view, as opaque as it is over a color.
@@ -5921,6 +6089,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.2);
     }
     color_shots(mtm, board, dir);
+    row_shots(mtm, board, dir);
 }
 
 /// The buttons in the footer, all three of them, in every state.
