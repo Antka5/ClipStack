@@ -6,6 +6,7 @@ pub const STRINGS: Strings = Strings {
     colon: ":",
 
     search: "検索、または app:safari",
+    dates: ["日付:今日", "日付:昨日", "日付:週", "日付:月"],
     all: "すべて",
     text: "テキスト",
     images: "画像",
@@ -15,6 +16,8 @@ pub const STRINGS: Strings = Strings {
     today: "今日",
     yesterday: "昨日",
     last_week: "過去7日間",
+    last_month: "過去30日間",
+    another_day: "別の日…",
     older: "それ以前",
     no_results: "見つかりません",
     nothing_yet: "何かをコピーすると、ここに表示されます",

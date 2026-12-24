@@ -6,6 +6,7 @@ pub const STRINGS: Strings = Strings {
     colon: ":",
 
     search: "Buscar, ou app:safari",
+    dates: ["data:hoje", "data:ontem", "data:semana", "data:mês"],
     all: "Tudo",
     text: "Texto",
     images: "Imagens",
@@ -15,6 +16,8 @@ pub const STRINGS: Strings = Strings {
     today: "Hoje",
     yesterday: "Ontem",
     last_week: "Últimos 7 dias",
+    last_month: "Últimos 30 dias",
+    another_day: "Outro dia…",
     older: "Mais antigos",
     no_results: "Nenhum resultado",
     nothing_yet: "Copie algo para começar",

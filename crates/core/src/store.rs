@@ -1,7 +1,7 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
-use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image};
+use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image, query::Days};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
 use std::path::{Path, PathBuf};
 
@@ -246,6 +246,19 @@ impl Store {
         if let Some(k) = kind.or(q.kind) {
             sql.push_str(" AND c.kind = ?");
             args.push(Box::new(k as i64));
+        }
+        if let Some(days) = &q.days {
+            // SQLite knows the time zone of the Mac, daylight saving included.
+            let (test, value) = match days {
+                Days::Ago(n) => ("= date('now', 'localtime', ?)", format!("-{n} days")),
+                Days::Last(n) => (">= date('now', 'localtime', ?)", format!("-{n} days")),
+                Days::On(date) => ("LIKE ?", date.clone()),
+            };
+            // A clip copied yesterday and used again today belongs to both days.
+            let day = |at: &str| format!("date(c.{at} / 1000, 'unixepoch', 'localtime') {test}");
+            sql.push_str(&format!(" AND ({} OR {})", day("first_at"), day("last_at")));
+            args.push(Box::new(value.clone()));
+            args.push(Box::new(value));
         }
         sql.push_str(" ORDER BY c.pin IS NULL, c.pin, c.last_at DESC, c.id DESC");
         self.db

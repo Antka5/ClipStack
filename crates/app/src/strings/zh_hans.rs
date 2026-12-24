@@ -6,6 +6,7 @@ pub const STRINGS: Strings = Strings {
     colon: "：",
 
     search: "搜索，或输入 app:safari",
+    dates: ["日期:今天", "日期:昨天", "日期:周", "日期:月"],
     all: "全部",
     text: "文本",
     images: "图片",
@@ -15,6 +16,8 @@ pub const STRINGS: Strings = Strings {
     today: "今天",
     yesterday: "昨天",
     last_week: "过去 7 天",
+    last_month: "过去 30 天",
+    another_day: "其他日期…",
     older: "更早",
     no_results: "无结果",
     nothing_yet: "拷贝一些内容即可开始",

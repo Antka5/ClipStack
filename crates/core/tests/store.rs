@@ -100,6 +100,41 @@ fn search_by_words_app_and_kind() {
     assert_eq!(by_mouse[0].id, b);
 }
 
+/// A time of a day in the time zone of this computer, and what day that is.
+fn local(days_ago: u32, time: &str) -> (i64, String) {
+    let ask = "SELECT 1000 * strftime('%s', day || ' ' || ?2, 'utc'), day
+               FROM (SELECT date('now', 'localtime', ?1) AS day)";
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.query_row(ask, [format!("-{days_ago} days"), time.into()], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+#[test]
+fn search_by_day() {
+    let mut s = Store::in_memory().unwrap();
+    let mut add = |days_ago, time| text(&mut s, &format!("{days_ago} giorni fa, {time}"), local(days_ago, time).0);
+    let [old, month, week, yesterday, today] = [60, 20, 7, 1, 0].map(|days_ago| add(days_ago, "12:00"));
+    // The first and the last second of a day, next to others.
+    let [_, first, last, _] =
+        [(101, "23:59:59"), (100, "00:00"), (100, "23:59:59"), (99, "00:00")].map(|(d, t)| add(d, t));
+    assert_eq!(ids(&s, "data:oggi"), [today]);
+    assert_eq!(ids(&s, "data:ieri"), [yesterday]);
+    assert_eq!(ids(&s, "data:settimana"), [today, yesterday, week]);
+    assert_eq!(ids(&s, "data:mese"), [today, yesterday, week, month]);
+    assert_eq!(ids(&s, "data:mese app:safari 20"), [month]);
+    let on = |days_ago| ids(&s, &format!("data:{}", local(days_ago, "12:00").1));
+    assert_eq!([on(60), on(59), on(100)], [vec![old], vec![], vec![last, first]]);
+}
+
+#[test]
+fn a_clip_belongs_to_the_first_and_to_the_last_day_it_was_copied() {
+    let mut s = Store::in_memory().unwrap();
+    let id = text(&mut s, "indirizzo", local(3, "12:00").0);
+    s.touch(id, local(0, "12:00").0).unwrap();
+    assert_eq!(ids(&s, "data:oggi"), [id]);
+    assert_eq!(ids(&s, &format!("data:{}", local(3, "12:00").1)), [id]);
+    assert_eq!(ids(&s, "data:ieri"), [] as [i64; 0]);
+}
+
 #[test]
 fn search_is_safe_with_special_characters() {
     let mut s = Store::in_memory().unwrap();

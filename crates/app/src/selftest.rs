@@ -39,8 +39,8 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
     NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSSearchField, NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -142,6 +142,7 @@ pub fn run(mtm: MainThreadMarker) {
         pointing(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
+        dates(mtm, &dir);
         buttons(mtm);
         looks(mtm, &board);
         moving(mtm, &dir);
@@ -1644,6 +1645,77 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
+// MARK: Dates
+
+/// Finds clips by the day they were copied, from the menu of the magnifying glass
+/// and by typing.
+fn dates(mtm: MainThreadMarker, dir: &Path) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let now = system::now();
+    let noon = |days| system::day_start(now, days) + 12 * 3_600_000;
+    // Past the pasteboard, which only knows the present.
+    let mut store = Store::open(&dir.join("history.sqlite")).expect("the history");
+    let clips = [
+        ("adesso", now),
+        ("ieri", noon(1)),
+        ("la fattura", noon(5)),
+        ("un preventivo", noon(20)),
+        ("vecchio", noon(60)),
+    ];
+    for (text, at) in clips {
+        let reps = vec![Representation { item: 0, uti: uti::TEXT.into(), data: text.into() }];
+        let (clip, kind) = Capture { reps, ..Capture::default() }.normalize().expect("a clip");
+        store.insert(&clip, kind, None, at).expect("stored");
+    }
+    drop(store);
+
+    app().open_panel(false);
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let search = find::<NSSearchField>(&page).pop().expect("the search field");
+    let menu = search.searchMenuTemplate().expect("a menu");
+    let t = tr();
+    let days = [t.copied, t.today, t.yesterday, t.last_week, t.last_month, t.another_day];
+    check!("the magnifying glass has a menu with the days", items(&menu).iter().map(|i| i.0.as_str()).eq(days));
+    let typed = || search.stringValue().to_string();
+    let count = || app().with_panel(|p| p.count());
+    let choose = |index: isize| {
+        menu.performActionForItemAtIndex(index);
+        (typed(), count())
+    };
+    for (i, found) in [1, 1, 3, 4].into_iter().enumerate() {
+        let date = t.dates[i];
+        // Each one takes the place of the one before.
+        check!(format!("choosing one types {date}"), choose(i as isize + 1) == (format!("{date} "), Some(found)));
+    }
+    check!("the first result is selected", app().with_panel(|p| p.selected()).flatten().is_some());
+    // What comes before the selection, and what is selected.
+    let caret = || {
+        let r = search.currentEditor().expect("the field has the keyboard").selectedRange();
+        let typed: Vec<u16> = typed().encode_utf16().collect();
+        let part = |units: &[u16]| String::from_utf16_lossy(units);
+        (part(&typed[..r.location]), part(&typed[r.location..r.location + r.length]))
+    };
+    check!("ready for a word after it", caret() == (typed(), String::new()));
+    app().with_panel(|p| p.type_text(&format!("{}fattura", typed())));
+    check!("which can be typed", count() == Some(1));
+    check!("and stays with another date", choose(3) == (format!("{} fattura ", t.dates[2]), Some(1)));
+    choose(5);
+    let (before, day) = caret();
+    check!(format!("another day starts from {before}{day}, to type over"), {
+        typed() == format!("{before}{day} fattura ") && t.dates[0].starts_with(&before) && day == views::short_day(now)
+    });
+    press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
+    check!("escape clears all of it", (typed(), count()) == (String::new(), Some(5)));
+    // The panel knows the order of day and month in the region of the Mac.
+    app().with_panel(|p| p.type_text(&format!("date:{}", views::short_day(noon(60)))));
+    check!("a date can be typed too", count() == Some(1));
+    app().with_panel(|p| p.type_text(&format!("date:{}", &views::file_stamp(noon(5))[..10])));
+    check!("with the year as well", count() == Some(1));
+    app().close_panel();
+    spin(mtm, 0.05);
+}
+
 // MARK: Look
 
 /// The views of a kind that are on show, wherever they are.
@@ -2076,16 +2148,22 @@ fn settled(mtm: MainThreadMarker) -> f64 {
     (0..80).map(sample).fold(f64::MAX, f64::min)
 }
 
-/// Then macOS never turns to the GPU, and never ends its animations: every opening
-/// leaves a thread behind, which looks like growth.
+/// Asleep or locked. Then macOS never turns to the GPU, and never ends its
+/// animations: every opening leaves a thread behind, which looks like growth.
 fn display_asleep() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayIsAsleep(display: u32) -> u32;
+        fn CGSessionCopyCurrentDictionary() -> *mut NSDictionary<NSString, AnyObject>;
     }
-    // SAFETY: they only answer.
-    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+    // SAFETY: they only answer, the last one with a dictionary to release, or null.
+    let (asleep, session) = unsafe {
+        let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0;
+        (asleep, Retained::from_raw(CGSessionCopyCurrentDictionary()))
+    };
+    // The key is there only while the screen is locked.
+    asleep || session.is_some_and(|s| s.objectForKey(ns_string!("CGSSessionScreenIsLocked")).is_some())
 }
 
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings
@@ -2161,7 +2239,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
     if asleep {
-        return println!("skip: growth and large panels, which take a display that is on");
+        return println!("skip: growth and large panels, which take a display that is on and not locked");
     }
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 20 openings"), growth < MAX_GROWTH_MB);
 
