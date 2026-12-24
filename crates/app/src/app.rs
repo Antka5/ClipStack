@@ -1,6 +1,7 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
 use crate::editor::{self, Editor};
+use crate::login;
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
@@ -287,6 +288,7 @@ pub fn run(mtm: MainThreadMarker) {
         }
     };
     app.go_live();
+    login::keep_up();
     if first_run {
         app.open_settings();
     }

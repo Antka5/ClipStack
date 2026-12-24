@@ -5,6 +5,7 @@ mod app;
 mod demo;
 mod editor;
 mod images;
+mod login;
 mod panel;
 mod pasteboard;
 mod prefs;
@@ -29,6 +30,9 @@ fn main() {
     // must stay a small program without windows.
     if std::env::args_os().nth(1).is_some_and(|a| a == reader::ARGUMENT) {
         reader::read_and_exit();
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == login::ARGUMENT) {
+        login::open_and_exit();
     }
     let mtm = objc2::MainThreadMarker::new().expect("main() runs on the main thread");
     if std::env::args().nth(1).as_deref() == Some(share::FLAG) {
