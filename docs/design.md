@@ -12,6 +12,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk.
 
+**Several things copied together are one clip.** Some apps put many items on the pasteboard, each with its own text or picture. All of them are stored, searched, compared and pasted back. The list and the preview show the first picture.
+
 **Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
 
 **Previews go through PNG.** An image is decoded with just the pixels its preview has on the screen, then encoded as PNG and given to AppKit. The detour costs up to 40 ms on an M3 and is there for a reason: when an image holds plain pixels, Core Graphics caches a copy of them that outlives the image, about 3 MB for each preview.
@@ -22,9 +24,13 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **The panel opens where it was left, on any screen.** AppKit does the dragging: the app only looks at the window once the mouse button is up. It keeps the top left corner as a fraction of the screen, because the panel opens on the screen in use and a longer list moves the bottom. Width and height are kept one by one, so a panel made wider still grows with the list. A click that slips by a few points does not count, and a panel left partly outside the screen comes back in.
 
+**Nothing is selected until the user chooses.** The panel opens with the list alone: a preview is large, and nobody has asked for it yet. Pointing at a clip, an arrow or a search selects one. Return and ⌘C do not wait for that and use the clip at the top, so the shortcut followed by Return still gives the last copy, or the first pinned clip. Whatever changes a clip does wait.
+
 **The selected row is a colored layer, not a drawing.** macOS draws a view with the GPU when it has more than 384 × 384 pixels, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37. Texts count too, with the room macOS leaves around them, so in a very wide panel they stop before the end of the row.
 
-**Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app.
+**The buttons in the footer fade as a whole.** Under the mouse, the background is the color of a layer, as in the list, and the button goes from a little transparent to opaque. AppKit cannot fade the color of an icon, and this way icon and background arrive together. With **Reduce Motion** they change at once. A press is read from the cell of the button, because it is the only part that AppKit tells when the mouse slides off the button and back.
+
+**Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app. Apps empty the pasteboard and then fill it, and only the first step changes the counter: while it is empty, the copy counts as not finished and is looked at again.
 
 **The permission to paste is granted in System Settings.** Since macOS 27.3 `AXIsProcessTrustedWithOptions` shows no dialog for most apps and does not add them to the list, so the button opens the page itself. Apple [renamed that page](https://support.apple.com/en-us/149699), which is why the interface never names it. Launched from a terminal, ClipStack inherits the terminal's permission: to test this, open the bundle from Finder.
 
@@ -34,7 +40,7 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Languages are part of the code, and macOS keeps the choice.** Each language is a constant with the same fields, so a missing text is a compile error and no file is read at launch. The choice is saved as `AppleLanguages` in the preferences of the app, where System Settings puts the language of a single app: the two always agree, and from the next launch dates and the system's own dialogs follow too. The texts of ClipStack change right away, because its windows are built every time they open.
 
-**Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested.
+**Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested. Some apps add the marker a moment after the contents, so the list is checked again after reading, before anything is stored.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.
 

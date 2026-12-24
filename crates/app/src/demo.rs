@@ -132,7 +132,6 @@ impl Set<'_> {
             // Or it would take this for the hand of the user, and offer to undo it.
             p.windows().0.setDelegate(None);
             p.windows().0.setFrameTopLeftPoint(NSPoint::new(origin.x + PANEL.x, origin.y + PANEL.y));
-            p.update_preview();
             // Drawn by the system, which ignores the accent colour chosen here.
             editor(p).setInsertionPointColor(Some(&NSColor::controlAccentColor()));
         });
@@ -296,7 +295,11 @@ pub fn record(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     spin(mtm, 0.5);
     set.shoot(0.9);
     set.press(&["⇧", "⌘", "C"], "Open ClipStack");
-    set.open(1.5);
+    set.open(0.9);
+    set.press(&["↓"], "Choose a clip");
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    app().with_panel(Panel::update_preview);
+    set.shoot(1.2);
     set.press(&["↩"], "Copy");
     set.shoot(0.7);
     set.choose();

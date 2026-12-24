@@ -34,7 +34,8 @@ pub const STRINGS: Strings = Strings {
     paused: "Paused: copies are not saved",
     pause: "Pause",
     resume: "Resume",
-    settings: "Settings",
+    // The tip of the gear, which opens a menu.
+    settings_and_more: "Settings and more",
 
     // A line of the list. "Image" is also the name of saved pictures.
     now: "now",
@@ -67,9 +68,10 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",
 
-    // Right click on the menu bar icon.
+    // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     open_history: "Open history",
     clear_history: "Clear history…",
+    about_clipstack: "About ClipStack",
     open_settings: "Settings…",
     look_for_updates: "Check for Updates…",
     quit: "Quit ClipStack",
