@@ -214,6 +214,7 @@ pub fn run(mtm: MainThreadMarker) {
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
+        giving_back(mtm);
         // The last one: it takes the history away.
         uninstalling(mtm, &board, &dir);
     }
@@ -317,7 +318,13 @@ pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifi
 }
 
 fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
-    let event = key_event(&window, code, chars, flags);
+    let event = key_event(&window, code, chars, flags, false);
+    send(mtm, window, event);
+}
+
+/// The same key, still down.
+fn repeat_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
+    let event = key_event(&window, code, chars, flags, true);
     send(mtm, window, event);
 }
 
@@ -346,10 +353,16 @@ fn send(mtm: MainThreadMarker, window: Retained<NSWindow>, event: Option<Retaine
     spin(mtm, 0.02);
 }
 
-fn key_event(window: &NSWindow, code: u16, chars: &str, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+fn key_event(
+    window: &NSWindow,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) -> Option<Retained<NSEvent>> {
     let s = NSString::from_str(chars);
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
     )
 }
 
@@ -1978,6 +1991,41 @@ fn shown(mtm: MainThreadMarker, alert: &NSAlert) -> Retained<NSWindow> {
     window
 }
 
+/// The keys that press its buttons, starting from the first.
+fn keys_of(alert: &NSAlert) -> Vec<String> {
+    alert.buttons().iter().map(|b| b.keyEquivalent().to_string()).collect()
+}
+
+/// How far to the right of the text of the question its check boxes begin.
+fn off_text(window: &NSWindow, question: &Question) -> f64 {
+    let left = |v: &NSView| v.convertRect_toView(v.alignmentRectForFrame(v.bounds()), None).origin.x;
+    let detail = question.alert.informativeText();
+    let texts = find::<NSTextField>(&window.contentView().expect("contents"));
+    let text = texts.iter().find(|t| t.stringValue().isEqualToString(&detail)).expect("the text of the question");
+    left(&question.history) - left(text)
+}
+
+/// Whoever was writing in another app goes on there after a question.
+fn giving_back(mtm: MainThreadMarker) {
+    if HIDDEN.with(Cell::get) {
+        println!("skip: hidden, this process never takes the keyboard from the app in use");
+        return;
+    }
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
+    let ours = std::process::id() as i32;
+    let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.finder"));
+    let finder = finder.firstObject().expect("Finder is open");
+    crate::share::give_back(mtm, Some(&finder));
+    // macOS says who is in front a little before the app itself knows, and an app that
+    // does not know has nothing to give back.
+    let active = || NSApplication::sharedApplication(mtm).isActive();
+    let behind = wait(mtm, &|| front().is_some_and(|f| f != ours) && !active());
+    let before = front();
+    let asked = crate::app::in_front_while(mtm, || wait(mtm, &|| front() == Some(ours) && active()));
+    check!("a question comes to the front", behind && asked);
+    check!("and then the app in use has the keyboard back", wait(mtm, &|| front() == before));
+}
+
 /// Removes a made-up app, with the temporary history of these tests.
 fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -2001,8 +2049,8 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     unsafe { question.settings.performClick(None) };
     let keep = question.keep();
     check!("unless the user keeps something", keep == Keep { settings: true, history: false });
-    let returns = |b: &Retained<NSButton>| b.keyEquivalent().to_string() == "\r";
-    check!("and Return does not answer", !question.alert.buttons().iter().any(|b| returns(&b)));
+    check!("and Return does not answer", keys_of(&question.alert) == ["", "\u{1b}"]);
+    check!("nor does it clear the history", keys_of(&crate::app::clear_question(mtm)) == ["", "\u{1b}"]);
 
     app().apply(Settings { max_mb: 250, ..Settings::default() });
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO")]]);
@@ -3117,8 +3165,35 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("writing goes on", !e.asks() && says(&e) == "Cara Anna!??");
     press_in(mtm, e.window(), 13, "w", command);
     check!("and so does command-W", asks(&e));
+    press_in(mtm, e.window(), 13, "w", command);
+    e.window().performClose(None);
+    check!("which is not an answer, and neither is the red button", asks(&e));
+    for (name, code, chars, flags) in
+        [("return", 36, "\r", none), ("escape", 53, "\u{1b}", none), ("command-delete", 51, "\u{7f}", command)]
+    {
+        repeat_in(mtm, e.window(), code, chars, flags);
+        check!(format!("nor is {name}, if it was already down"), asks(&e) && says(&e) == "Cara Anna!??");
+        if !e.window().isVisible() {
+            return;
+        }
+        e.window().performClose(None);
+    }
     press_in(mtm, e.window(), 36, "\r", none);
-    check!("return throws the changes away", closed(&e) && clip(all[0]).is_some_and(|c| c.title == "Cara Anna!"));
+    check!("return goes back to the text too", !e.asks() && e.window().isVisible() && says(&e) == "Cara Anna!??");
+    repeat_in(mtm, e.window(), 53, "\u{1b}", none);
+    check!("escape kept down does not ask again", !e.asks() && e.window().isVisible());
+    e.window().performClose(None);
+    let contents = e.window().contentView().expect("contents");
+    let button = |title: &str| {
+        let all = find::<NSButton>(&contents);
+        let b = all.into_iter().find(|b| b.title().to_string() == title).expect("a button");
+        (b.keyEquivalent().to_string(), b.convertRect_toView(b.bounds(), None).origin.x)
+    };
+    let (keep, discard) = (button(tr().keep_editing), button(tr().discard));
+    check!("keeping is the button in blue, on the right", keep.0 == "\r" && discard.0.is_empty() && keep.1 > discard.1);
+    press_in(mtm, e.window(), 51, "\u{7f}", command);
+    let same = clip(all[0]).is_some_and(|c| c.title == "Cara Anna!");
+    check!("command-delete throws the changes away", closed(&e) && same);
 
     let e = open(0);
     write(&e, "?");
@@ -3385,7 +3460,7 @@ fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
     compose("じゅうしょ");
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
     let left = |code, chars: &str| {
-        let event = key_event(&window, code, chars, none).expect("an event");
+        let event = key_event(&window, code, chars, none, false).expect("an event");
         app().with_panel(|p| p.key(&event)) == Some(false)
     };
     check!("while a word is composed, its keys go to the input method", {
@@ -6831,8 +6906,10 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let question = Question::new(mtm);
         let alerts = [
-            (Question::new(mtm).alert, "uninstall"),
+            (question.alert.clone(), "uninstall"),
+            (crate::app::clear_question(mtm), "clear"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
             (by_hand(tr().not_all_deleted), "uninstall-left"),
         ];
@@ -6840,6 +6917,12 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             let window = shown(mtm, &alert);
             spin(mtm, 0.1);
             look(std::slice::from_ref(&window), name);
+            let escape = keys_of(&alert).last().is_some_and(|k| k == "\u{1b}");
+            check!(format!("{}: escape leaves the question, {name}", l.name()), escape);
+            if name == "uninstall" {
+                let off = off_text(&window, &question);
+                check!(format!("{}: its boxes are in line with the text ({off:.1})", l.name()), off.abs() < 0.6);
+            }
             let title = alert.messageText().to_string();
             assert!(window.contentView().is_some_and(|v| says(&v, &title)), "the texts of an alert are not looked at");
             window.orderOut(None);

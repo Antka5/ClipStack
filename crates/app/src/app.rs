@@ -1093,19 +1093,20 @@ impl App {
         self.close_panel();
         self.finish_deleting();
         let mtm = self.mtm();
-        come_forward(mtm);
-        let save = NSSavePanel::savePanel(mtm);
-        save.setNameFieldStringValue(&NSString::from_str(&image_name(&image, 0)));
-        if save.runModal() != NSModalResponseOK {
-            return;
-        }
-        let Some(path) = save.URL().and_then(|u| u.path()) else { return };
-        if let Err(e) = std::fs::write(path.to_string(), &image.data) {
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(tr().image_not_saved));
-            alert.setInformativeText(&NSString::from_str(&e.to_string()));
-            alert.runModal();
-        }
+        in_front_while(mtm, || {
+            let save = NSSavePanel::savePanel(mtm);
+            save.setNameFieldStringValue(&NSString::from_str(&image_name(&image, 0)));
+            if save.runModal() != NSModalResponseOK {
+                return;
+            }
+            let Some(path) = save.URL().and_then(|u| u.path()) else { return };
+            if let Err(e) = std::fs::write(path.to_string(), &image.data) {
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&NSString::from_str(tr().image_not_saved));
+                alert.setInformativeText(&NSString::from_str(&e.to_string()));
+                alert.runModal();
+            }
+        });
     }
 
     /// Opens the share menu of macOS where the pointer is.
@@ -1153,13 +1154,10 @@ impl App {
             Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
             _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
         };
-        let behind = share::in_front();
         let alert = NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(detail));
-        come_forward(self.mtm());
-        alert.runModal();
-        share::give_back(self.mtm(), behind.as_deref());
+        in_front_while(self.mtm(), || alert.runModal());
     }
 
     /// The process with the share menu has quit. Its files last a while more: the app
@@ -1429,13 +1427,8 @@ impl App {
     pub fn confirm_clear(&self) {
         self.close_panel();
         self.finish_deleting();
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(tr().clear_question));
-        alert.setInformativeText(&NSString::from_str(tr().clear_detail));
-        alert.addButtonWithTitle(&NSString::from_str(tr().clear));
-        alert.addButtonWithTitle(&NSString::from_str(tr().cancel));
-        come_forward(self.mtm());
-        if alert.runModal() == NSAlertFirstButtonReturn {
+        let mtm = self.mtm();
+        if in_front_while(mtm, || clear_question(mtm).runModal()) == NSAlertFirstButtonReturn {
             self.clear();
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.refresh();
@@ -1647,6 +1640,36 @@ pub fn present(window: &NSWindow, take_keyboard: bool) {
 pub fn come_forward(mtm: MainThreadMarker) {
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
+/// Brings Copylatch to the front for something that waits for an answer, then gives
+/// the keyboard back to the app in use.
+pub fn in_front_while<T>(mtm: MainThreadMarker, ask: impl FnOnce() -> T) -> T {
+    let behind = share::in_front();
+    come_forward(mtm);
+    let answer = ask();
+    share::give_back(mtm, behind.as_deref());
+    answer
+}
+
+/// Adds the two buttons of a question. What cannot be undone never answers to Return.
+/// Escape always leaves: by itself macOS gives it only to a button called Cancel, in
+/// the language the app was opened in.
+pub fn add_answers(alert: &NSAlert, act: &str, leave: &str, destructive: bool) {
+    let act = alert.addButtonWithTitle(&NSString::from_str(act));
+    if destructive {
+        act.setHasDestructiveAction(true);
+        act.setKeyEquivalent(ns_string!(""));
+    }
+    alert.addButtonWithTitle(&NSString::from_str(leave)).setKeyEquivalent(ns_string!("\u{1b}"));
+}
+
+pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().clear_question));
+    alert.setInformativeText(&NSString::from_str(tr().clear_detail));
+    add_answers(&alert, tr().clear, tr().cancel, true);
+    alert
 }
 
 /// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
