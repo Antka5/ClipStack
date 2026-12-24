@@ -3543,6 +3543,51 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().queue().stop();
     }
 
+    // A disk that is full, or a file that is locked. Copies still work here, so that one can
+    // come back.
+    let refuse = |on: bool| {
+        let sql = if on {
+            "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END"
+        } else {
+            "DROP TRIGGER refuse"
+        };
+        let done = std::process::Command::new("/usr/bin/sqlite3").arg(dir.join("history.sqlite")).arg(sql).status();
+        assert!(done.is_ok_and(|s| s.success()), "the history can be changed from outside");
+    };
+    let fail = || {
+        refuse(true);
+        down(none);
+        delete();
+        close();
+        refuse(false);
+    };
+    start();
+    fail();
+    check!("a clip that could not be erased is still on the disk", there("uno"));
+    open();
+    check!("but it does not come back in the list", shown() == ["due", "tre", "quattro"]);
+    undo();
+    check!("not even with command-Z", shown() == ["due", "tre", "quattro"] && !app().can_undo());
+    close();
+    check!("and the next closing erases it", on_disk() == ["due", "tre", "quattro"]);
+    start();
+    fail();
+    open();
+    down(none);
+    delete();
+    app().purge();
+    check!("so does the timer, and only that one", on_disk() == ["due", "tre", "quattro"]);
+    undo();
+    check!("what was deleted later can still come back", shown() == ["due", "tre", "quattro"]);
+    start();
+    fail();
+    open();
+    text("uno");
+    check!("copied again, it is back in the list", shown() == ["uno", "due", "tre", "quattro"]);
+    close();
+    app().purge();
+    check!("and nothing erases it any more", on_disk() == ["uno", "due", "tre", "quattro"]);
+
     // 3. Everything is as it was.
     start();
     let id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
@@ -3676,6 +3721,28 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let event = key_event(&window, 6, "z", command).expect("an event");
     check!("the Edit menu does not get there first", window.performKeyEquivalent(&event) && shown().len() == 4);
 
+    // The same after an app is ignored, with the key and with the button.
+    let press_button = || {
+        let button = app().with_panel(|p| p.notice_button()).flatten().expect("the button");
+        // SAFETY: a click with no sender is allowed.
+        unsafe { button.performClick(None) };
+    };
+    let ways: [(&str, &dyn Fn()); 2] = [("command-Z", &undo), ("the button", &press_button)];
+    for (how, take_back) in ways {
+        start();
+        write("e");
+        let before = ignored();
+        let menu = app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+        let never = items(&menu).iter().position(|i| i.0 == (tr().never_save_from)("Notes")).expect("in the menu");
+        menu.performActionForItemAtIndex(never as isize);
+        let more = ignored().len() > before.len();
+        take_back();
+        check!(format!("{how} takes back the app that was ignored, not the search before it"), {
+            more && ignored() == before && typed() == "e"
+        });
+    }
+    start();
+
     // Out of sight.
     app().with_panel(|p| p.select_first());
     delete();
@@ -3743,6 +3810,24 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     delete();
     text(&first);
     check!("copied again, there is nothing to undo", says() == usual && !app().can_undo());
+
+    start();
+    down(none);
+    delete();
+    delete();
+    text("uno");
+    check!("the button stays if what comes back is something else", says() == tr().did_delete && button().is_some());
+    press_button();
+    check!("and does its own work", shown() == ["uno", "due", "tre", "quattro"] && !app().can_undo());
+    app().with_panel(|p| p.select_first());
+    down(shift);
+    delete();
+    text("uno");
+    check!("one of two copied again leaves the button for the other", {
+        shown() == ["uno", "tre", "quattro"] && button().is_some()
+    });
+    text("due");
+    check!("which goes away with the last one", says() == usual && button().is_none());
 
     // An app, by name.
     let menu = || {

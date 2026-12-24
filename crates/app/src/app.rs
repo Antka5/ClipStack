@@ -110,6 +110,8 @@ pub struct Ivars {
     queue: Queue,
     /// The last thing done comes last. Emptied right after the panel closes.
     undo: RefCell<Vec<Undo>>,
+    /// Deleted for good, and still on the disk if erasing them did not work.
+    to_erase: RefCell<HashSet<i64>>,
     /// Since when the app in front is there.
     in_front: Cell<Moment>,
     /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
@@ -359,6 +361,7 @@ impl App {
             pending: Cell::new(0),
             queue: Queue::default(),
             undo: RefCell::default(),
+            to_erase: RefCell::default(),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
             purged: Cell::new(0),
@@ -540,6 +543,7 @@ impl App {
     pub fn purge(&self) {
         let now = system::now();
         self.ivars().purged.set(now);
+        self.erase_deleted();
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
         // Files made for the other apps are only needed for a moment. Those on the
@@ -596,8 +600,10 @@ impl App {
             return;
         }
         // Closing the panel is the end of what could be undone, also when it opens again
-        // at once.
-        self.finish_deleting();
+        // at once. What could not be erased before does not keep the panel waiting.
+        if self.can_undo() {
+            self.finish_deleting();
+        }
         let front = self.ivars().front.borrow().clone();
         self.check_pasteboard(front);
         let icon = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window());
@@ -846,7 +852,7 @@ impl App {
             // The app behind needs a moment to get the keyboard back.
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(pressPaste:), None, 0.06) };
-            if self.can_undo() {
+            if !self.deleted().is_empty() {
                 // Erasing many clips takes longer than that, and the paste comes first.
                 // SAFETY: as above, and it cancels only a request made by this object.
                 unsafe {
@@ -871,7 +877,8 @@ impl App {
     pub fn delete(&self, ids: &[i64]) {
         if self.with_panel(|_| ()).is_none() {
             // Nowhere to undo it from.
-            return self.erase_clips(ids);
+            self.ivars().to_erase.borrow_mut().extend(ids);
+            return self.erase_deleted();
         }
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
@@ -885,9 +892,17 @@ impl App {
         });
     }
 
-    fn erase_clips(&self, ids: &[i64]) {
-        self.ivars().queue.forget(ids);
-        check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
+    /// Those that cannot be erased stay out of the list, and it tries again later: with
+    /// the next panel that closes, or with the limits.
+    fn erase_deleted(&self) {
+        let ids: Vec<i64> = self.ivars().to_erase.borrow().iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.ivars().queue.forget(&ids);
+        if check("cannot delete a clip", self.ivars().store.borrow().delete_all(&ids)).is_some() {
+            self.ivars().to_erase.borrow_mut().clear();
+        }
         let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
         self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
     }
@@ -902,7 +917,7 @@ impl App {
     pub fn deleted(&self) -> HashSet<i64> {
         let undo = self.ivars().undo.borrow();
         let deleted = undo.iter().filter_map(|u| if let Undo::Deleted(ids) = u { Some(ids) } else { None });
-        deleted.flatten().copied().collect()
+        deleted.flatten().chain(self.ivars().to_erase.borrow().iter()).copied().collect()
     }
 
     /// Takes back the last thing done since the panel is open.
@@ -932,19 +947,17 @@ impl App {
 
     /// Copied again or changed, a clip is not to be erased any more.
     fn not_deleted(&self, id: i64) {
-        let all_back = {
-            let mut undo = self.ivars().undo.borrow_mut();
-            let before = undo.len();
-            undo.iter_mut().for_each(|u| {
-                if let Undo::Deleted(ids) = u {
-                    ids.retain(|i| *i != id);
-                }
-            });
-            undo.retain(|u| !matches!(u, Undo::Deleted(ids) if ids.is_empty()));
-            undo.len() < before
-        };
-        if all_back {
-            // Its button would undo something else.
+        self.ivars().to_erase.borrow_mut().remove(&id);
+        let mut undo = self.ivars().undo.borrow_mut();
+        // The notice is about the last thing done.
+        let last = matches!(undo.last(), Some(Undo::Deleted(ids)) if ids[..] == [id]);
+        undo.retain_mut(|u| {
+            let Undo::Deleted(ids) = u else { return true };
+            ids.retain(|i| *i != id);
+            !ids.is_empty()
+        });
+        drop(undo);
+        if last {
             self.with_panel(Panel::end_notice);
         }
     }
@@ -952,11 +965,10 @@ impl App {
     /// Erases what was deleted while the panel was open. From here on there is no way
     /// back. Whatever stops the app for a while, such as a question, has to call it first.
     pub fn finish_deleting(&self) {
-        let ids: Vec<i64> = self.deleted().into_iter().collect();
+        let deleted = self.deleted();
         self.ivars().undo.borrow_mut().clear();
-        if !ids.is_empty() {
-            self.erase_clips(&ids);
-        }
+        self.ivars().to_erase.replace(deleted);
+        self.erase_deleted();
     }
 
     /// Empties the history, keeping what is pinned.
