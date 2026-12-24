@@ -69,6 +69,8 @@ Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
+From version 0.6.0 you can check that a download was made by GitHub from this code, with the [GitHub CLI](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
+
 ### Pasting without ⌘V
 
 Copylatch can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. Copylatch only uses it to press ⌘V.
@@ -127,7 +129,7 @@ cd Copylatch
 open dist/Copylatch.app
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested, and [SECURITY.md](SECURITY.md) to report a security problem in private.
 
 ## Thanks
 
@@ -135,4 +137,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The licenses of the code of others inside the app are in `Copylatch.app/Contents/Resources/Licenses.txt`.

@@ -48,11 +48,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 const CHECK_EVERY: f64 = 0.5;
-/// Seconds. By then the app behind has got what we pasted.
-const PASTED_AFTER: f64 = 0.5;
 /// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
 /// two copies are two signs.
 const SHOW_COPIED: f64 = 0.45;
+/// Seconds. By then the app behind has got what we pasted.
+const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -75,6 +75,12 @@ struct Prepared {
     at: i64,
     /// The change count of the pasteboard it was read from.
     count: isize,
+}
+
+/// Whether to apply the limits, this long after the last time. A clock moved back makes
+/// it negative.
+fn purge_due(elapsed: i64) -> bool {
+    !(0..=PURGE_EVERY_MS).contains(&elapsed)
 }
 
 /// What ⌘Z can take back while the panel is open.
@@ -117,6 +123,8 @@ pub struct Ivars {
     /// One for each text being changed. The closed ones are freed later too.
     editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The page the settings open on: the last one seen, until the app quits.
+    settings_page: Cell<isize>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
@@ -192,7 +200,7 @@ define_class!(
             // The oldest clips may be waiting to be pasted one by one. Those just deleted
             // may come back, and until then they should not take the room of others.
             let waiting = self.ivars().queue.left() > 0 || self.can_undo();
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && !waiting {
+            if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
             self.erase_if_due(Instant::now());
@@ -438,6 +446,7 @@ impl App {
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
             prefs: RefCell::default(),
+            settings_page: Cell::new(0),
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
@@ -1641,6 +1650,7 @@ impl App {
         strings::speak(choice);
         self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        old.leave();
         let new = Prefs::new(self.mtm());
         new.replace(&old);
         *self.ivars().prefs.borrow_mut() = Some(new);
@@ -1657,6 +1667,10 @@ impl App {
         if let Some(p) = prefs {
             p.show_refusal();
         }
+    }
+
+    pub fn settings_page(&self) -> &Cell<isize> {
+        &self.ivars().settings_page
     }
 
     pub fn settings_closed(&self) {
@@ -2084,4 +2098,15 @@ pub fn ask_for_notifications() {
     let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
     UNUserNotificationCenter::currentNotificationCenter()
         .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_do_not_wait_for_a_clock_moved_back() {
+        assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
+        assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
 }
