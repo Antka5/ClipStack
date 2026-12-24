@@ -46,6 +46,7 @@ pub struct Strings {
     pub key_paste: &'static str,
     pub key_plain: &'static str,
     pub key_pin: &'static str,
+    pub undo: &'static str,
     pub paused: &'static str,
     pub still_to_paste: fn(u64) -> String,
     pub pause: &'static str,
@@ -85,7 +86,6 @@ pub struct Strings {
     pub not_together: &'static str,
     pub too_large: fn(&str) -> String,
     pub delete_clips: fn(u64) -> String,
-    pub delete_again: &'static str,
     pub one_by_one: &'static str,
 
     pub paste: &'static str,
@@ -131,6 +131,8 @@ pub struct Strings {
     pub did_pin: &'static str,
     pub did_unpin: &'static str,
     pub did_delete: &'static str,
+    pub did_restore: &'static str,
+    pub undo_hint: &'static str,
 
     pub general: &'static str,
     pub appearance: &'static str,

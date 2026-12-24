@@ -104,7 +104,8 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete. With several clips, press it again to confirm |
+| ⌘⌫ | Delete, also several clips. While you type a search, it deletes the text |
+| ⌘Z | Undo the last deletion, also several times, until the panel closes |
 | ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |
 
@@ -115,7 +116,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 - Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
-- Deleted clips are overwritten in the history file, not just marked as deleted.
+- Deleted clips are overwritten in the history file, not just marked as deleted, as soon as the panel closes.
 
 ## Build
 

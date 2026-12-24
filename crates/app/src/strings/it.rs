@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "incolla",
     key_plain: "senza formato",
     key_pin: "fissa",
+    undo: "Annulla",
     paused: "In pausa: le copie non vengono salvate",
     still_to_paste: |n| format!("Ancora da incollare: {n}"),
     pause: "Pausa",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "Testi e link non si possono copiare insieme a immagini e file.",
     too_large: |size| format!("Insieme superano {size}: troppo per una copia sola."),
     delete_clips: |n| format!("Elimina {n} elementi"),
-    delete_again: "Premi di nuovo ⌘⌫ per eliminarli. Non si può annullare.",
     one_by_one: "Incolla uno alla volta",
 
     paste: "Incolla",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fissato",
     did_unpin: "Non più fissato",
     did_delete: "Eliminato",
+    did_restore: "Ripristinato",
+    undo_hint: "⌘Z per annullare",
 
     general: "Generali",
     appearance: "Aspetto",

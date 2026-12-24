@@ -27,6 +27,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "einsetzen",
     key_plain: "ohne Format",
     key_pin: "fixieren",
+    undo: "Widerrufen",
     paused: "Pausiert: Kopien werden nicht gesichert",
     still_to_paste: |n| format!("Noch einzusetzen: {n}"),
     pause: "Pause",
@@ -66,7 +67,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "Texte und Links lassen sich nicht zusammen mit Bildern und Dateien kopieren.",
     too_large: |size| format!("Zusammen sind es mehr als {size}, zu viel für eine Kopie."),
     delete_clips: |n| format!("{n} Elemente löschen"),
-    delete_again: "Drücke noch einmal ⌘⌫, um sie zu löschen. Das lässt sich nicht rückgängig machen.",
     one_by_one: "Nacheinander einsetzen",
 
     paste: "Einsetzen",
@@ -112,6 +112,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fixiert",
     did_unpin: "Nicht mehr fixiert",
     did_delete: "Gelöscht",
+    did_restore: "Wiederhergestellt",
+    undo_hint: "⌘Z zum Widerrufen",
 
     general: "Allgemein",
     appearance: "Darstellung",

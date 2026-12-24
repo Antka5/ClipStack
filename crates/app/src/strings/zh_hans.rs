@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "粘贴",
     key_plain: "纯文本",
     key_pin: "置顶",
+    undo: "撤销",
     paused: "已暂停：不会存储拷贝的内容",
     still_to_paste: |n| format!("还有 {n} 项待粘贴"),
     pause: "暂停",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "文本和链接不能与图片和文件一起拷贝。",
     too_large: |size| format!("总大小超过 {size}，无法一次拷贝。"),
     delete_clips: |n| format!("删除 {n} 个项目"),
-    delete_again: "再按一次 ⌘⌫ 即可删除。此操作无法撤销。",
     one_by_one: "逐个粘贴",
 
     paste: "粘贴",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "已置顶",
     did_unpin: "已取消置顶",
     did_delete: "已删除",
+    did_restore: "已恢复",
+    undo_hint: "按 ⌘Z 撤销",
 
     general: "通用",
     appearance: "外观",

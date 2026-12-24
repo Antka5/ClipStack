@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "plak",
     key_plain: "zonder opmaak",
     key_pin: "zet vast",
+    undo: "Herstel",
     paused: "Gepauzeerd: kopieën worden niet bewaard",
     still_to_paste: |n| format!("Nog te plakken: {n}"),
     pause: "Pauzeer",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "Tekst en links kunnen niet samen met afbeeldingen en bestanden worden gekopieerd.",
     too_large: |size| format!("Samen zijn ze groter dan {size}: te veel voor één kopie."),
     delete_clips: |n| format!("Verwijder {n} onderdelen"),
-    delete_again: "Druk nogmaals op ⌘⌫ om ze te verwijderen. Dit kan niet ongedaan worden gemaakt.",
     one_by_one: "Plak een voor een",
 
     paste: "Plak",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Vastgezet",
     did_unpin: "Losgemaakt",
     did_delete: "Verwijderd",
+    did_restore: "Teruggezet",
+    undo_hint: "⌘Z om te herstellen",
 
     general: "Algemeen",
     appearance: "Weergave",

@@ -268,7 +268,7 @@ impl Store {
     }
 
     /// Puts another text in a clip, which keeps its place, its pin and where it came
-    /// from. False when the clip is not there any more.
+    /// from. False when the clip is not there any more. An error means that nothing changed.
     pub fn rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
@@ -293,7 +293,8 @@ impl Store {
         tx.execute("DELETE FROM reps WHERE clip = ?1", [id])?;
         fill(&tx, id, c)?;
         tx.commit()?;
-        self.reclaim()?;
+        // The text is written, whatever happens here. The next deletion cleans up again.
+        let _ = self.reclaim();
         Ok(true)
     }
 
