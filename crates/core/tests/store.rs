@@ -456,10 +456,11 @@ fn expiry_by_kind_spares_pins() {
     let new_img = add(&mut s, uti::PNG, b"c", "Safari", now - 29 * DAY);
     s.set_pinned(pinned_img, true).unwrap();
     let r = Retention { image_days: Some(30), ..Default::default() };
-    assert_eq!(s.enforce(&r, now, Instant::now()).unwrap(), 1);
+    assert_eq!(s.enforce(&r, now - DAY).unwrap(), 0);
+    assert_eq!(s.enforce(&r, now).unwrap(), 1);
     assert_eq!(ids(&s, ""), [pinned_img, new_img, old_text]);
     assert!(s.clip(old_img).unwrap().is_none());
-    assert_eq!(s.enforce(&Retention::default(), now, Instant::now()).unwrap(), 0);
+    assert_eq!(s.enforce(&Retention::default(), now).unwrap(), 0);
 }
 
 #[test]
@@ -468,49 +469,46 @@ fn space_limit_removes_the_oldest() {
     let v: Vec<i64> = (1..=5u8).map(|i| add(&mut s, uti::PNG, &[i; 100], "Safari", i64::from(i))).collect();
     s.set_pinned(v[0], true).unwrap();
     let r = Retention { max_bytes: Some(250), ..Default::default() };
-    assert_eq!(s.enforce(&r, 10, Instant::now()).unwrap(), 2);
+    assert_eq!(s.enforce(&r, 10).unwrap(), 2);
     assert_eq!(ids(&s, ""), [v[0], v[4], v[3]]);
     assert_eq!(s.usage().unwrap(), (3, 300));
 }
 
 #[test]
-fn a_clock_that_jumps_deletes_nothing_for_an_hour() {
+fn a_clock_that_jumps_deletes_nothing_for_a_day() {
     let dir = TempDir::new("clock");
     let path = dir.0.join("history.sqlite");
-    let r = Retention { text_days: Some(90), max_bytes: Some(8), ..Default::default() };
-    let start = Instant::now();
-    let after = |minutes: u64| start + Duration::from_secs(minutes * 60);
-    let now = 1000 * DAY;
-    let mut s = Store::open(&path).unwrap();
-    let old = text(&mut s, "uno", now - 80 * DAY);
-    assert_eq!(s.enforce(&r, now, after(0)).unwrap(), 0);
+    let (now, year, hour) = (1000 * DAY, 365 * DAY, DAY / 24);
+    // Each check is a new launch: what the clock did is in the history.
+    let check = |at: i64| {
+        let r = Retention { text_days: Some(90), max_bytes: Some(8), ..Default::default() };
+        Store::open(&path).unwrap().enforce(&r, at).unwrap()
+    };
+    let add = |t: &str, at: i64| text(&mut Store::open(&path).unwrap(), t, at);
+    // The first time nobody knows whether the clock is right.
+    add("uno", now - 100 * DAY);
+    assert_eq!((check(now), check(now + DAY - 1), check(now + DAY)), (0, 0, 1));
     // Older versions find nothing new in the settings.
-    assert_eq!(s.settings().unwrap(), Settings::default());
+    assert_eq!(Store::open(&path).unwrap().settings().unwrap(), Settings::default());
 
-    // A year ahead, also after opening the app again.
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(10)).unwrap(), 0);
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(69)).unwrap(), 0);
-    drop(s);
-    let mut s = Store::open(&path).unwrap();
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(80)).unwrap(), 0);
-    // The space has nothing to do with the clock.
-    let new = text(&mut s, "due", now);
-    text(&mut s, "tre", now + 1);
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(90)).unwrap(), 1);
-    assert!(s.clip(old).unwrap().is_none());
-
-    // Right again: the limits are back at once, and the next jump waits from the start.
-    assert_eq!(s.enforce(&r, now + 20 * DAY, after(100)).unwrap(), 0);
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(150)).unwrap(), 0);
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(209)).unwrap(), 0);
-    // After an hour of use it is believed.
-    assert_eq!(s.enforce(&r, now + 365 * DAY, after(210)).unwrap(), 2);
-    assert!(s.clip(new).unwrap().is_none());
+    // A year ahead. The space has nothing to do with the clock.
+    let now = now + DAY;
+    add("due", now);
+    assert_eq!((check(now + 30 * DAY), check(now + year)), (0, 0));
+    add("tre", now + 1);
+    add("sei", now + 2);
+    assert_eq!(check(now + year + hour), 1);
+    // Right again: believed at once, and the next jump starts a new day.
+    assert_eq!((check(now + 31 * DAY), check(now + year + DAY)), (0, 0));
+    // So does a second jump, ahead or back.
+    assert_eq!((check(now + 2 * year), check(now + 2 * year + DAY - 1)), (0, 0));
+    assert_eq!((check(now + 2 * year - hour), check(now + 2 * year - hour + DAY - 1)), (0, 0));
+    // The new date has held for a day.
+    assert_eq!(check(now + 2 * year + DAY), 2);
 
     // Back in time.
-    text(&mut s, "quattro", now - 91 * DAY);
-    assert_eq!(s.enforce(&r, now, after(220)).unwrap(), 0);
-    assert_eq!(s.enforce(&r, now, after(280)).unwrap(), 1);
+    add("quattro", now - 91 * DAY);
+    assert_eq!((check(now), check(now + DAY - 1), check(now + DAY)), (0, 0, 1));
 }
 
 #[test]
@@ -556,7 +554,7 @@ fn what_a_reader_leaves_in_the_log_goes_later() {
     let path = dir.0.join("history.sqlite");
     let mut s = Store::open(&path).unwrap();
     let later: [fn(&Store); 2] = [Store::release_memory, |s| {
-        s.enforce(&Retention::default(), DAY, Instant::now()).unwrap();
+        s.enforce(&Retention::default(), DAY).unwrap();
     }];
     for later in later {
         let id = text(&mut s, "SEGRETO", 1);
@@ -571,6 +569,24 @@ fn what_a_reader_leaves_in_the_log_goes_later() {
         later(&s);
         assert!(!log().windows(7).any(|w| w == b"SEGRETO"));
     }
+}
+
+#[test]
+fn what_the_last_run_left_in_the_log_goes_too() {
+    let dir = TempDir::new("log-left");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let id = text(&mut s, "SEGRETO", 1);
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT * FROM clips").unwrap();
+    s.delete(id).unwrap();
+    drop(s);
+    reader.execute_batch("COMMIT").unwrap();
+    let left = || std::fs::read(dir.0.join("history.sqlite-wal")).unwrap().windows(7).any(|w| w == b"SEGRETO");
+    let s = Store::open(&path).unwrap();
+    assert!(left());
+    s.release_memory();
+    assert!(!left());
 }
 
 #[test]
@@ -833,10 +849,20 @@ fn clearing_deletes_damaged_histories_too() {
     for end in ["42.sqlite", "42.sqlite-wal", "42.sqlite-shm", "43.sqlite"] {
         std::fs::write(dir.0.join(format!("history.damaged-{end}")), "SEGRETO").unwrap();
     }
-    std::fs::write(dir.0.join("other"), "").unwrap();
+    // Not ours, whatever the name looks like.
+    let others = ["history.damaged-42.sqlite.bak", "history.damaged-by-hand.sqlite", "history.damaged-.sqlite"];
+    for name in others {
+        std::fs::write(dir.0.join(name), "").unwrap();
+    }
+    std::fs::create_dir(dir.0.join("history.damaged-44.sqlite")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join(others[0]), dir.0.join("history.damaged-45.sqlite")).unwrap();
     let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
     s.clear().unwrap();
-    assert_eq!(names(&dir.0), ["history.sqlite", "history.sqlite-shm", "history.sqlite-wal", "other"]);
+    let mut left = others.to_vec();
+    left.extend(["history.damaged-44.sqlite", "history.damaged-45.sqlite"]);
+    left.extend(["history.sqlite", "history.sqlite-shm", "history.sqlite-wal"]);
+    left.sort();
+    assert_eq!(names(&dir.0), left);
 }
 
 #[test]
@@ -849,9 +875,10 @@ fn damaged_histories_go_after_thirty_days() {
         std::fs::write(dir.0.join(name), "").unwrap();
     }
     let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
-    s.enforce(&Retention::default(), now, Instant::now()).unwrap();
+    s.enforce(&Retention::default(), now - DAY).unwrap();
+    s.enforce(&Retention::default(), now).unwrap();
     // Not even these believe a clock that jumps.
-    s.enforce(&Retention::default(), now + 365 * DAY, Instant::now()).unwrap();
+    s.enforce(&Retention::default(), now + 365 * DAY).unwrap();
     drop(s);
     assert_eq!(names(&dir.0), [&recent, "history.damaged-by-hand", "history.sqlite"]);
 }
@@ -875,6 +902,16 @@ fn only_the_user_can_read_the_history() {
     }
     let again = Store::open(&path).unwrap();
     assert_eq!((modes(), ids(&again, "").len()), (vec![0o600; 4], 1));
+
+    // Nothing else is touched.
+    let (folder, other) = (dir.0.join("history.folder"), dir.0.join("other"));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&other, "").unwrap();
+    std::fs::set_permissions(&other, PermissionsExt::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&other, dir.0.join("history.damaged-43.sqlite")).unwrap();
+    Store::open(&path).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&folder), mode(&other)), (0o755, 0o644));
 }
 
 #[test]

@@ -4,10 +4,11 @@
 use crate::{Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, text};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const DAY_MS: i64 = 86_400_000;
 /// More than this between two checks of the limits, and the clock may be wrong.
@@ -74,9 +75,8 @@ CREATE TABLE texts(
 
 pub struct Store {
     db: Connection,
-    /// Since when the clock looks wrong.
-    jumped: Cell<Option<Instant>>,
-    /// Whether what was deleted may still be in the log, because somebody was reading.
+    /// Whether what was deleted may still be in the log, because somebody was reading,
+    /// now or in the last run.
     log_left: Cell<bool>,
 }
 
@@ -155,7 +155,7 @@ impl Store {
         // Only for the user, also in a copy of the folder. SQLite gives the same
         // permissions to the files it adds.
         let _ = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
-        for (_, file) in beside(path, ".") {
+        for (_, file) in files(path) {
             let _ = std::fs::set_permissions(file, Permissions::from_mode(0o600));
         }
         Store::prepare(Connection::open(path)?)
@@ -199,7 +199,7 @@ impl Store {
         )?;
         upgrade(&mut db)?;
         db.set_prepared_statement_cache_capacity(12);
-        Ok(Store { db, jumped: Cell::new(None), log_left: Cell::new(false) })
+        Ok(Store { db, log_left: Cell::new(true) })
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
@@ -571,8 +571,7 @@ impl Store {
     /// Deletes the histories set aside before a moment, with their `-wal` and `-shm`.
     fn delete_damaged(&self, before: i64) -> Result<()> {
         let mut failed = None;
-        for (name, file) in beside(Path::new(self.db.path().unwrap_or_default()), ".damaged-") {
-            let at = name.split('.').next().and_then(|at| at.parse::<i64>().ok());
+        for (at, file) in files(Path::new(self.db.path().unwrap_or_default())) {
             if at.is_some_and(|at| at < before) {
                 failed = failed.or(std::fs::remove_file(file).err());
             }
@@ -581,27 +580,37 @@ impl Store {
         failed.map_or(Ok(()), |e| Err(rusqlite::Error::SqliteFailure(code, Some(e.to_string()))))
     }
 
-    /// Whether to believe the clock when it says that something is old. After a jump,
-    /// only once the app has been in use for an hour: until then the last check stays
-    /// the one before the jump, so a clock that is put right is believed at once, and
-    /// opening the app again starts the hour over.
-    fn trusts_clock(&self, now: i64, at: Instant) -> Result<bool> {
-        let last: Option<i64> = self
-            .db
-            .query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_limits_check'", [], |r| r.get(0))
-            .optional()?;
-        let usual = last.is_none_or(|last| (0..=LONGEST_GAP_MS).contains(&now.saturating_sub(last)));
-        let since = self.jumped.get().unwrap_or(at);
-        let trusted = usual || at.duration_since(since) >= Duration::from_secs(3600);
-        self.jumped.set((!trusted).then_some(since));
-        Ok(trusted)
+    /// Whether to believe the clock when it says that something is old. After a jump, or
+    /// the first time, only once the new date has held for a day. One that is put right
+    /// is believed at once, because the last check stays the one before the jump.
+    fn trusts_clock(&self, now: i64) -> Result<bool> {
+        let since = |key: &str| {
+            self.db
+                .query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+                .map(|at| at.map(|at: i64| now.saturating_sub(at)))
+        };
+        let save = |key: &str| {
+            let sql = "INSERT INTO settings VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2";
+            self.db.execute(sql, [key, &now.to_string()])
+        };
+        let (check, jump) = (since("last_limits_check")?, since("clock_jump")?);
+        let usual = check.is_some_and(|ms| (0..=LONGEST_GAP_MS).contains(&ms));
+        if usual || jump.is_some_and(|ms| (DAY_MS..=LONGEST_GAP_MS).contains(&ms)) {
+            save("last_limits_check")?;
+            self.db.execute("DELETE FROM settings WHERE key = 'clock_jump'", [])?;
+            return Ok(true);
+        }
+        if !jump.is_some_and(|ms| (0..DAY_MS).contains(&ms)) {
+            save("clock_jump")?;
+        }
+        Ok(false)
     }
 
-    /// Applies the limits and returns how many clips were removed. `at` is the same
-    /// moment as `now`, for a clock that nobody can change.
-    pub fn enforce(&self, r: &Retention, now: i64, at: Instant) -> Result<usize> {
+    /// Applies the limits and returns how many clips were removed.
+    pub fn enforce(&self, r: &Retention, now: i64) -> Result<usize> {
         let mut n = 0;
-        let trusted = self.trusts_clock(now, at)?;
+        let trusted = self.trusts_clock(now)?;
         let ages = [
             (Kind::Text, r.text_days),
             (Kind::Link, r.text_days),
@@ -631,10 +640,6 @@ impl Store {
             self.empty_log_left()?;
         }
         if trusted {
-            self.db.execute(
-                "INSERT INTO settings VALUES('last_limits_check', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
-                [now.to_string()],
-            )?;
             self.delete_damaged(now - DAMAGED_MS)?;
         }
         Ok(n)
@@ -732,13 +737,24 @@ impl Store {
     }
 }
 
-/// The files next to a history that have its name followed by `start`, and what comes
-/// after that.
-fn beside(history: &Path, start: &str) -> Vec<(String, PathBuf)> {
-    let (Some(dir), Some(name)) = (history.parent(), history.file_stem()) else { return Vec::new() };
-    let start = format!("{}{start}", name.to_string_lossy());
-    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    files.filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(&start)?.to_string(), f.path()))).collect()
+/// The files of a history with their `-wal` and `-shm`: its own, and the damaged ones
+/// with the time when they were set aside. No folders, no links, no other names.
+fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
+    let name = |part: Option<&OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (own, damaged) = (name(history.file_name()), format!("{}.damaged-", name(history.file_stem())));
+    let all = history.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten();
+    all.filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let name = ["-wal", "-shm"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(&name);
+            if name == own {
+                return Some((None, f.path()));
+            }
+            let at = name.strip_prefix(&damaged)?.strip_suffix(".sqlite")?;
+            let at = at.bytes().all(|b| b.is_ascii_digit()).then(|| at.parse().ok())??;
+            Some((Some(at), f.path()))
+        })
+        .collect()
 }
 
 /// Writes the contents of a clip.
