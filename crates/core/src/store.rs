@@ -177,6 +177,13 @@ impl Store {
                     ],
                 )?;
                 tx.execute("DELETE FROM reps WHERE clip = ?1", [id])?;
+                if kind == Kind::Image {
+                    // It may come from another page this time, or have another file name.
+                    tx.execute(
+                        "UPDATE search SET folded = folded || char(10) || ?2 WHERE clip = ?1 AND instr(folded, ?2) = 0",
+                        params![id, c.search_text(kind)],
+                    )?;
+                }
                 id
             }
             None => {
@@ -285,18 +292,31 @@ impl Store {
 
     /// The beginning of the text, so previews never load a whole book.
     pub fn text(&self, id: i64, max_bytes: u32) -> Result<Option<String>> {
-        let data: Option<Vec<u8>> = self
-            .db
+        let mut texts = self.db.prepare_cached(
+            "SELECT substr(data, 1, ?2) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item",
+        )?;
+        let texts: Vec<Vec<u8>> = texts.query_map(params![id, max_bytes], |r| r.get(0))?.collect::<Result<_>>()?;
+        if texts.is_empty() {
+            return Ok(None);
+        }
+        let mut data = texts.join(&b'\n');
+        data.truncate(max_bytes as usize);
+        // Cut in the middle of a character, it ends at the one before.
+        if let Err(e) = std::str::from_utf8(&data)
+            && e.error_len().is_none()
+        {
+            data.truncate(e.valid_up_to());
+        }
+        Ok(Some(String::from_utf8_lossy(&data).into_owned()))
+    }
+
+    /// Whether there is more than plain text, without reading it: it may be large.
+    pub fn is_formatted(&self, id: i64) -> Result<bool> {
+        self.db
             .prepare_cached(
-                "SELECT substr(data, 1, ?2) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item LIMIT 1",
+                "SELECT EXISTS(SELECT 1 FROM reps WHERE clip = ?1 AND uti IN ('public.html', 'public.rtf'))",
             )?
-            .query_row(params![id, max_bytes], |r| r.get(0))
-            .optional()?;
-        Ok(data.map(|d| match std::str::from_utf8(&d) {
-            Ok(s) => s.to_string(),
-            Err(e) if e.error_len().is_none() => String::from_utf8_lossy(&d[..e.valid_up_to()]).into_owned(),
-            Err(_) => String::from_utf8_lossy(&d).into_owned(),
-        }))
+            .query_row([id], |r| r.get(0))
     }
 
     /// Marks a clip as just used, so it moves to the top.

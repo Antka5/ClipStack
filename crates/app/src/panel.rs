@@ -221,10 +221,7 @@ define_class!(
 
     unsafe impl NSControlTextEditingDelegate for Panel {
         #[unsafe(method(controlTextDidChange:))]
-        fn text_changed(&self, _: &NSNotification) {
-            self.reload();
-            self.select_first();
-        }
+        fn text_changed(&self, _: &NSNotification) { self.search() }
     }
     unsafe impl NSTextFieldDelegate for Panel {}
     unsafe impl NSSearchFieldDelegate for Panel {}
@@ -250,7 +247,7 @@ define_class!(
 
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn should_select(&self, _: &NSTableView, row: NSInteger) -> bool {
-            matches!(self.entry(row), Some(Entry::Clip { .. }))
+            self.is_clip(row)
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
@@ -326,7 +323,7 @@ define_class!(
         fn pin_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().toggle_pin(id)) }
 
         #[unsafe(method(deleteClip:))]
-        fn delete_clip(&self, _: Option<&AnyObject>) { self.act(|id| self.delete(id)) }
+        fn delete_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().delete(id)) }
 
         #[unsafe(method(saveClip:))]
         fn save_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().save_image(id)) }
@@ -407,7 +404,12 @@ impl Panel {
             icons: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
-            opening: Opening { mouse: NSEvent::mouseLocation(), icon, from_icon },
+            // For the self-tests, a corner of the main screen.
+            opening: Opening {
+                mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
+                icon,
+                from_icon,
+            },
             usual_size: Cell::default(),
             known: Cell::default(),
         });
@@ -660,20 +662,28 @@ impl Panel {
         *v.entries.borrow_mut() = sections(&rows, system::now());
     }
 
+    fn refill(&self) {
+        self.load();
+        self.ivars().table.reloadData();
+        self.update_empty();
+    }
+
+    /// Lists what is wanted now, from the top.
+    fn search(&self) {
+        self.refill();
+        self.select_first();
+    }
+
     /// Reads the history again, keeping the selection where it was.
     pub fn reload(&self) {
         let v = self.ivars();
         let (row, id) = (v.table.selectedRow(), self.selected());
-        self.load();
-        v.table.reloadData();
-        self.update_empty();
+        self.refill();
         let same = id.and_then(|id| self.row_of(id));
         // The selected clip is gone: stay on the same line.
         let near = || {
             let len = v.entries.borrow().len() as NSInteger;
-            (row.clamp(0, (len - 1).max(0))..len)
-                .chain((0..row.clamp(0, len)).rev())
-                .find(|r| matches!(self.entry(*r), Some(Entry::Clip { .. })))
+            (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.is_clip(*r))
         };
         match same.or_else(near) {
             Some(r) => self.select(r),
@@ -827,9 +837,7 @@ impl Panel {
 
     pub fn select_first(&self) {
         self.ivars().table.scrollRowToVisible(0);
-        match (0..self.ivars().entries.borrow().len() as NSInteger)
-            .find(|r| matches!(self.entry(*r), Some(Entry::Clip { .. })))
-        {
+        match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.is_clip(*r)) {
             // Row 0 is a title: keep it visible above the first clip.
             Some(r) => {
                 self.select(r);
@@ -841,9 +849,8 @@ impl Panel {
 
     /// Moves by `step` clips, skipping titles. Single steps wrap around.
     pub fn step(&self, step: isize) {
-        let clips: Vec<NSInteger> = (0..self.ivars().entries.borrow().len() as NSInteger)
-            .filter(|r| matches!(self.entry(*r), Some(Entry::Clip { .. })))
-            .collect();
+        let clips: Vec<NSInteger> =
+            (0..self.ivars().entries.borrow().len() as NSInteger).filter(|r| self.is_clip(*r)).collect();
         if clips.is_empty() {
             return;
         }
@@ -858,7 +865,7 @@ impl Panel {
         if !app().live() {
             return;
         }
-        if matches!(self.entry(row), Some(Entry::Clip { .. })) && row != self.ivars().table.selectedRow() {
+        if self.is_clip(row) && row != self.ivars().table.selectedRow() {
             let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
             self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
         }
@@ -870,8 +877,7 @@ impl Panel {
         for (i, b) in v.chips.borrow().iter().enumerate() {
             b.setState(if i == v.filter.get() { NSControlStateValueOn } else { NSControlStateValueOff });
         }
-        self.reload();
-        self.select_first();
+        self.search();
     }
 
     // MARK: Keyboard
@@ -905,31 +911,32 @@ impl Panel {
                     app().close_panel();
                 } else {
                     v.search.setStringValue(ns_string!(""));
-                    self.reload();
-                    self.select_first();
+                    self.search();
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
-            51 if command => self.act(|id| self.delete(id)),
-            _ => return self.shortcut(event, command, control, editor.as_deref()),
+            51 if command => self.act(|id| app().delete(id)),
+            code if command || control => {
+                let typed = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
+                let key = system::shortcut_key(code, typed.unwrap_or_default(), shift);
+                return self.shortcut(&key, command, editor.as_deref());
+            }
+            _ => return false,
         }
         true
     }
 
-    fn shortcut(&self, event: &NSEvent, command: bool, control: bool, editor: Option<&NSTextView>) -> bool {
-        let key = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase()).unwrap_or_default();
-        if control && !command {
-            match key.as_str() {
+    /// `key` was pressed with Command, or else with Control.
+    fn shortcut(&self, key: &str, command: bool, editor: Option<&NSTextView>) -> bool {
+        if !command {
+            match key {
                 "n" => self.step(1),
                 "p" => self.step(-1),
                 _ => return false,
             }
             return true;
         }
-        if !command {
-            return false;
-        }
-        match key.as_str() {
+        match key {
             "p" => self.act(|id| app().toggle_pin(id)),
             "s" => self.act(|id| {
                 if matches!(app().store().clip(id), Ok(Some(c)) if c.kind == Kind::Image) {
@@ -946,7 +953,7 @@ impl Panel {
                 let Some(e) = editor else { return false };
                 // SAFETY: standard editing actions of NSText.
                 unsafe {
-                    match key.as_str() {
+                    match key {
                         "a" => e.setSelectedRange(NSRange::new(0, e.string().length())),
                         "c" => e.copy(None),
                         "v" => e.pasteAsPlainText(None),
@@ -975,10 +982,6 @@ impl Panel {
         if let Some(id) = self.selected() {
             f(id);
         }
-    }
-
-    fn delete(&self, id: i64) {
-        app().delete(id);
     }
 
     // MARK: Menu
@@ -1092,8 +1095,7 @@ impl Panel {
     #[cfg(feature = "self-test")]
     pub fn type_text(&self, s: &str) {
         self.ivars().search.setStringValue(&NSString::from_str(s));
-        self.reload();
-        self.select_first();
+        self.search();
     }
 
     #[cfg(feature = "self-test")]
