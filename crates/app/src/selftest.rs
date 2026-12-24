@@ -4935,14 +4935,16 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             let title = |row: isize| {
                 let view = list().viewAtColumn_row_makeIfNecessary(0, row, true).expect("a title");
                 let label = find::<NSTextField>(&view).remove(0);
-                (list().rectOfRow(row).size.height, label.frame(), label.font().expect("a font"))
+                let whole = label.cell().is_some_and(|c| c.cellSize().width <= label.frame().size.width);
+                (list().rectOfRow(row).size.height, label.frame(), label.font().expect("a font"), whole)
             };
-            let ((first, at, font), (second, below, _)) = (title(0), title(2));
+            let ((first, at, font, whole), (second, below, _, whole_too)) = (title(0), title(2));
             // SAFETY: AppKit font weight constant.
             let weight = unsafe { NSFontWeightSemibold };
             let bold = NSFont::systemFontOfSize_weight(11.0 * (f64::from(text_size) / 100.0), weight);
             // As far from the clips under it, and with more room above.
             let good = second == first + 6.0 && at.origin == below.origin && at.max().y <= first && *font == *bold;
+            let good = good && whole && whole_too;
             if !good {
                 wrong.push(format!("{lines} lines at {text_size}%: {first} and {second} points, {at:?}, {below:?}"));
             }

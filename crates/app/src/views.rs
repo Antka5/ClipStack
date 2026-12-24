@@ -1334,8 +1334,8 @@ pub fn section_title(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f6
     let weight = unsafe { NSFontWeightSemibold };
     l.setFont(Some(&NSFont::systemFontOfSize_weight(11.0 * sizes.scale, weight)));
     // As wide as the name, so something else can come after it. Labels keep two points free
-    // on each side.
-    let wide = l.intrinsicContentSize().width.ceil().min(width - Sizes::LEFT);
+    // on each side, which `intrinsicContentSize` leaves out.
+    let wide = l.cell().map_or(0.0, |c| c.cellSize().width).ceil().min(width - Sizes::LEFT);
     l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, wide, sizes.detail));
     cell.addSubview(&l);
     Retained::into_super(cell)
