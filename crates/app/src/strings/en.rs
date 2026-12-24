@@ -76,7 +76,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Pin",
     unpin: "Unpin",
     save: "Save…",
-    plain_text: "Plain text",
     open_page: "Open page",
 
     // The same with several clips, always two or more. The first ones are listed, and
@@ -87,11 +86,13 @@ pub const STRINGS: Strings = Strings {
     not_together: "Text and links cannot be copied together with images and files.",
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
     delete_clips: |n| format!("Delete {n} clips"),
-    // A button for them, also in their menu: from then on each ⌘V gives the next one.
+    // A button for them, also in their menu: from then on each ⌘V gives the next one. It
+    // comes after "Paste" or "Copy", below.
     one_by_one: "Paste one by one",
 
     // Right click on a clip. "Rename" is the word of the Finder. "Copy text" is for an
-    // image with a text in it, and is a button of the preview too, next to "Save…".
+    // image with a text in it, and is a button of the preview too, next to "Save…". So is
+    // "as plain text", for a text that has a format.
     paste: "Paste",
     paste_plain: "Paste as plain text",
     copy: "Copy",

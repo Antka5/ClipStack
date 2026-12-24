@@ -538,8 +538,9 @@ fn actions(c: &Clip) -> Vec<(String, Sel)> {
                 out.push((tr().copy_text, sel!(copyImageText:)));
             }
         }
-        Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {
-            out.push((tr().plain_text, sel!(pastePlain:)));
+        _ if app().has_format(c) => {
+            let plain = if app().settings().paste_directly { tr().paste_plain } else { tr().copy_plain };
+            out.push((plain, sel!(pastePlain:)));
         }
         _ => {}
     }
@@ -599,7 +600,13 @@ impl Several {
     }
 
     fn actions(&self) -> Vec<(String, Sel)> {
-        let pin = if self.sum.all_pinned() { tr().unpin } else { tr().pin };
-        vec![(pin.into(), sel!(pinClip:)), (tr().one_by_one.into(), sel!(pasteOneByOne:))]
+        let mut out = Vec::new();
+        if self.note().is_none() {
+            let use_all = if app().settings().paste_directly { tr().paste } else { tr().copy };
+            out.push((use_all.into(), sel!(pasteClip:)));
+        }
+        out.push((tr().one_by_one.into(), sel!(pasteOneByOne:)));
+        out.push((if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:)));
+        out
     }
 }

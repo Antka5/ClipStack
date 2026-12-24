@@ -57,7 +57,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Zet vast",
     unpin: "Maak los",
     save: "Bewaar…",
-    plain_text: "Zonder opmaak",
     open_page: "Open pagina",
 
     selected: |n| format!("{n} onderdelen geselecteerd"),
