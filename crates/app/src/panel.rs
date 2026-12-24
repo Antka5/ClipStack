@@ -642,13 +642,14 @@ define_class!(
             self.act(|id| {
                 let clip = app().store().clip(id).ok().flatten();
                 if let Some((bundle, name)) = clip.and_then(|c| c.app_id.zip(c.app_name)) {
+                    self.settle_text();
                     app().never_save_from(&bundle, &name);
                 }
             });
         }
 
         #[unsafe(method(undoLast:))]
-        fn undo_last(&self, _: Option<&AnyObject>) { self.undo() }
+        fn undo_last(&self, _: Option<&AnyObject>) { self.take_back() }
     }
 );
 
@@ -1068,10 +1069,8 @@ impl Panel {
             eprintln!("copylatch: cannot read the history: {e}");
             Vec::new()
         });
-        if app().can_undo() {
-            let deleted = app().deleted();
-            rows.retain(|r| !deleted.contains(&r.id));
-        }
+        let deleted = app().deleted();
+        rows.retain(|r| !deleted.contains(&r.id));
         *v.entries.borrow_mut() = sections(&rows, system::now());
         *v.words.borrow_mut() = query.terms;
     }
@@ -1151,14 +1150,15 @@ impl Panel {
         v.empty.setHidden(!none);
     }
 
-    pub fn update_footer(&self) {
+    /// Gives the width that a notice would like.
+    pub fn update_footer(&self) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
         let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
         let hint = notice.or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
         v.hint.setStringValue(&NSString::from_str(&hint));
-        self.lay_notice();
+        let width = self.lay_notice();
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
             b.setImage(views::symbol(name, tip).as_deref());
@@ -1167,14 +1167,14 @@ impl Panel {
             says_it_has_a_menu(b, !paused);
             b.set_active(paused);
         }
+        width
     }
 
     /// Says something in the footer until the user does something else or the panel closes.
     /// `button` is a title and an action of this class. Gives the width it would like.
     pub fn show_notice(&self, text: &str, button: Option<(&'static str, Sel)>) -> f64 {
         self.ivars().notice.replace(Some(Notice { text: text.into(), button }));
-        self.update_footer();
-        self.lay_notice()
+        self.update_footer()
     }
 
     pub fn end_notice(&self) {
@@ -1519,13 +1519,16 @@ impl Panel {
                 // Nobody is told about this change of the text.
                 self.search();
             }
-            None => {
-                self.end_notice();
-                self.ignore_mouse();
-                app().undo();
-                self.settle_text();
-            }
+            None => self.take_back(),
         }
+    }
+
+    /// The last thing done to clips, whatever was typed. It is what the notice is about.
+    fn take_back(&self) {
+        self.end_notice();
+        self.ignore_mouse();
+        app().undo();
+        self.settle_text();
     }
 
     /// Lists again clips that were deleted, and selects them. A search or a filter that
