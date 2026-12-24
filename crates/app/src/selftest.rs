@@ -1822,6 +1822,12 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().close_panel();
     spin(mtm, 0.05);
 
+    // The windows of the tests before made the app active, which the panel never does.
+    let ns = NSApplication::sharedApplication(mtm);
+    if !HIDDEN.with(Cell::get) {
+        ns.deactivate();
+        check!("the app is in the background", wait(mtm, &|| !ns.isActive()));
+    }
     heard::listen(true);
     app().open_panel(false);
     pause();
@@ -1831,8 +1837,8 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     } else {
         let panel = app().with_panel(|p| p.windows().0).expect("the panel is open");
         let speaks = std::ptr::eq(Retained::as_ptr(&voice::speaker()).cast(), Retained::as_ptr(&panel));
-        let active = NSApplication::sharedApplication(mtm).isActive();
-        check!(format!("the panel is the one that speaks, and the app is not active ({active})"), speaks && !active);
+        check!("the panel is the one that speaks", speaks);
+        check!("and the app stays in the background", !ns.isActive());
     }
     down();
     check!("down reads the clip", said(&[&note]));
