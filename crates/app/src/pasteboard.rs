@@ -1,8 +1,10 @@
 //! Reading and writing the system pasteboard.
 
+use crate::images;
 use crate::queue::Promise;
 use crate::strings::tr;
-use copylatch_core::{Capture, Representation, Settings, classify::is_image, uti};
+use copylatch_core::classify::{is_image, keeps_passwords};
+use copylatch_core::{Capture, Representation, Settings, uti};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -46,29 +48,44 @@ pub fn types(board: &NSPasteboard) -> Vec<String> {
     board.types().map(|all| all.iter().map(|t| t.to_string()).collect()).unwrap_or_default()
 }
 
-fn private(types: &[String]) -> bool {
+fn marked(types: &[String]) -> bool {
     types.iter().any(|t| uti::PRIVATE.contains(&t.as_str()))
+}
+
+/// Whether an extension that keeps passwords copied this. It reads only the address of
+/// the page, in every item. One that is offered and does not come may be of any page.
+fn from_password_manager(board: &NSPasteboard, types: &[String]) -> bool {
+    if !types.iter().any(|t| t == uti::CHROMIUM_SOURCE) {
+        return false;
+    }
+    let page = NSString::from_str(uti::CHROMIUM_SOURCE);
+    let items = board.pasteboardItems().unwrap_or_default();
+    let mut offered = items.iter().filter(|i| i.types().containsObject(&page));
+    offered.any(|i| i.dataForType(&page).is_none_or(|d| keeps_passwords(&d.to_vec())))
 }
 
 /// Whether the user copied this, saved or not. Programs also use the pasteboard for
 /// themselves, and some empty it by writing a text with nothing in it.
 pub fn is_a_copy(board: &NSPasteboard, types: &[String]) -> bool {
     let offers = |t: &str| types.iter().any(|o| o == t);
-    if private(types) {
+    if marked(types) {
         return uti::PASSWORD.into_iter().any(offers);
+    }
+    if from_password_manager(board, types) {
+        return true;
     }
     let only_text = offers(uti::TEXT) && !uti::STORED.into_iter().any(|t| t != uti::TEXT && offers(t));
     !(only_text && board.dataForType(&NSString::from_str(uti::TEXT)).is_some_and(|d| d.is_empty()))
 }
 
 /// Reads the pasteboard, unless its contents are private, ignored or empty.
-/// Types are checked first, so data already marked as private is never even read.
+/// Types and page are checked first, so data already known as private is never even read.
 pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option<Capture> {
     if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
         return None;
     }
     let all = types(board);
-    if private(&all) {
+    if marked(&all) || from_password_manager(board, &all) {
         return None;
     }
     let items = board.pasteboardItems()?;
@@ -100,12 +117,17 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
             if total > MAX_BYTES {
                 return None;
             }
-            capture.reps.push(Representation { item: index as u32, uti: t.into(), data: data.to_vec() });
+            let data = data.to_vec();
+            if is_image(t) && !images::is_known(&data) {
+                continue;
+            }
+            capture.reps.push(Representation { item: index as u32, uti: t.into(), data });
         }
     }
-    // An app may add the marker right after the contents: a password must not get
-    // through because we were quicker.
-    if private(&types(board)) {
+    // An app may add the marker right after the contents, as browsers do with the page:
+    // a password must not get through because we were quicker.
+    let all = types(board);
+    if marked(&all) || from_password_manager(board, &all) {
         return None;
     }
     (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture)

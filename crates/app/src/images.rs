@@ -7,6 +7,10 @@ use objc2::{ClassType, msg_send};
 use objc2_foundation::{NSData, NSDictionary, NSMutableData, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 
+/// Pixels of the largest TIFF that is decoded. ImageIO may need all of them at once even
+/// for a thumbnail, and a file of 0.2 MB can hold enough to fill the memory.
+const MOST_TIFF_PIXELS: u64 = 50_000_000;
+
 type Ref = *mut c_void;
 
 #[link(name = "ImageIO", kind = "framework")]
@@ -213,7 +217,7 @@ fn draw(image: &Owned, data: *mut c_void, paper: Option<f64>) -> Option<Owned> {
     }
 }
 
-/// Lossless PNG copy of any image ImageIO can read.
+/// Lossless PNG copy of an image.
 pub fn to_png(data: &[u8]) -> Option<Vec<u8>> {
     autoreleasepool(|_| {
         let source = source(data)?;
@@ -223,10 +227,35 @@ pub fn to_png(data: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+fn is_tiff(data: &[u8]) -> bool {
+    data.starts_with(b"II*\0") || data.starts_with(b"MM\0*")
+}
+
+/// Whether this begins like a PNG, JPEG, GIF, TIFF or HEIC, whatever its label says.
+/// ImageIO would also read dozens of rare formats, where its bugs are.
+pub fn is_known(data: &[u8]) -> bool {
+    const STARTS: [&[u8]; 4] = [b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"];
+    const HEIC: [&[u8]; 6] = [b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx"];
+    let heic = || {
+        // The length of the first box, its name, then the kinds of file this can be read as.
+        let Some((length, rest)) = data.split_first_chunk() else { return false };
+        let kinds = rest.get(..(u32::from_be_bytes(*length) as usize).saturating_sub(4));
+        kinds.and_then(|k| k.strip_prefix(b"ftyp")).is_some_and(|k| k.chunks(4).any(|k| HEIC.contains(&k)))
+    };
+    is_tiff(data) || STARTS.iter().any(|s| data.starts_with(s)) || heic()
+}
+
+/// Every decoding starts here.
 fn source(data: &[u8]) -> Option<Owned> {
+    if !is_known(data) {
+        return None;
+    }
+    let tiff = is_tiff(data);
     let data = NSData::with_bytes(data);
     // SAFETY: NSData is toll-free bridged to CFData and retained by the source.
-    Owned::new(unsafe { CGImageSourceCreateWithData(&data, std::ptr::null()) })
+    let source = Owned::new(unsafe { CGImageSourceCreateWithData(&data, std::ptr::null()) })?;
+    let small = |(width, height)| u64::from(width) * u64::from(height) <= MOST_TIFF_PIXELS;
+    (!tiff || size(&source).is_some_and(small)).then_some(source)
 }
 
 /// Width and height, as the picture is meant to be seen.
@@ -259,6 +288,34 @@ fn encode(add: impl FnOnce(Ref)) -> Option<Vec<u8>> {
         }
     }
     Some(out.to_vec())
+}
+
+/// A small file with 67 million pixels, all the same.
+#[cfg(any(test, feature = "self-test"))]
+pub fn huge_tiff() -> Vec<u8> {
+    const SIDE: u32 = 8192;
+    let packed = [0x81, 80].repeat((SIDE * SIDE * 3 / 128) as usize);
+    let tags: [(u16, u32); 9] = [
+        (256, SIDE),
+        (257, SIDE),
+        (258, 8),
+        // PackBits: these two bytes stand for 128.
+        (259, 32773),
+        (262, 2),
+        (273, 8 + 2 + 9 * 12 + 4),
+        (277, 3),
+        (278, SIDE),
+        (279, packed.len() as u32),
+    ];
+    let mut v = b"II*\0\x08\0\0\0\x09\0".to_vec();
+    for (tag, value) in tags {
+        // All as one 32-bit number.
+        v.extend([tag.to_le_bytes(), 4u16.to_le_bytes()].concat());
+        v.extend([1, value].map(u32::to_le_bytes).concat());
+    }
+    v.extend([0; 4]);
+    v.extend(packed);
+    v
 }
 
 #[cfg(test)]
@@ -311,6 +368,33 @@ mod tests {
         assert_eq!((s.width, s.height), (1, 2));
         let (_, size) = shown(&turned_tiff(6), NSSize::new(100.0, 100.0), 2.0).unwrap();
         assert_eq!((size.width, size.height), (1.0, 2.0));
+    }
+
+    #[test]
+    fn a_huge_tiff_is_never_decoded() {
+        let huge = huge_tiff();
+        assert!(to_png(&huge).is_none());
+        assert!(scaled(&huge, 64).is_none());
+        assert!(shown(&huge, NSSize::new(100.0, 100.0), 2.0).is_none());
+        assert!(with_pixels(&huge, 1e6, |_, _| ()).is_none());
+    }
+
+    #[test]
+    fn images_are_known_by_their_first_bytes() {
+        let png = to_png(&tiff()).unwrap();
+        for known in [&png[..], &tiff(), b"MM\0*", b"\xff\xd8\xff\xe0", b"GIF87a", b"GIF89a"] {
+            assert!(is_known(known));
+        }
+        // As ImageIO writes them, and as phones do.
+        assert!(is_known(b"\0\0\0\x24ftypheic\0\0\0\0mif1MiPrmiafMiHBheic"));
+        assert!(is_known(b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic"));
+        assert!(!is_known(b"\0\0\0\x20ftypavif\0\0\0\0MiPravifmiafmif1"));
+        // The name comes after the end of the first box, which is where the data ends too.
+        assert!(!is_known(b"\0\0\0\x10ftypmp42\0\0\0\0heic"));
+        assert!(!is_known(b"\xff\xff\xff\xffftypheic"));
+        for other in [&b"8BPS\0\x01"[..], b"BM", b"RIFF\0\0\0\0WEBP", b"%PDF-1.7", b"\0\0\0", b""] {
+            assert!(!is_known(other));
+        }
     }
 
     #[test]

@@ -602,7 +602,9 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CopylatchSlowApp"]
-    /// Hands over a password when asked, and only then says that it is one.
+    /// Hands over a password when asked, and only then says that it is one: with the
+    /// marker for a text, with the address of the page for HTML. Asked for an address, it
+    /// gives nothing.
     struct SlowApp;
 
     unsafe impl NSObjectProtocol for SlowApp {}
@@ -610,13 +612,21 @@ define_class!(
     unsafe impl NSPasteboardItemDataProvider for SlowApp {
         #[unsafe(method(pasteboard:item:provideDataForType:))]
         fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            let (marker, data) = match kind.to_string().as_str() {
+                uti::CHROMIUM_SOURCE => return,
+                uti::HTML => (uti::CHROMIUM_SOURCE, PASSWORD_PAGE),
+                _ => ("org.nspasteboard.ConcealedType", &b""[..]),
+            };
             item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
             if let Some(b) = board {
-                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.ConcealedType"));
+                b.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(marker));
             }
         }
     }
 );
+
+/// The window of an extension that keeps passwords, 1Password.
+const PASSWORD_PAGE: &[u8] = b"chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/popup/index.html";
 
 /// Copies made of several steps or several things.
 fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
@@ -643,15 +653,54 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // SAFETY: plain initializer.
     let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
-    let item = NSPasteboardItem::new();
-    let text = NSArray::from_retained_slice(&[NSString::from_str(uti::TEXT)]);
-    item.setDataProvider_forTypes(objc2::runtime::ProtocolObject::from_ref(&*slow), &text);
-    board.clearContents();
-    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
-    app().check_pasteboard(origin("Safari"));
+    let promise = |kinds: &[&str]| {
+        let item = NSPasteboardItem::new();
+        let kinds: Vec<_> = kinds.iter().map(|k| NSString::from_str(k)).collect();
+        item.setDataProvider_forTypes(
+            objc2::runtime::ProtocolObject::from_ref(&*slow),
+            &NSArray::from_retained_slice(&kinds),
+        );
+        board.clearContents();
+        board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+        app().check_pasteboard(origin("Safari"));
+    };
+    promise(&[uti::TEXT]);
     let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
     check!("the slow app was asked", read.as_deref() == Some("hunter3"));
     check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
+    promise(&[uti::HTML]);
+    check!("nor is one whose page is found then to keep passwords", titles("hunter3").is_empty());
+    promise(&[uti::TEXT, uti::CHROMIUM_SOURCE]);
+    let asked = crate::pasteboard::types(board).iter().any(|t| t == "org.nspasteboard.ConcealedType");
+    check!("with an address that never comes, the contents are not even asked for", !asked);
+
+    let page = |url: &'static [u8]| (uti::CHROMIUM_SOURCE, url);
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"hunter4"), page(PASSWORD_PAGE)]]);
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"hunter4")], &[(uti::TEXT, b"hunter5"), page(PASSWORD_PAGE)]]);
+    check!("a password copied from an extension is not stored", titles("hunter").is_empty());
+    let other = page(b"chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html");
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"da un'altra estensione"), other]]);
+    check!("what other extensions copy is", titles("estensione").len() == 1);
+
+    // Two pixels that macOS can read, but not in a format that is copied.
+    let mut bmp = b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bmp.resize(62, 0);
+    let before = titles("").len();
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp)]]);
+    check!("an image that is not what it says is not stored", titles("").len() == before);
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp), (uti::TEXT, b"https://example.com/finta")]]);
+    let id = newest().expect("a clip");
+    check!("and what comes with it is", titles("finta").len() == 1 && kinds(id) == [(0, uti::TEXT.to_string())]);
+    let huge = crate::images::huge_tiff();
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &huge)]]);
+    let id = newest().expect("a clip");
+    let same = app().store().image(id).expect("image").is_some_and(|r| r.uti == uti::TIFF && r.data == huge);
+    check!("a huge TIFF is kept as it is", same && app().store().thumbnail(id).expect("thumb").is_none());
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    check!("and has a preview without the picture", preview(mtm).is_some());
+    app().close_panel();
+    spin(mtm, 0.05);
 
     let [one, two] = [1, 2].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::TIFF));
     copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
@@ -807,6 +856,9 @@ fn skipping(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("what programs do by themselves is not a copy", waiting());
     marked("org.nspasteboard.ConcealedType");
     check!("a password is", !waiting());
+    skip();
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b""), (uti::CHROMIUM_SOURCE, PASSWORD_PAGE)]]);
+    check!("also one from an extension", !waiting());
     skip();
     text("Mail", "dalla posta");
     check!("and so is what an ignored app copies", !waiting() && titles("").len() == 2);
