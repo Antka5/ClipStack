@@ -90,6 +90,14 @@ pub static HELPER: AtomicU32 = AtomicU32::new(0);
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Milliseconds an update stops for, before and halfway through taking the place of the
+/// installed app. Otherwise nobody could be quick enough to quit just then.
+static PAUSE: AtomicU32 = AtomicU32::new(0);
+
+pub fn pause_update() {
+    std::thread::sleep(std::time::Duration::from_millis(PAUSE.load(Relaxed).into()));
+}
+
 thread_local! {
     /// What the next processes that share something have to do.
     static REHEARSAL: Cell<(&'static str, f64)> = const { Cell::new(("--hidden", 0.0)) };
@@ -2017,6 +2025,13 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
         let event = key_event(w, 53, "\u{1b}", NSEventModifierFlags::empty(), false);
         event.is_some_and(|e| w.performKeyEquivalent(&e))
     };
+    let quit = || {
+        // SAFETY: the method takes a notification, with no object, and returns nothing.
+        unsafe {
+            let news = NSNotification::notificationWithName_object(ns_string!("test"), None);
+            let _: () = msg_send![app(), leaving: &*news];
+        }
+    };
     for how in ["Cancel", "the close button", "Escape", "Quit"] {
         let (window, gone) = begin(half(), true);
         check!(format!("{how}: half a file is there"), waits(&started));
@@ -2031,21 +2046,65 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
         } else if how == "Escape" {
             escape(&window.window());
         } else if how == "Quit" {
-            // SAFETY: the method takes a notification, with no object, and returns nothing.
-            unsafe {
-                let news = NSNotification::notificationWithName_object(ns_string!("test"), None);
-                let _: () = msg_send![app(), leaving: &*news];
-            }
+            quit();
             u.close();
         } else {
             window.window().performClose(None);
         }
         check!(format!("{how} closes the window"), waits(&|| u.window().is_none()));
         check!(format!("{how} ends the download"), gone.recv_timeout(Duration::from_secs(2)).is_ok());
-        check!(format!("{how} leaves nothing behind"), waits(&cleared) && untouched());
+        // Right away: once the app has quit nobody deletes anything.
+        let clean = if how == "Quit" { cleared() } else { waits(&cleared) };
+        check!(format!("{how} leaves nothing behind"), clean && untouched());
         spin(mtm, 0.3);
         check!(format!("{how} is no error"), u.told.borrow().is_empty());
     }
+
+    let (window, _gone) = begin(half(), true);
+    waits(&started);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { window.cancel_button().performClick(None) };
+    quit();
+    check!("quitting right after Cancel leaves nothing behind", cleared() && untouched());
+
+    PAUSE.store(600, Relaxed);
+    begin(answer(&good, good.len()), false);
+    let unpacked = || work().is_some_and(|w| w.join("new/Copylatch.app/Contents/Info.plist").exists());
+    check!("an update is unpacked", waits(&unpacked));
+    quit();
+    check!("quitting then leaves nothing behind", cleared() && untouched());
+    u.close();
+    spin(mtm, 0.1);
+
+    begin(answer(&good, good.len()), false);
+    check!("for a moment there is no app", waits(&|| !installed.exists()));
+    quit();
+    check!("quitting then waits for the new one", is_two(&installed));
+    u.close();
+    spin(mtm, 0.7);
+    PAUSE.store(0, Relaxed);
+    let _ = std::fs::remove_dir_all(work().expect("a folder"));
+
+    // Once the app has moved, a path that goes through it leads nowhere: neither the new
+    // one nor the old one can take its place.
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let (url, _gone) = serve(answer(&good, good.len()), false);
+    let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+    let lost = Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.told.take();
+    WORK.lock().expect("a folder").take();
+    u.window().expect("the update").click(2);
+    check!("an update that cannot be undone says so", waits(&|| !u.told.borrow().is_empty()) && !installed.exists());
+    let folder = work().expect("a folder");
+    let kept = folder.join("old.app");
+    check!("the only copy left is kept", kept.join("Contents/MacOS/Copylatch").exists() && !is_two(&kept));
+    check!("and the message says where", u.told.borrow().contains(&*folder.to_string_lossy()));
+    u.close();
+    spin(mtm, 0.1);
+    let _ = std::fs::remove_dir_all(folder);
+    make_app(&installed, "test.copylatch", "1.0.0");
 
     let (window, _gone) = begin(answer(&good, good.len()), false);
     check!("after a cancelled one, an update can be installed", waits(&|| is_two(&installed)));

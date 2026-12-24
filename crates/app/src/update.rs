@@ -510,6 +510,8 @@ pub fn replace(
         return Err(fake("wrong version".into()));
     }
 
+    #[cfg(feature = "self-test")]
+    crate::selftest::pause_update();
     if !begin() {
         return Err("cancelled".into());
     }
@@ -519,6 +521,8 @@ pub fn replace(
         format!("{why} ({e})")
     };
     std::fs::rename(&place.bundle, &old).map_err(refused)?;
+    #[cfg(feature = "self-test")]
+    crate::selftest::pause_update();
     std::fs::rename(&new, &place.bundle).map_err(|e| {
         if let Err(e) = std::fs::rename(&old, &place.bundle) {
             eprintln!("copylatch: cannot put the old version back: {e}");
