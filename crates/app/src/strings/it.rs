@@ -124,7 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Scorciatoia",
     shortcut_tip: "Fai clic, poi premi la nuova scorciatoia",
     press_keys: "Premi i tasti…",
-    shortcut_taken: "Questa scorciatoia è già in uso",
+    shortcut_taken: "Questa scorciatoia è già in uso. Scegline un’altra.",
     open: "Apri",
     at_pointer: "Vicino al puntatore",
     under_icon: "Sotto l'icona nella barra",
@@ -230,6 +230,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Esci da Copylatch e spostala nel Cestino dal Finder. Cronologia e impostazioni sono in una cartella a parte: sposta nel Cestino anche quella, se non vuoi tenerle.",
     show_folder: "Mostra la cartella",
     not_all_deleted: "Copylatch è nel Cestino, ma non tutti i suoi dati sono stati eliminati",
+    left_detail: "Per eliminare il resto, sposta questa cartella nel Cestino.",
 
     software_update: "Aggiornamento",
     new_version: "È disponibile una nuova versione di Copylatch",
@@ -252,4 +253,15 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "La risposta di GitHub non è valida.",
     not_genuine: "Il file scaricato non è un aggiornamento autentico di Copylatch, quindi è stato eliminato.",
     cannot_replace: "macOS non ha permesso a Copylatch di sostituirsi.",
+
+    copy_not_saved: "L’ultima copia non è stata salvata",
+    copy_too_large: |size| format!("Ultima copia non salvata: oltre {size}"),
+    not_erased: "Un elemento eliminato è ancora sul disco",
+    settings_not_saved: "Le impostazioni non sono state salvate",
+    settings_not_saved_detail: "Valgono finché non esci da Copylatch, che continuerà a provare a salvarle. Controlla che il disco non sia pieno.",
+    copy_refused: "macOS non ha accettato questa copia",
+    text_not_saved: "Il testo non è stato salvato",
+    history_damaged: "La cronologia era danneggiata",
+    history_damaged_detail: "Copylatch ne ha iniziata una nuova. Il vecchio file è ancora nella sua cartella.",
+    cannot_open_detail: "Copylatch deve chiudersi. Controlla che il disco non sia pieno, poi riaprila.",
 };

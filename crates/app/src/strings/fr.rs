@@ -126,7 +126,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Raccourci",
     shortcut_tip: "Cliquez, puis appuyez sur le nouveau raccourci",
     press_keys: "Appuyez sur les touches…",
-    shortcut_taken: "Ce raccourci est déjà utilisé",
+    shortcut_taken: "Ce raccourci est déjà utilisé. Choisissez-en un autre.",
     open: "Ouvrir",
     at_pointer: "Près du pointeur",
     under_icon: "Sous l’icône de la barre des menus",
@@ -233,6 +233,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Quittez Copylatch et placez-la dans la corbeille depuis le Finder. L’historique et les réglages sont dans un dossier à part\u{a0}: placez-le aussi dans la corbeille si vous ne voulez pas les garder.",
     show_folder: "Afficher le dossier",
     not_all_deleted: "Copylatch est dans la corbeille, mais toutes ses données n’ont pas été supprimées",
+    left_detail: "Placez ce dossier dans la corbeille pour supprimer le reste.",
 
     software_update: "Mise à jour",
     new_version: "Une nouvelle version de Copylatch est disponible",
@@ -255,4 +256,15 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "La réponse de GitHub n’est pas valide.",
     not_genuine: "Le fichier téléchargé n’est pas une mise à jour authentique de Copylatch. Il a donc été supprimé.",
     cannot_replace: "macOS n’a pas autorisé Copylatch à se remplacer.",
+
+    copy_not_saved: "Dernière copie non enregistrée",
+    copy_too_large: |size| format!("Dernière copie non enregistrée\u{a0}: plus de {size}"),
+    not_erased: "Un élément supprimé est encore sur le disque",
+    settings_not_saved: "Réglages non enregistrés",
+    settings_not_saved_detail: "Ils restent actifs jusqu’à ce que vous quittiez Copylatch, qui continue d’essayer de les enregistrer. Vérifiez que le disque n’est pas plein.",
+    copy_refused: "macOS n’a pas accepté cette copie",
+    text_not_saved: "Le texte n’a pas été enregistré",
+    history_damaged: "L’historique était endommagé",
+    history_damaged_detail: "Copylatch en a commencé un nouveau. L’ancien fichier est toujours dans son dossier.",
+    cannot_open_detail: "Copylatch doit quitter. Vérifiez que le disque n’est pas plein, puis rouvrez-la.",
 };

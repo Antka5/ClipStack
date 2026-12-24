@@ -11,7 +11,7 @@ use crate::update_window::UpdateWindow;
 use copylatch_core::{Version, text};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSWorkspace};
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSFileManager, NSJSONReadingOptions, NSJSONSerialization,
     NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
@@ -234,7 +234,7 @@ impl Updates {
         let Some(place) = place.filter(|_| app().live()) else { return };
         let args = [old.as_os_str(), place.bundle.as_os_str()];
         system::after_quitting(std::process::id(), "rm -rf \"$2\"; open \"$3\"", &args);
-        NSApplication::sharedApplication(app().main_thread()).terminate(None);
+        app().restart();
     }
 
     // MARK: Messages

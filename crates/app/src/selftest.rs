@@ -17,7 +17,7 @@
 //! and `--demo`.
 //! Add `--visible` to see them.
 
-use crate::app::{App, app};
+use crate::app::{App, Leaving, app};
 use crate::editor::Editor;
 use crate::images::CgImage;
 use crate::login;
@@ -28,6 +28,7 @@ use crate::share::Contents;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
+use crate::trouble::Trouble;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile};
@@ -45,9 +46,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
-    NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
-    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace, NSDragOperation,
-    NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
+    NSApplicationActivationPolicy, NSApplicationTerminateReply, NSBackgroundStyle, NSBackingStoreType, NSBezierPath,
+    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace,
+    NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageView,
     NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
@@ -62,7 +63,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSRunLoop, NSSize, NSString, NSURL, ns_string,
+    NSRange, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -91,6 +92,8 @@ thread_local! {
     static REHEARSAL: Cell<(&'static str, f64)> = const { Cell::new(("--hidden", 0.0)) };
     static FAILED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    static REFUSES: Cell<bool> = const { Cell::new(false) };
+    static QUIT: Cell<bool> = const { Cell::new(false) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
@@ -124,6 +127,16 @@ pub fn hide(window: &NSWindow) -> bool {
         window.orderFrontRegardless();
     }
     hidden
+}
+
+/// Makes macOS refuse what is put on the pasteboard, as it may do.
+pub fn refuses() -> bool {
+    REFUSES.get()
+}
+
+/// In place of quitting for good.
+pub fn has_quit() {
+    QUIT.set(true);
 }
 
 /// More arguments for a process that shares something. Without them it would show the
@@ -198,6 +211,8 @@ pub fn run(mtm: MainThreadMarker) {
         naming(mtm, &board);
         choosing(mtm, &board, &dir);
         undoing(mtm, &board, &dir);
+        failing(mtm, &board, &dir);
+        leaving(mtm, &board);
         in_turn(mtm, &board);
         holding(mtm, &board);
         buttons(mtm);
@@ -508,7 +523,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     press(mtm, 36, "\r", none);
     spin(mtm, 0.1);
-    check!("by default choosing only copies", app().with_panel(|_| ()).is_none() && app().pastes() == 0);
+    check!("by default choosing only copies", app().with_panel(|_| ()).is_none() && app().times_pasted() == 0);
     app().apply(Settings { paste_directly: true, ..app().settings() });
     app().open_panel(false);
     spin(mtm, 0.1);
@@ -520,7 +535,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         "shift-return copies plain text only",
         types.iter().any(|t| t == uti::TEXT) && !types.iter().any(|t| t == uti::HTML)
     );
-    check!("choosing closes the panel and pastes", app().with_panel(|_| ()).is_none() && app().pastes() == 1);
+    check!("choosing closes the panel and pastes", app().with_panel(|_| ()).is_none() && app().times_pasted() == 1);
     app().check_pasteboard(origin("Notes"));
     check!("our own copy is not stored again", titles("").len() == 4);
 
@@ -1089,11 +1104,11 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // A title, the pinned ones from row 1 to 6, another title and two more clips.
     const TODAY: isize = PINNED as isize + 1;
     app().open_panel(false);
-    let before = (board.changeCount(), app().pastes());
+    let before = (board.changeCount(), app().times_pasted());
     let hand = pull_row(mtm, 1, 12.0);
     check!("pulling a clip drags it", hand.is_some());
     let Some(hand) = hand else { return };
-    let kept = || is_open() && (board.changeCount(), app().pastes()) == before;
+    let kept = || is_open() && (board.changeCount(), app().times_pasted()) == before;
     check!("without using it", kept());
     check!("this app lets it move", hand.mask(NSDraggingContext::WithinApplication).contains(NSDragOperation::Move));
     // On itself macOS sends it back, which is the same as leaving it there.
@@ -2799,7 +2814,7 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     let types = || board.types().map(|t| t.iter().map(|t| t.to_string()).collect::<Vec<_>>()).unwrap_or_default();
     let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string()).unwrap_or_default();
     let rich = || types().iter().any(|t| t == uti::HTML);
-    let pastes = app().pastes();
+    let pastes = app().times_pasted();
 
     let e = open(0);
     let place = e.window().frame();
@@ -2815,8 +2830,8 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     let silent = app().last_sound() != Some("glass");
     app().apply(Settings { sound: true, sound_name: "glass".into(), ..app().settings() });
     press_in(mtm, e.window(), 36, "\r", command);
-    check!("command-return pastes the new text", app().pastes() == pastes + 1 && pasted() == "Cara Anna, ciao");
-    check!("and confirms it like any other copy", silent && app().last_sound() == Some("glass"));
+    check!("command-return pastes the new text", app().times_pasted() == pastes + 1 && pasted() == "Cara Anna, ciao");
+    check!("without a sound, because it is there to be seen", silent && app().last_sound() != Some("glass"));
     check!("without the old formatting", !rich());
     check!("and closes the window", closed(&e));
     let now = ids();
@@ -2837,11 +2852,11 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().toggle_pin(&[all[0]]);
     let e = open(0);
     write(&e, "!");
-    let before = (pasted(), app().pastes());
+    let before = (pasted(), app().times_pasted());
     press_in(mtm, e.window(), 1, "s", command);
     let kept = clip(all[0]).expect("a clip");
     check!("command-S changes the clip", kept.title == "Cara Anna!" && kept.pinned && ids()[0] == all[0]);
-    check!("and nothing else", closed(&e) && (pasted(), app().pastes()) == before && ids().len() == now.len());
+    check!("and nothing else", closed(&e) && (pasted(), app().times_pasted()) == before && ids().len() == now.len());
     check!("the formatting is gone", !app().store().is_formatted(all[0]).expect("an answer") && !note(&open(0)));
     app().editors().iter().for_each(|e| e.window().close());
     app().toggle_pin(&[all[0]]);
@@ -2904,13 +2919,13 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     let enabled = |title: &str| {
         find::<NSButton>(&contents).iter().find(|b| b.title().to_string() == title).is_some_and(|b| b.isEnabled())
     };
-    let before = (app().pastes(), ids());
+    let before = (app().times_pasted(), ids());
     press_in(mtm, e.window(), 36, "\r", command);
     press_in(mtm, e.window(), 1, "s", command);
     check!("an empty text can only be left", {
         !enabled(tr().paste) && !enabled(tr().save_text) && enabled(tr().cancel) && e.window().isVisible()
     });
-    check!("and does nothing", before == (app().pastes(), ids()));
+    check!("and does nothing", before == (app().times_pasted(), ids()));
 
     // One window for each text, while the history goes on.
     let again = open(0);
@@ -2925,14 +2940,14 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a text is not lost with its clip", closed(&e) && ids().len() == count + 1 && titles("")[0] == "Cara Bea");
 
     app().apply(Settings { paste_directly: false, ..app().settings() });
-    let (count, pastes) = (ids().len(), app().pastes());
+    let (count, pastes) = (ids().len(), app().times_pasted());
     let e = open(0);
     write(&e, ", segreto");
     pause(true);
     press_in(mtm, e.window(), 36, "\r", command);
     check!("in a pause it is only copied", pasted() == "  Cara Bea, segreto" && ids().len() == count);
     pause(false);
-    check!("and pasted only by those who want it", closed(&e) && app().pastes() == pastes);
+    check!("and pasted only by those who want it", closed(&e) && app().times_pasted() == pastes);
     app().apply(Settings::default());
 }
 
@@ -3370,7 +3385,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let same = |a: Option<Vec<String>>, b: &[&str]| a.is_some_and(|a| a == b);
     check!("the menu is for all of them", same(menu, &[tr().copy, tr().one_by_one, tr().pin, &(tr().delete_clips)(3)]));
 
-    let (changes, pastes) = (board.changeCount(), app().pastes());
+    let (changes, pastes) = (board.changeCount(), app().times_pasted());
     enter(none);
     check!("return joins the texts, in the order they were chosen", pasted() == "nota 2\nnota 3\nricco");
     check!("in one item, without a format", {
@@ -3378,7 +3393,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             && !offers(uti::HTML)
             && board.changeCount() == changes + 1
     });
-    check!("and closes the panel without pasting", !is_open() && app().pastes() == pastes);
+    check!("and closes the panel without pasting", !is_open() && app().times_pasted() == pastes);
     app().check_pasteboard(origin("Notes"));
     let after = titles("");
     check!("they are not a new clip", after.len() == before.len());
@@ -3395,11 +3410,11 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     );
     app().apply(Settings { paste_directly: true, ..app().settings() });
     reopen();
-    let pastes = app().pastes();
+    let pastes = app().times_pasted();
     click("nota 4", command);
     click("nota 1", command);
     enter(shift);
-    check!("they are pasted once", app().pastes() == pastes + 1 && pasted() == "nota 4\nnota 1");
+    check!("they are pasted once", app().times_pasted() == pastes + 1 && pasted() == "nota 4\nnota 1");
     app().apply(Settings { paste_directly: false, ..app().settings() });
     reopen();
     click("nota 4", command);
@@ -4007,11 +4022,347 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     down(none);
     let id = app().with_panel(|p| p.selected()).flatten().expect("a clip");
     delete();
-    app().rewrite(id, "uno, cambiato");
+    app().rewrite(Some(id), "uno, cambiato");
     close();
     check!("a changed text is not lost with its clip", there("uno, cambiato") && on_disk().len() == 4);
     close();
     app().delete(&app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect::<Vec<_>>());
+    app().apply(Settings::default());
+}
+
+/// Changes the history from outside, as only a test can. A trigger is a disk that is full.
+fn meddle(dir: &Path, sql: &str) {
+    let done = std::process::Command::new("/usr/bin/sqlite3").arg(dir.join("history.sqlite")).arg(sql).status();
+    assert!(done.is_ok_and(|s| s.success()), "the history can be changed from outside");
+}
+
+/// What the user is told when something does not work.
+fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let none = NSEventModifierFlags::empty();
+    let command = NSEventModifierFlags::Command;
+    let usual = || Settings { position: PanelPosition::Center, ..Settings::default() };
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let refuse = |what: &str| {
+        meddle(dir, &format!("CREATE TRIGGER refuse BEFORE {what} BEGIN SELECT RAISE(ABORT, 'a test'); END"));
+    };
+    let allow = || meddle(dir, "DROP TRIGGER refuse");
+    let open = || {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+    // The lines at the top of the menu of the icon that only say something.
+    let menu = || -> Vec<String> {
+        let all = app().icon_menu().itemArray();
+        all.iter().take_while(|i| !i.isEnabled() && !i.isSeparatorItem()).map(|i| i.title().to_string()).collect()
+    };
+    let said = |what: &str| app().tip().lines().any(|l| l == what);
+    let warns = || app().icon() == MenuIcon::NotSaved;
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    app().close_panel();
+    app().store().clear().expect("cleared");
+    app().apply(usual());
+    ["due", "uno"].into_iter().for_each(text);
+    check!("while all is well nobody says anything", !warns() && menu().is_empty() && app().tip() == "Copylatch");
+
+    // The history cannot be written.
+    let beeps = app().beeps();
+    heard::listen(true);
+    refuse("INSERT ON clips");
+    text("perso");
+    check!("a copy that cannot be saved is a warning", warns() && titles("") == ["uno", "due"]);
+    check!("in the menu and in the tip", menu() == [tr().copy_not_saved] && said(tr().copy_not_saved));
+    check!("it is heard, also with VoiceOver", app().beeps() == beeps + 1 && heard::take() == [tr().copy_not_saved]);
+    heard::listen(false);
+    text("perso anche questo");
+    check!("only once", app().beeps() == beeps + 1 && warns());
+    open();
+    check!("the bottom of the panel says so", footer() == tr().copy_not_saved);
+    pause(true);
+    check!("a pause takes the icon, and nothing else", {
+        app().icon() == MenuIcon::Paused && said(tr().copy_not_saved) && footer() == tr().copy_not_saved
+    });
+    pause(false);
+    allow();
+    text("tre");
+    check!("until a copy is saved", !warns() && menu().is_empty() && footer() != tr().copy_not_saved);
+    app().close_panel();
+
+    // Over the limit.
+    let large = "x".repeat(crate::pasteboard::MAX_BYTES + 1);
+    let too_large = Trouble::TooLarge.text();
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, large.as_bytes()), ("org.nspasteboard.ConcealedType", b"")]]);
+    check!("a large secret is left alone in silence", menu().is_empty());
+    let beeps = app().beeps();
+    text(&large);
+    check!("a copy over the limit is a line in the menu", menu() == [too_large.as_str()] && said(&too_large));
+    check!("not a warning", !warns() && app().beeps() == beeps && too_large.contains("100"));
+    open();
+    check!("the panel says it when it opens", footer() == too_large);
+    open();
+    check!("once", footer() != too_large && !menu().is_empty());
+    text("quattro");
+    check!("and the next copy is the end of it", menu().is_empty());
+    text(&large);
+    check!("with the panel open, it says it right away", footer() == too_large);
+    drop(large);
+    text("cinque");
+
+    // macOS does not take the clip.
+    app().apply(Settings { paste_directly: true, ..usual() });
+    let before = titles("");
+    let refused = |what: &str, keys: &dyn Fn()| {
+        open();
+        app().with_panel(|p| p.select_first());
+        let (beeps, pasted) = (app().beeps(), app().times_pasted());
+        REFUSES.set(true);
+        keys();
+        REFUSES.set(false);
+        check!(format!("{what}, refused by macOS, leaves the panel open"), is_open() && footer() == tr().copy_refused);
+        check!("with a beep and no paste", app().beeps() == beeps + 1 && app().times_pasted() == pasted);
+        check!("and the clips stay where they were", titles("") == before && app().still_to_paste().is_none());
+    };
+    let down = || press(mtm, 125, "\u{F701}", none);
+    refused("a clip", &|| {
+        down();
+        press(mtm, 36, "\r", none);
+    });
+    let extend = || press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift);
+    refused("several clips", &|| {
+        extend();
+        press(mtm, 36, "\r", none);
+    });
+    refused("clips one by one", &|| {
+        extend();
+        press(mtm, 36, "\r", NSEventModifierFlags::Option);
+    });
+    press(mtm, 125, "\u{F701}", none);
+    check!("the next key brings back what was there", footer() != tr().copy_refused);
+
+    // A text that was changed, and could not go anywhere.
+    let edit = || {
+        open();
+        app().with_panel(|p| p.select_first());
+        press(mtm, 14, "e", command);
+        let e = app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change");
+        e.text().setString(ns_string!("una frase lunga"));
+        e
+    };
+    let there = |e: &Editor, why: &str| {
+        let page = e.window().contentView().expect("contents");
+        e.window().isVisible() && e.text().string().to_string() == "una frase lunga" && says(&page, why)
+    };
+    let e = edit();
+    let (beeps, pasted) = (app().beeps(), app().times_pasted());
+    REFUSES.set(true);
+    press_in(mtm, e.window(), 36, "\r", command);
+    REFUSES.set(false);
+    check!("a text that macOS refuses is still in its window, which says why", there(&e, tr().copy_refused));
+    check!("and nothing is pasted", app().beeps() == beeps + 1 && app().times_pasted() == pasted);
+    refuse("UPDATE ON clips");
+    press_in(mtm, e.window(), 1, "s", command);
+    check!("so is one that cannot be saved", there(&e, tr().text_not_saved) && app().beeps() == beeps + 2);
+    allow();
+    press_in(mtm, e.window(), 1, "s", command);
+    check!("then it is saved", !e.window().isVisible() && titles("")[0] == "una frase lunga");
+    drop(e);
+    let count = titles("").len();
+    check!("a text can also be new", app().rewrite(None, "mai copiata") && titles("").len() == count + 1);
+
+    // Without the permission to paste.
+    app().set_may_paste(false);
+    open();
+    let copies = |s: &str| s.starts_with(&format!("↩ {}", tr().key_copy));
+    check!("without the permission the panel promises a copy", copies(&footer()));
+    let offers = |what: &str| {
+        let menu = app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+        items(&menu).iter().any(|i| i.0 == what)
+    };
+    check!("and so does the menu", offers(tr().copy) && !offers(tr().paste));
+    app().with_panel(|p| p.select_first());
+    press(mtm, 14, "e", command);
+    let e = app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change");
+    let button = |title: &str| {
+        let page = e.window().contentView().expect("contents");
+        find::<NSButton>(&page).iter().any(|b| b.title().to_string() == title)
+    };
+    check!("and the button of a text", button(tr().copy) && !button(tr().paste));
+    e.window().close();
+    drop(e);
+    let choose = || {
+        open();
+        press(mtm, 36, "\r", none);
+        spin(mtm, 0.1);
+    };
+    let pasted = app().times_pasted();
+    app().apply(Settings { sound: true, sound_name: "glass".into(), ..app().settings() });
+    choose();
+    check!("a clip is copied, and heard", app().times_pasted() == pasted && app().last_sound() == Some("glass"));
+    check!("the first time the settings explain it", app().prefs().is_some());
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.1);
+    choose();
+    check!("only the first", !is_open() && app().prefs().is_none());
+    app().set_may_paste(true);
+    app().apply(Settings { sound: true, sound_name: "drop".into(), ..app().settings() });
+    choose();
+    check!("one that is pasted is only seen", {
+        app().times_pasted() == pasted + 1 && app().last_sound() == Some("glass")
+    });
+    app().apply(usual());
+
+    // The settings.
+    let on_disk = || Store::open(&dir.join("history.sqlite")).expect("the history").settings().expect("settings");
+    let beeps = app().beeps();
+    refuse("INSERT ON settings");
+    app().apply(Settings { max_mb: 250, ..usual() });
+    check!("settings that cannot be saved are a warning too", warns() && menu() == [tr().settings_not_saved]);
+    app().apply(Settings { max_mb: 500, ..usual() });
+    check!("said once, and used all the same", app().beeps() == beeps + 1 && app().settings().max_mb == 500);
+    allow();
+    text("sei");
+    check!("they are saved as soon as it works", !warns() && menu().is_empty() && on_disk().max_mb == 500);
+    app().apply(usual());
+
+    // A deleted clip.
+    refuse("DELETE ON clips");
+    let secret = "parola d'ordine";
+    text(secret);
+    open();
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 51, "\u{7f}", command);
+    check!("deleting says nothing until the panel closes", !warns());
+    app().close_panel();
+    spin(mtm, 0.05);
+    check!("a deleted clip that is still on the disk is a warning", warns() && menu() == [tr().not_erased]);
+    check!("that never says which one", !app().tip().contains(secret) && !menu()[0].contains(secret));
+    allow();
+    app().purge();
+    check!("until it is erased", !warns() && menu().is_empty());
+
+    // A history that cannot be read is not an empty one.
+    meddle(dir, "ALTER TABLE clips RENAME TO away");
+    open();
+    check!("the panel does not look empty when it cannot read", says(&page(), tr().cannot_open_history));
+    app().close_panel();
+    meddle(dir, "ALTER TABLE away RENAME TO clips");
+    open();
+    check!("and goes on once it can", app().with_panel(|p| p.count()) == Some(titles("").len()));
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().set_damaged();
+    app().open_panel(false);
+    let first = is_open();
+    spin(mtm, 0.05);
+    app().open_panel(false);
+    check!("a damaged one is explained before the panel opens", !first && is_open());
+    app().close_panel();
+
+    // The shortcut belongs to another app.
+    app().open_settings();
+    let prefs = app().prefs().expect("the settings");
+    prefs.select_tab(0);
+    spin(mtm, 0.4);
+    let page = prefs.window().contentView().expect("contents");
+    let note = || {
+        let all = find::<NSTextField>(&page);
+        all.iter().any(|t| t.stringValue().to_string() == tr().shortcut_taken && !t.isHiddenOrHasHiddenAncestor())
+    };
+    let height = || prefs.window().frame().size.height;
+    let before = (note(), height());
+    app().set_shortcut_refused(true);
+    app().shortcut_changed();
+    spin(mtm, 0.4);
+    check!("the settings say that the shortcut is taken", !before.0 && note() && height() > before.1);
+    app().set_shortcut_refused(false);
+    app().shortcut_changed();
+    spin(mtm, 0.4);
+    check!("for as long as it is", !note() && height() == before.1);
+    prefs.window().close();
+    drop((prefs, page));
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+/// Quitting, in any way, does not throw away a text that was changed.
+fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let command = NSEventModifierFlags::Command;
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    ["due", "uno"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let edit = |nth: usize| {
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        (0..nth).for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty()));
+        press(mtm, 14, "e", command);
+        app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change")
+    };
+    let ns = NSApplication::sharedApplication(mtm);
+    // SAFETY: a method of the app, with the type its protocol gives it.
+    let ask = || -> NSApplicationTerminateReply { unsafe { msg_send![app(), applicationShouldTerminate: &*ns] } };
+    let quit = || {
+        spin(mtm, 0.05);
+        QUIT.take()
+    };
+    let discard = |e: &Editor| press_in(mtm, e.window(), 51, "\u{7f}", command);
+    let keep = |e: &Editor| press_in(mtm, e.window(), 53, "\u{1b}", NSEventModifierFlags::empty());
+
+    let (one, two) = (edit(0), edit(1));
+    ask();
+    check!("texts left as they were do not stop anybody", quit() && !one.asks() && !two.asks());
+    [&one, &two].iter().for_each(|e| e.text().setString(ns_string!("cambiato")));
+    check!("quitting waits for the changed ones", ask() == NSApplicationTerminateReply::TerminateLater && !quit());
+    check!("which ask, all of them", one.asks() && two.asks());
+    keep(&one);
+    check!("keeping one keeps them all, and Copylatch", !one.asks() && !two.asks() && !quit());
+    discard(&one);
+    check!("then closing one quits nothing", one.window().isVisible());
+    ask();
+    discard(&one);
+    check!("with one answer it still waits", !one.window().isVisible() && two.asks() && !quit());
+    press_in(mtm, two.window(), 1, "s", command);
+    check!("with the last it quits, and what was saved is there", quit() && titles("") == ["uno", "cambiato"]);
+    drop((one, two));
+    spin(mtm, 0.6);
+
+    // As macOS does it, which stops here until the answer.
+    let e = edit(0);
+    e.text().setString(ns_string!("cambiato ancora"));
+    let keep_soon = || {
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe {
+            let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+            e.performSelector_withObject_afterDelay_inModes(sel!(keepEditing:), None, 0.3, &modes);
+        }
+    };
+    keep_soon();
+    let start = std::time::Instant::now();
+    ns.terminate(None);
+    let waited = start.elapsed().as_secs_f64();
+    check!(format!("macOS waits for the answer: {waited:.1} s"), waited > 0.25 && e.window().isVisible() && !e.asks());
+
+    // An update has already put the new version in place.
+    keep_soon();
+    app().restart();
+    spin(mtm, 0.1);
+    check!("an update asks too, and lets one go on", !quit() && e.window().isVisible() && !e.asks());
+    e.window().close();
+    check!("then it restarts once the text is closed", quit());
+    drop(e);
+    spin(mtm, 0.6);
+
+    let e = edit(0);
+    e.text().setString(ns_string!("cambiato di nuovo"));
+    check!("uninstalling asks before it begins", !app().settle_texts(Leaving::Uninstalling) && e.asks());
+    keep(&e);
+    e.window().close();
+    drop(e);
+    spin(mtm, 0.6);
     app().apply(Settings::default());
 }
 
@@ -4167,11 +4518,11 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.05);
     check!("the button in the preview begins too", !is_open() && paste_all(2) == ["uno", "due"] && left() == 0);
     app().apply(Settings { paste_directly: true, ..app().settings() });
-    let pastes = app().pastes();
+    let pastes = app().times_pasted();
     start(&["uno", "due"], none);
-    check!("the first is pasted right away, if chosen so", app().pastes() == pastes + 1 && left() == 2);
+    check!("the first is pasted right away, if chosen so", app().times_pasted() == pastes + 1 && left() == 2);
     start(&["uno", "due"], command);
-    check!("but not with command", app().pastes() == pastes + 1 && paste_all(2) == ["uno", "due"]);
+    check!("but not with command", app().times_pasted() == pastes + 1 && paste_all(2) == ["uno", "due"]);
     app().apply(Settings { paste_directly: false, ..app().settings() });
 
     // Whatever they are.
@@ -4270,9 +4621,9 @@ fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and then the one before", is("nota 3"));
     down(shift);
     check!("one modifier still down is not letting go", is_open() && is("nota 3"));
-    let pastes = app().pastes();
+    let pastes = app().times_pasted();
     down(none);
-    check!("letting go chooses", !is_open() && pasted().as_deref() == Some("nota 3") && app().pastes() == pastes);
+    check!("letting go chooses", !is_open() && pasted().as_deref() == Some("nota 3") && app().times_pasted() == pastes);
     shortcut(2);
     check!("the clip in use is skipped", is("nota 5"));
     down(none);
@@ -4293,15 +4644,15 @@ fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
     copy(mtm, board, "Safari", &[&[(uti::TEXT, b"ricca"), (uti::HTML, html)]]);
     text("dopo");
     let rich = || board.dataForType(&NSString::from_str(uti::HTML)).is_some_and(|d| d.to_vec() == html);
-    let pastes = app().pastes();
+    let pastes = app().times_pasted();
     shortcut(2);
     down(shift);
     down(none);
-    check!("it also pastes, if asked to, with the formatting", rich() && app().pastes() == pastes + 1);
+    check!("it also pastes, if asked to, with the formatting", rich() && app().times_pasted() == pastes + 1);
     text("ancora dopo");
     shortcut(2);
     press(mtm, 36, "\r", both);
-    check!("return while held is a plain return", !is_open() && rich() && app().pastes() == pastes + 2);
+    check!("return while held is a plain return", !is_open() && rich() && app().times_pasted() == pastes + 2);
 
     // Where it starts.
     fresh(false);
@@ -6355,6 +6706,25 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             look(&[main], "deleted");
         }
         press(mtm, 6, "z", NSEventModifierFlags::Command);
+        for trouble in Trouble::ALL {
+            app().troubles().set(trouble, true);
+            app().with_panel(|p| p.show_notice(&trouble.text(), None));
+            spin(mtm, 0.05);
+            if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+                look(std::slice::from_ref(&main), &format!("trouble-{trouble:?}").to_lowercase());
+                let (width, least) = (main.frame().size.width, main.minSize().width);
+                check!(
+                    format!("{}: {least} points are enough, {trouble:?}", l.name()),
+                    least <= 420.0 && width >= least
+                );
+            }
+            app().troubles().set(trouble, false);
+        }
+        app().with_panel(|p| p.show_notice(tr().copy_refused, None));
+        spin(mtm, 0.05);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            look(&[main], "copy-refused");
+        }
         app().queue().stop();
         // The window of a text is never narrower than its buttons, and may be asking.
         app().apply(Settings { paste_directly: true, ..Settings::default() });
@@ -6367,6 +6737,10 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             spin(mtm, 0.05);
             check!(format!("{} asks before closing a text", l.name()), e.asks());
             look(&[e.window()], "discard");
+            REFUSES.set(true);
+            press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
+            REFUSES.set(false);
+            look(&[e.window()], "refused");
             e.window().close();
         }
 
@@ -6375,6 +6749,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             if let Some(p) = app().prefs() {
                 p.select_tab(tab as isize);
                 if tab == 0 {
+                    app().set_shortcut_refused(true);
+                    p.show_refusal();
                     p.show_not_allowed();
                 }
                 spin(mtm, 0.3);
@@ -6384,6 +6760,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         if let Some(p) = app().prefs() {
             p.window().close();
         }
+        app().set_shortcut_refused(false);
         app().apply(Settings::default());
 
         for place in [None, Some(Place::trusting(Path::new("/Applications/Copylatch.app"), ""))] {
@@ -6402,8 +6779,19 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             (question.alert.clone(), "uninstall"),
             (crate::app::clear_question(mtm), "clear"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
-            (by_hand(tr().not_all_deleted), "uninstall-left"),
+            (uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error")), "uninstall-left"),
+            (uninstall::by_hand(mtm, tr().history_damaged, tr().history_damaged_detail), "history-damaged"),
         ];
+        // With one button there is nothing to choose, and any key will do.
+        for (alert, name) in [
+            (crate::app::cannot_open(mtm, "disk I/O error"), "cannot-open"),
+            (crate::app::settings_alert(mtm), "settings-not-saved"),
+        ] {
+            let window = shown(mtm, &alert);
+            spin(mtm, 0.1);
+            look(std::slice::from_ref(&window), name);
+            window.orderOut(None);
+        }
         for (alert, name) in alerts {
             let window = shown(mtm, &alert);
             spin(mtm, 0.1);
@@ -6572,6 +6960,14 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
                 format!("screenshot: question, {name}"),
                 shoot(&[e.window()], &dir.join(format!("edit-{name}-question.png")))
             );
+            REFUSES.set(true);
+            press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
+            REFUSES.set(false);
+            spin(mtm, 0.1);
+            check!(
+                format!("screenshot: refused, {name}"),
+                shoot(&[e.window()], &dir.join(format!("edit-{name}-refused.png")))
+            );
             e.window().close();
         }
         spin(mtm, 0.2);
@@ -6717,7 +7113,8 @@ fn footers(mtm: MainThreadMarker, dir: &Path) {
         NSApplication::sharedApplication(mtm).setAppearance(look.as_deref());
         app().open_panel(false);
         let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
-        for state in ["rest", "hover", "pressed", "paused", "next-copy"] {
+        for state in ["rest", "hover", "pressed", "paused", "next-copy", "not-saved"] {
+            app().troubles().set(Trouble::Copy, state == "not-saved");
             point(&all[0], state == "hover" || state == "pressed");
             all[0].highlight(state == "pressed");
             app().pause_until(match state {
@@ -6730,6 +7127,7 @@ fn footers(mtm: MainThreadMarker, dir: &Path) {
             let path = dir.join(format!("buttons-{name}-{state}.png"));
             check!(format!("screenshot: buttons, {state}, {name}"), shoot(&[window], &path));
         }
+        app().troubles().set(Trouble::Copy, false);
         pause(false);
         app().close_panel();
         spin(mtm, 0.2);

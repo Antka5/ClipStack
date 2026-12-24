@@ -126,7 +126,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Kurzbefehl",
     shortcut_tip: "Klicke und drücke dann den neuen Kurzbefehl",
     press_keys: "Tasten drücken\u{a0}…",
-    shortcut_taken: "Dieser Kurzbefehl wird bereits verwendet",
+    shortcut_taken: "Dieser Tastaturkurzbefehl wird bereits verwendet. Wähle einen anderen.",
     open: "Öffnen",
     at_pointer: "Am Mauszeiger",
     under_icon: "Unter dem Menüleistensymbol",
@@ -232,6 +232,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Beende Copylatch und lege es im Finder in den Papierkorb. Verlauf und Einstellungen liegen in einem eigenen Ordner: Lege auch ihn in den Papierkorb, wenn du sie nicht behalten möchtest.",
     show_folder: "Ordner zeigen",
     not_all_deleted: "Copylatch liegt im Papierkorb, aber nicht alle Daten wurden gelöscht",
+    left_detail: "Lege diesen Ordner in den Papierkorb, um den Rest zu löschen.",
 
     software_update: "Softwareupdate",
     new_version: "Eine neue Version von Copylatch ist verfügbar",
@@ -254,4 +255,15 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
+
+    copy_not_saved: "Letzte Kopie wurde nicht gesichert",
+    copy_too_large: |size| format!("Letzte Kopie nicht gesichert: über {size}"),
+    not_erased: "Gelöschtes Element ist noch auf dem Volume",
+    settings_not_saved: "Einstellungen wurden nicht gesichert",
+    settings_not_saved_detail: "Sie gelten, bis du Copylatch beendest. Copylatch versucht weiter, sie zu sichern. Stelle sicher, dass dein Volume nicht voll ist.",
+    copy_refused: "macOS hat diese Kopie nicht angenommen",
+    text_not_saved: "Der Text wurde nicht gesichert",
+    history_damaged: "Der Verlauf war beschädigt",
+    history_damaged_detail: "Copylatch hat einen neuen begonnen. Die alte Datei liegt noch in ihrem Ordner.",
+    cannot_open_detail: "Copylatch muss beendet werden. Stelle sicher, dass dein Volume nicht voll ist, und öffne es dann erneut.",
 };

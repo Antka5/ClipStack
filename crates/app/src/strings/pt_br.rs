@@ -124,7 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Atalho",
     shortcut_tip: "Clique e pressione o novo atalho",
     press_keys: "Pressione as teclas…",
-    shortcut_taken: "Este atalho já está em uso",
+    shortcut_taken: "Este atalho já está em uso. Escolha outro.",
     open: "Abrir",
     at_pointer: "Junto ao cursor",
     under_icon: "Abaixo do ícone na barra de menus",
@@ -230,6 +230,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Encerre o Copylatch e mova-o para o Lixo pelo Finder. O histórico e os ajustes ficam em uma pasta separada: mova-a também para o Lixo se não quiser mantê-los.",
     show_folder: "Mostrar pasta",
     not_all_deleted: "O Copylatch está no Lixo, mas nem todos os dados foram apagados",
+    left_detail: "Mova esta pasta para o Lixo para apagar o restante.",
 
     software_update: "Atualização de Software",
     new_version: "Há uma nova versão do Copylatch",
@@ -252,4 +253,15 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "A resposta do GitHub não é válida.",
     not_genuine: "O arquivo baixado não é uma atualização autêntica do Copylatch, por isso foi apagado.",
     cannot_replace: "O macOS não permitiu que o Copylatch substituísse a si mesmo.",
+
+    copy_not_saved: "A última cópia não foi salva",
+    copy_too_large: |size| format!("Última cópia não salva: mais de {size}"),
+    not_erased: "Um item apagado ainda está no disco",
+    settings_not_saved: "Os ajustes não foram salvos",
+    settings_not_saved_detail: "Eles valem até você encerrar o Copylatch, que continuará tentando salvá-los. Verifique se o disco não está cheio.",
+    copy_refused: "O macOS não aceitou esta cópia",
+    text_not_saved: "O texto não foi salvo",
+    history_damaged: "O histórico estava danificado",
+    history_damaged_detail: "O Copylatch começou um novo. O arquivo antigo ainda está na pasta dele.",
+    cannot_open_detail: "O Copylatch precisa encerrar. Verifique se o disco não está cheio e abra-o novamente.",
 };

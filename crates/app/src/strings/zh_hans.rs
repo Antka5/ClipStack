@@ -124,7 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "快捷键",
     shortcut_tip: "点按，然后按下新的快捷键",
     press_keys: "请按下按键…",
-    shortcut_taken: "此快捷键已被占用",
+    shortcut_taken: "此快捷键已被占用。请选择其他快捷键。",
     open: "打开位置",
     at_pointer: "鼠标指针处",
     under_icon: "菜单栏图标下方",
@@ -230,6 +230,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "请退出 Copylatch，然后在访达中将它移到废纸篓。历史记录和设置存放在单独的文件夹中：如果不想保留，请将该文件夹也移到废纸篓。",
     show_folder: "显示文件夹",
     not_all_deleted: "Copylatch 已移到废纸篓，但部分数据未能删除",
+    left_detail: "要删除其余数据，请将此文件夹移到废纸篓。",
 
     software_update: "软件更新",
     new_version: "Copylatch 有新版本可用",
@@ -252,4 +253,15 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "GitHub 的响应无效。",
     not_genuine: "下载的文件不是正版 Copylatch 更新，因此已被删除。",
     cannot_replace: "macOS 不允许 Copylatch 替换自身。",
+
+    copy_not_saved: "上次拷贝未能存储",
+    copy_too_large: |size| format!("上次拷贝未存储：超过 {size}"),
+    not_erased: "已删除的项目仍在磁盘上",
+    settings_not_saved: "设置未能存储",
+    settings_not_saved_detail: "在退出 Copylatch 之前仍然有效，Copylatch 会继续尝试存储。请确认磁盘未满。",
+    copy_refused: "macOS 未接受此拷贝",
+    text_not_saved: "文本未能存储",
+    history_damaged: "历史记录已损坏",
+    history_damaged_detail: "Copylatch 已新建历史记录。旧文件仍在其文件夹中。",
+    cannot_open_detail: "Copylatch 需要退出。请确认磁盘未满，然后重新打开。",
 };

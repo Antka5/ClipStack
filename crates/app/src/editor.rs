@@ -6,6 +6,7 @@ use crate::panel::fit;
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, Sizes, rect};
+use crate::voice;
 use copylatch_core::Tint;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -13,8 +14,8 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSFont, NSPanel, NSStackView, NSStackViewGravity, NSTextDelegate, NSTextView,
-    NSTextViewDelegate, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+    NSFloatingWindowLevel, NSFont, NSPanel, NSScrollView, NSStackView, NSStackViewGravity, NSTextDelegate, NSTextField,
+    NSTextView, NSTextViewDelegate, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRange, NSRect, NSSize, NSString, ns_string};
 use std::cell::{Cell, OnceCell};
@@ -53,13 +54,17 @@ define_class!(
 
 pub struct Ivars {
     window: Retained<EditorPanel>,
-    clip: i64,
+    /// The clip it comes from. Nothing for a new text.
+    clip: Option<i64>,
     text: OnceCell<Retained<NSTextView>>,
     /// To tell whether anything changed.
     before: Retained<NSString>,
     /// What can be done, or else the question before throwing the changes away.
     choices: Retained<NSStackView>,
     question: Retained<NSStackView>,
+    scroll: OnceCell<Retained<NSScrollView>>,
+    /// Over the buttons: what would be lost, or why the text is still here.
+    note: Retained<NSTextField>,
     /// Without a text there is nothing to save or to use.
     needs_text: OnceCell<[Retained<NSButton>; 2]>,
     closed: Cell<bool>,
@@ -78,6 +83,13 @@ define_class!(
     unsafe impl NSWindowDelegate for Editor {
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, _: &NSWindow) -> bool { self.may_close() }
+
+        /// Back from System Settings: the permission to paste may have changed.
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, _: &NSNotification) {
+            app().look_at_permission();
+            self.name_buttons();
+        }
 
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _: &NSNotification) {
@@ -100,10 +112,10 @@ define_class!(
 
     impl Editor {
         #[unsafe(method(useText:))]
-        fn use_action(&self, _: Option<&AnyObject>) { self.use_text() }
+        fn use_action(&self, _: Option<&AnyObject>) { self.use_text(); }
 
         #[unsafe(method(saveText:))]
-        fn save_action(&self, _: Option<&AnyObject>) { self.save() }
+        fn save_action(&self, _: Option<&AnyObject>) { self.save(); }
 
         #[unsafe(method(cancelText:))]
         fn cancel_action(&self, _: Option<&AnyObject>) { self.cancel() }
@@ -118,10 +130,10 @@ define_class!(
 
 impl Editor {
     /// Opens where the panel is, given its frame, inside `area`. `formatted` texts
-    /// stay so only as long as nobody changes them.
+    /// stay so only as long as nobody changes them. Without a `clip` the text is new.
     pub fn new(
         mtm: MainThreadMarker,
-        clip: i64,
+        clip: Option<i64>,
         text: &str,
         formatted: bool,
         panel: NSRect,
@@ -149,6 +161,8 @@ impl Editor {
             before: NSString::from_str(text),
             choices: NSStackView::new(mtm),
             question: NSStackView::new(mtm),
+            scroll: OnceCell::new(),
+            note: views::label(mtm, "", 11.0, &NSColor::secondaryLabelColor()),
             needs_text: OnceCell::new(),
             closed: Cell::new(false),
         });
@@ -165,7 +179,7 @@ impl Editor {
         let font = NSFont::systemFontOfSize(13.0 * Sizes::chosen().scale);
 
         let save = self.button(tr().save_text, "⌘S", sel!(saveText:));
-        let name = if app().settings().paste_directly { tr().paste } else { tr().copy };
+        let name = if app().pastes() { tr().paste } else { tr().copy };
         let choose = self.button(name, "⌘↩", sel!(useText:));
         let cancel = self.button(tr().cancel, "⎋", sel!(cancelText:));
         let discard = self.button(tr().discard, "⌘⌫", sel!(discardText:));
@@ -209,13 +223,14 @@ impl Editor {
             page.addSubview(bar);
         }
         v.question.setHidden(true);
+        // Labels keep a margin of two points for themselves.
+        v.note.setFrame(rect(PAD - 2.0, BAR - 2.0, width - 2.0 * PAD + 4.0, 16.0));
+        v.note.setAutoresizingMask(Follow::ViewWidthSizable);
         if formatted {
-            let note = views::label(mtm, tr().edit_note, 11.0, &NSColor::secondaryLabelColor());
-            // Labels keep a margin of two points for themselves.
-            note.setFrame(rect(PAD - 2.0, BAR - 2.0, width - 2.0 * PAD + 4.0, 16.0));
-            note.setAutoresizingMask(Follow::ViewWidthSizable);
-            page.addSubview(&note);
+            v.note.setStringValue(&NSString::from_str(tr().edit_note));
         }
+        v.note.setHidden(!formatted);
+        page.addSubview(&v.note);
 
         if let Some(t) = scroll.documentView().and_then(|d| d.downcast::<NSTextView>().ok()) {
             t.setRichText(false);
@@ -241,6 +256,8 @@ impl Editor {
             t.setDelegate(Some(ProtocolObject::from_ref(self)));
             let _ = v.text.set(t);
         }
+
+        let _ = v.scroll.set(scroll);
 
         w.setTitle(&NSString::from_str(tr().edit_text));
         // Above the window the user is working in, also when that is full screen.
@@ -272,7 +289,7 @@ impl Editor {
         v.window.makeFirstResponder(v.text.get().map(|t| t.as_super().as_super().as_super()));
     }
 
-    pub fn clip(&self) -> i64 {
+    pub fn clip(&self) -> Option<i64> {
         self.ivars().clip
     }
 
@@ -292,14 +309,14 @@ impl Editor {
         self.ivars().text.get().map(|t| t.string()).unwrap_or_default()
     }
 
-    fn is_changed(&self) -> bool {
+    pub fn is_changed(&self) -> bool {
         !self.now().isEqualToString(&self.ivars().before)
     }
 
     /// The text to use in place of the clip. Nothing when the clip itself will do,
-    /// which has its formatting too, unless it was deleted in the meantime.
+    /// which has its formatting too, unless it was deleted in the meantime or never was.
     fn other_text(&self) -> Option<String> {
-        let there = || matches!(app().store().clip(self.clip()), Ok(Some(_)));
+        let there = || self.clip().is_some_and(|id| matches!(app().store().clip(id), Ok(Some(_))));
         (self.is_changed() || !there()).then(|| self.now().to_string())
     }
 
@@ -314,27 +331,54 @@ impl Editor {
         self.ivars().needs_text.get().into_iter().flatten().for_each(|b| b.setEnabled(some));
     }
 
-    fn use_text(&self) {
-        if self.is_blank() {
-            return;
-        }
-        let text = self.other_text();
-        // First, so that the app in use has the keyboard back by the time of the paste.
-        self.ivars().window.close();
-        match text {
-            Some(text) => app().use_text(self.clip(), &text),
-            None => app().use_clip(self.clip(), false, true),
+    /// The button does what choosing a clip in the panel would.
+    fn name_buttons(&self) {
+        if let Some([_, choose]) = self.ivars().needs_text.get() {
+            choose.setTitle(&NSString::from_str(if app().pastes() { tr().paste } else { tr().copy }));
         }
     }
 
-    fn save(&self) {
+    /// The window closes only once the text is somewhere else. Returns whether it is.
+    fn use_text(&self) -> bool {
         if self.is_blank() {
-            return;
+            return false;
         }
-        if let Some(text) = self.other_text() {
-            app().rewrite(self.clip(), &text);
+        // Nothing is pasted before the next turn of the loop: by then the window is gone
+        // and the app in use has the keyboard back.
+        let used = match (self.other_text(), self.clip()) {
+            (None, Some(id)) => app().use_clip(id, false, true),
+            (text, id) => app().use_text(id, &text.unwrap_or_default()),
+        };
+        self.leave_if(used, tr().copy_refused)
+    }
+
+    /// The same.
+    fn save(&self) -> bool {
+        if self.is_blank() {
+            return false;
         }
-        self.ivars().window.close();
+        let saved = self.other_text().is_none_or(|text| app().rewrite(self.clip(), &text));
+        self.leave_if(saved, tr().text_not_saved)
+    }
+
+    /// Closes the window, or says why it is still here.
+    fn leave_if(&self, done: bool, why: &str) -> bool {
+        if done {
+            self.ivars().window.close();
+            return true;
+        }
+        app().beep();
+        self.ask(false);
+        let v = self.ivars();
+        if let Some(scroll) = v.scroll.get().filter(|_| v.note.isHidden()) {
+            let f = scroll.frame();
+            scroll.setFrame(rect(f.origin.x, f.origin.y + NOTE, f.size.width, f.size.height - NOTE));
+            v.note.setHidden(false);
+        }
+        v.note.setTextColor(Some(&NSColor::labelColor()));
+        v.note.setStringValue(&NSString::from_str(why));
+        voice::say(|| why.into());
+        false
     }
 
     fn cancel(&self) {
@@ -357,9 +401,15 @@ impl Editor {
         !self.ivars().question.isHidden()
     }
 
-    fn ask(&self, asking: bool) {
+    /// Shows the question, or takes it away: then the text stays, and so does Copylatch
+    /// if it was about to quit.
+    pub fn ask(&self, asking: bool) {
+        let before = self.is_asking();
         self.ivars().choices.setHidden(asking);
         self.ivars().question.setHidden(!asking);
+        if before && !asking {
+            app().kept_editing();
+        }
     }
 
     // MARK: Keyboard
@@ -379,14 +429,14 @@ impl Editor {
         match event.keyCode() {
             53 if self.is_asking() => self.ask(false),
             53 => self.cancel(),
-            36 | 76 if command => self.use_text(),
+            36 | 76 if command => _ = self.use_text(),
             36 | 76 if self.is_asking() => self.ask(false),
             // The keys that delete a clip in the panel. In the text they delete a line.
             51 if command && self.is_asking() => self.ivars().window.close(),
             code if command => {
                 let typed = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
                 match system::shortcut_key(code, typed.unwrap_or_default(), shift).as_str() {
-                    "s" => self.save(),
+                    "s" => _ = self.save(),
                     "w" => self.cancel(),
                     key => return views::edit_key(text, key, shift),
                 }

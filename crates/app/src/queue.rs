@@ -143,14 +143,15 @@ impl Queue {
         app().queue_changed();
     }
 
-    /// Puts a clip on the pasteboard. False if it is not in the history any more.
+    /// Puts a clip on the pasteboard. False if it is not in the history any more, or if
+    /// macOS does not take it.
     fn promise(&self, clip: i64, plain: bool, past: Past, tries: u32) -> bool {
         let reps = app().contents(clip);
         if reps.is_empty() {
             return false;
         }
         let promise = |item| Promise::new(app().main_thread(), Source { clip, plain, item });
-        let (count, promises) = pasteboard::promise(app().board(), &reps, plain, promise);
+        let Some((count, promises)) = pasteboard::promise(app().board(), &reps, plain, promise) else { return false };
         app().wrote(count);
         let turn = Turn { clip, plain, past, count, promises, asked: None, tries, last: false };
         // Only now, or the pasteboard would still have the promises of the one before.

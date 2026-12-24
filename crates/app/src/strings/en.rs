@@ -161,7 +161,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Shortcut",
     shortcut_tip: "Click, then press the new shortcut",
     press_keys: "Press the keys…",
-    shortcut_taken: "This shortcut is already in use",
+    shortcut_taken: "This shortcut is already in use. Choose another one.",
     open: "Open",
     at_pointer: "At the mouse pointer",
     under_icon: "Under the menu bar icon",
@@ -268,7 +268,7 @@ pub const STRINGS: Strings = Strings {
     uninstall: "Uninstall Copylatch…",
 
     // The question before uninstalling: two of these have a check box, and "Uninstall"
-    // is a button. The last four are for when something goes wrong.
+    // is a button. The last five are for when something goes wrong.
     uninstall_question: "Uninstall Copylatch?",
     uninstall_detail: "Copylatch moves to the Trash, no longer opens at login and gives up its permission to paste. What you delete cannot be recovered. What you keep is there if you install Copylatch again.",
     delete_history: "Delete the history, pinned clips too",
@@ -278,6 +278,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Quit Copylatch and move it to the Trash in Finder. Its history and settings are in a folder of their own: move that to the Trash too, unless you want to keep them.",
     show_folder: "Show Folder",
     not_all_deleted: "Copylatch is in the Trash, but not all of its data was deleted",
+    left_detail: "Move this folder to the Trash to delete the rest.",
 
     // The window with a new version. Its three buttons share one line.
     software_update: "Software Update",
@@ -302,4 +303,21 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "The answer from GitHub is not valid.",
     not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
     cannot_replace: "macOS did not let Copylatch replace itself.",
+
+    // What did not work. The first four are the first line of the menu of the icon, and are
+    // at the bottom of the panel, with little room. "Last copy" is the last thing copied.
+    copy_not_saved: "The last copy was not saved",
+    copy_too_large: |size| format!("The last copy was not saved: over {size}"),
+    not_erased: "A deleted clip is still on the disk",
+    settings_not_saved: "The settings were not saved",
+    // Under "The settings were not saved", in a window. "They" are the settings.
+    settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
+    // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
+    copy_refused: "macOS did not accept this copy",
+    text_not_saved: "The text was not saved",
+    // When Copylatch opens. The first has the button "Show Folder", the last one goes under
+    // "Copylatch cannot open its history".
+    history_damaged: "The history was damaged",
+    history_damaged_detail: "Copylatch started a new one. The old file is still in its folder.",
+    cannot_open_detail: "Copylatch has to quit. Make sure your disk is not full, then open it again.",
 };

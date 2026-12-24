@@ -223,6 +223,7 @@ pub struct Strings {
     pub by_hand_detail: &'static str,
     pub show_folder: &'static str,
     pub not_all_deleted: &'static str,
+    pub left_detail: &'static str,
 
     pub software_update: &'static str,
     pub new_version: &'static str,
@@ -245,6 +246,17 @@ pub struct Strings {
     pub bad_answer: &'static str,
     pub not_genuine: &'static str,
     pub cannot_replace: &'static str,
+
+    pub copy_not_saved: &'static str,
+    pub copy_too_large: fn(&str) -> String,
+    pub not_erased: &'static str,
+    pub settings_not_saved: &'static str,
+    pub settings_not_saved_detail: &'static str,
+    pub copy_refused: &'static str,
+    pub text_not_saved: &'static str,
+    pub history_damaged: &'static str,
+    pub history_damaged_detail: &'static str,
+    pub cannot_open_detail: &'static str,
 }
 
 pub struct SoundNames {

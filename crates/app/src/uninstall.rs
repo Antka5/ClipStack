@@ -4,7 +4,7 @@
 //! app is in the Trash, so that comes before. Data goes only once the app is in the
 //! Trash: until then something can still fail, and nothing must be lost for that.
 
-use crate::app::{add_answers, app, come_forward};
+use crate::app::{Leaving, add_answers, app, come_forward, in_front_while};
 use crate::strings::tr;
 use crate::{login, system, update};
 use copylatch_core::Keep;
@@ -24,6 +24,9 @@ pub fn start() {
     let bundle = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
     if !update::movable(&bundle) {
         return explain(tr().uninstall_by_hand, tr().by_hand_detail);
+    }
+    if !app().settle_texts(Leaving::Uninstalling) {
+        return;
     }
     let mtm = app().main_thread();
     let Some(keep) = Question::new(mtm).ask() else { return };
@@ -47,7 +50,7 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
         }
     })?;
     if let Err(why) = app().erase(keep) {
-        explain(tr().not_all_deleted, &why);
+        explain(tr().not_all_deleted, &left(&why));
     }
     if let Some(id) = id {
         clean_up(&id, std::process::id(), keep);
@@ -107,15 +110,19 @@ impl Question {
     }
 }
 
-/// Says what the user has to do by hand, and shows where.
-fn explain(title: &str, detail: &str) {
+/// What to do with the data that is still there, and why it is.
+pub fn left(why: &str) -> String {
+    format!("{}\n({why})", tr().left_detail)
+}
+
+/// Says what the user has to do by hand, or may want to, and shows where.
+pub fn explain(title: &str, detail: &str) {
     if !app().live() {
         return;
     }
     let mtm = app().main_thread();
     let alert = by_hand(mtm, title, detail);
-    come_forward(mtm);
-    if alert.runModal() == NSAlertFirstButtonReturn {
+    if in_front_while(mtm, || alert.runModal()) == NSAlertFirstButtonReturn {
         let folder = NSURL::fileURLWithPath(&NSString::from_str(&app().dir().to_string_lossy()));
         NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[folder]));
     }

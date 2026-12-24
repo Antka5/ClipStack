@@ -6,6 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
+use crate::trouble::Trouble;
 use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, Sizes, rect};
 use crate::voice;
 use block2::RcBlock;
@@ -15,7 +16,7 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlStateValueOff,
+    NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate,
     NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
@@ -346,6 +347,8 @@ pub struct Ivars {
     table: Retained<HoverTable>,
     search: Retained<NSSearchField>,
     empty: Retained<NSTextField>,
+    /// The history could be read the last time.
+    readable: Cell<bool>,
     hint: Retained<NSTextField>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
@@ -611,7 +614,13 @@ define_class!(
         fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
 
         #[unsafe(method(copyImageText:))]
-        fn copy_image_text(&self, _: Option<&AnyObject>) { self.act(|id| app().copy_image_text(id)) }
+        fn copy_image_text(&self, _: Option<&AnyObject>) {
+            self.act(|id| {
+                if !app().copy_image_text(id) {
+                    app().beep();
+                }
+            });
+        }
 
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.pin() }
@@ -668,7 +677,7 @@ fn is_about_search(news: &NSNotification) -> bool {
 /// The most useful keys and what they do.
 fn keys() -> String {
     let t = tr();
-    let choose = if app().settings().paste_directly { t.key_paste } else { t.key_copy };
+    let choose = if app().pastes() { t.key_paste } else { t.key_copy };
     format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
 }
 
@@ -720,6 +729,7 @@ impl Panel {
             table: HoverTable::new(mtm),
             search: NSSearchField::new(mtm),
             empty: views::label(mtm, "", 13.0, &soft),
+            readable: Cell::new(true),
             hint: views::label(mtm, "", 11.0, &soft),
             notice: RefCell::default(),
             notice_button: OnceCell::new(),
@@ -913,14 +923,16 @@ impl Panel {
         let t = tr();
         let left = (t.still_to_paste)(100);
         let texts = [&keys(), t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
-        let footer = texts.map(|s| {
+        let troubles = Trouble::ALL.map(Trouble::text);
+        let texts = texts.into_iter().map(|s| s as &str).chain(troubles.iter().map(String::as_str));
+        let footer = texts.chain([t.copy_refused]).map(|s| {
             v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
         let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
         self.end_notice();
-        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
+        let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.header + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, TOP + shortest + FOOTER + MARGIN));
@@ -1065,10 +1077,13 @@ impl Panel {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
+        let mut readable = true;
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
+            readable = false;
             Vec::new()
         });
+        v.readable.set(readable);
         let deleted = app().deleted();
         rows.retain(|r| !deleted.contains(&r.id));
         *v.entries.borrow_mut() = sections(&rows, system::now());
@@ -1143,6 +1158,8 @@ impl Panel {
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
         let text = match (none, searching) {
             (false, _) => "",
+            // Not the same as an empty one, which would seem to have lost everything.
+            _ if !v.readable.get() => tr().cannot_open_history,
             (true, true) => tr().no_results,
             (true, false) => tr().nothing_yet,
         };
@@ -1156,7 +1173,9 @@ impl Panel {
         let text = app().paused_text();
         let paused = text.is_some();
         let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
-        let hint = notice.or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
+        // What is broken comes before what is only going on.
+        let fault = || app().troubles().fault().map(Trouble::text);
+        let hint = notice.or_else(fault).or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
         v.hint.setStringValue(&NSString::from_str(&hint));
         let width = self.lay_notice();
         if let Some(b) = v.pause.get() {
@@ -2079,9 +2098,7 @@ impl Panel {
         if !chosen.is_empty() && !f(&chosen) {
             // It says why, but maybe it was not there yet.
             self.update_preview();
-            if app().live() {
-                NSBeep();
-            }
+            app().beep();
         }
     }
 
@@ -2205,7 +2222,7 @@ impl Panel {
         let add = |title: &str, action| self.add_action(menu, title, action);
         let sum = app().sum(chosen);
         if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
-            if app().settings().paste_directly {
+            if app().pastes() {
                 add(tr().paste, sel!(pasteClip:));
             }
             add(tr().copy, sel!(copyClip:));
@@ -2222,7 +2239,7 @@ impl Panel {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| self.add_action(menu, title, action);
         let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
-        if app().settings().paste_directly {
+        if app().pastes() {
             add(tr().paste, sel!(pasteClip:));
             if formatted {
                 add(tr().paste_plain, sel!(pastePlain:));

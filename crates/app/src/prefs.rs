@@ -213,6 +213,7 @@ impl Recorder {
         self.ivars().set(false);
         app().set_hotkey_enabled(true);
         self.describe();
+        app().shortcut_changed();
     }
 
     fn record(&self, event: &NSEvent) -> bool {
@@ -250,6 +251,8 @@ pub struct Ivars {
     window: Retained<NSWindow>,
     ignored: Retained<NSTableView>,
     usage: Retained<NSTextField>,
+    /// Under the shortcut, for as long as another app has it.
+    taken: Retained<NSTextField>,
     places: OnceCell<Retained<NSPopUpButton>>,
     /// Where the panel was left, to go back to it after trying the other places.
     spot: Cell<Option<(u32, u32)>>,
@@ -380,6 +383,7 @@ impl Prefs {
             sample_height,
             ignored: NSTableView::new(mtm),
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
+            taken: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             places: OnceCell::new(),
             spot: Cell::default(),
             reset: OnceCell::new(),
@@ -402,11 +406,11 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
-    /// Chooses the page about the app, wherever it is among the others.
-    pub fn turn_to_about(&self) {
+    /// Chooses a page by its name, wherever it is among the others.
+    pub fn turn_to(&self, page: &str) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let about = NSString::from_str(tr().about);
-        if let Some(page) = tabs.tabViewItems().iter().position(|t| t.label() == about) {
+        let name = NSString::from_str(page);
+        if let Some(page) = tabs.tabViewItems().iter().position(|t| t.label() == name) {
             tabs.setSelectedTabViewItemIndex(page as NSInteger);
         }
     }
@@ -451,13 +455,19 @@ impl Prefs {
             sounds.setEnabled(s.sound);
         }
         self.show_sample();
-        self.fit(0);
+        self.show_refusal();
         self.fit(1);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
     }
 
-    /// Some pages change height: the first one when it has a permission to
+    /// Whether another app has the shortcut.
+    pub fn show_refusal(&self) {
+        self.ivars().taken.setHidden(!app().shortcut_refused());
+        self.fit(0);
+    }
+
+    /// Some pages change height: the first one when it has something to
     /// explain, the second one with the lines of its sample.
     fn fit(&self, page: usize) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
@@ -564,6 +574,10 @@ impl Prefs {
         let language = self.popup(Field::Language, &names, strings::choice().map_or(0, |l| l as usize + 1));
         let recorder = Recorder::new(mtm);
         let v = self.ivars();
+        v.taken.setStringValue(&NSString::from_str(tr().shortcut_taken));
+        style_note(&v.taken, 250.0);
+        v.taken.setHidden(true);
+        let shortcut = self.column(&[&recorder, &v.taken]);
         let places = self.popup(
             Field::Position,
             &[tr().at_pointer.into(), tr().under_icon.into(), tr().in_the_middle.into()],
@@ -606,7 +620,7 @@ impl Prefs {
         file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
         self.page(&[
             (tr().language, &language),
-            (tr().shortcut, &recorder),
+            (tr().shortcut, &shortcut),
             (tr().open, &position),
             (tr().on_selection, &pasting),
             (tr().on_copy, &flash),
