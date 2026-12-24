@@ -553,7 +553,7 @@ define_class!(
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
                 // On one of the chosen ones, a click is for all of them.
-                if self.is_chosen(id) {
+                if self.order(id).is_some() {
                     return self.choose(|ids| app().use_clips(ids, false, true));
                 }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
@@ -1434,7 +1434,7 @@ impl Panel {
         let Some(id) = clip.filter(|_| picks) else { return false };
         self.stop_naming(true);
         // Selected by the mouse that came to click it, it has not been chosen yet.
-        let already = self.is_chosen(id);
+        let already = self.order(id).is_some();
         let mut chosen = self.chosen();
         chosen.retain(|c| *c != id);
         if !already {
@@ -1489,10 +1489,6 @@ impl Panel {
         if !self.ivars().chosen.take().is_empty() {
             self.number_rows();
         }
-    }
-
-    fn is_chosen(&self, id: i64) -> bool {
-        self.ivars().chosen.borrow().contains(&id)
     }
 
     /// The place of a clip among the chosen ones, from 1.
@@ -2371,7 +2367,7 @@ impl Panel {
 
     /// The same as a click on a clip.
     pub fn press(&self, id: i64) -> bool {
-        if self.is_chosen(id) {
+        if self.order(id).is_some() {
             self.soon(sel!(pasteClip:), 0.0);
             return true;
         }

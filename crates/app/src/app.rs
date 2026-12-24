@@ -716,10 +716,12 @@ impl App {
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
     }
 
-    /// Whether pasting it as plain text would make a difference.
+    /// Whether pasting it as plain text would make a difference. Not without a plain text
+    /// of its own: then the format is all there is, and it is pasted as it is.
     pub fn has_format(&self, clip: &Clip) -> bool {
         matches!(clip.kind, Kind::Text | Kind::Link)
             && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
+            && check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0) > 0
     }
 
     /// Opens a text in a window of its own, where the panel was.

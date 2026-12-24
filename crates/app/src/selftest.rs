@@ -3790,6 +3790,20 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     [0, 1, 2].iter().for_each(|_| down(shift));
     enter(none);
     check!("a text without a plain one gets it", pasted() == "solo HTML\nsolo RTF\naltro");
+    reopen();
+    // Whether the menu and the preview of a row offer it, for a clip with a format.
+    let plain = |row: isize| {
+        let menu = app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+        let id = app().with_panel(|p| p.selected()).flatten().expect("a clip");
+        let in_menu = menu.itemArray().iter().any(|i| i.title().to_string() == tr().copy_plain);
+        let formatted = app().store().is_formatted(id).expect("an answer");
+        (formatted, in_menu, offered().iter().any(|b| b == tr().copy_plain))
+    };
+    check!("alone, one with only HTML is not offered as plain text", plain(1) == (true, false, false));
+    check!("one with only RTF is, because macOS adds the text", plain(2) == (true, true, true));
+    enter(shift);
+    check!("and has no format then", pasted() == "solo RTF" && !offers(uti::RTF));
+    app().close_panel();
     app().apply(Settings::default());
 }
 
