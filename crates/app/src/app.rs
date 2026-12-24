@@ -303,9 +303,15 @@ impl App {
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
         let count = v.board.changeCount();
-        if v.seen.replace(count) == count || v.paused.get() {
+        // Resuming takes the count of that moment, so a pause leaves nothing behind.
+        if v.paused.get() || v.seen.get() == count {
             return;
         }
+        // Still empty, it may be about to be filled, which does not change the count.
+        if pasteboard::types(&v.board).is_empty() {
+            return;
+        }
+        v.seen.set(count);
         let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
         let Some((capture, kind)) = read.and_then(Capture::normalize) else { return };
         let at = system::now();
@@ -386,13 +392,16 @@ impl App {
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
         // Files made for drag and drop are only needed for a moment.
-        if let Ok(files) = std::fs::read_dir(self.drag_dir()) {
-            for f in files.flatten() {
-                let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
-                if age.is_some_and(|a| a.as_secs() > 3600) {
-                    let _ = std::fs::remove_file(f.path());
-                }
-            }
+        self.remove_dragged(|f| {
+            let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
+            age.is_some_and(|a| a.as_secs() > 3600)
+        });
+    }
+
+    fn remove_dragged(&self, unwanted: impl Fn(&std::fs::DirEntry) -> bool) {
+        let files = std::fs::read_dir(self.drag_dir()).into_iter().flatten().flatten();
+        for f in files.filter(unwanted) {
+            let _ = std::fs::remove_file(f.path());
         }
     }
 
@@ -485,7 +494,14 @@ impl App {
 
     pub fn delete(&self, id: i64) {
         check("cannot delete a clip", self.ivars().store.borrow().delete(id));
+        self.remove_dragged(|f| f.file_name().to_string_lossy().starts_with(&format!("{id} ")));
         self.with_panel(Panel::reload);
+    }
+
+    /// Empties the history, keeping what is pinned.
+    pub fn clear(&self) {
+        check("cannot clear the history", self.ivars().store.borrow().clear());
+        self.remove_dragged(|_| true);
     }
 
     pub fn toggle_pin(&self, id: i64) {
@@ -650,7 +666,7 @@ impl App {
         alert.addButtonWithTitle(&NSString::from_str(tr().cancel));
         come_forward(self.mtm());
         if alert.runModal() == NSAlertFirstButtonReturn {
-            check("cannot clear the history", self.ivars().store.borrow().clear());
+            self.clear();
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.refresh();
             }
@@ -763,10 +779,10 @@ pub fn come_forward(mtm: MainThreadMarker) {
 
 /// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
 fn prepare(mut capture: Capture, at: i64) -> Prepared {
-    if let Some(r) = capture.reps.iter_mut().find(|r| r.uti == uti::TIFF)
-        && let Some(png) = images::to_png(&r.data)
-    {
-        *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
+    for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
+        if let Some(png) = images::to_png(&r.data) {
+            *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
+        }
     }
     let thumb = capture.image().and_then(|r| images::scaled(&r.data, THUMBNAIL_PIXELS)).map(|s| Thumbnail {
         png: s.png,

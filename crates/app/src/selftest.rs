@@ -25,15 +25,16 @@ use crate::views::ClipCell;
 use clipstack_core::{Arrangement, Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
     NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSScreen, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
+    NSPasteboardWriting, NSScreen, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -119,6 +120,8 @@ pub fn run(mtm: MainThreadMarker) {
         languages(mtm, &board, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        odd_copies(mtm, &board);
+        other_keyboards(mtm, &board);
         updates(mtm, &dir);
         replacing(&dir);
         pictures(mtm, &board, &dir);
@@ -435,6 +438,119 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     spin(mtm, 0.1);
     check!("settings are freed when closed", app().prefs().is_none());
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and SlowApp has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackSlowApp"]
+    /// Hands over a password when asked, and only then says that it is one.
+    struct SlowApp;
+
+    unsafe impl NSObjectProtocol for SlowApp {}
+
+    unsafe impl NSPasteboardItemDataProvider for SlowApp {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
+            if let Some(b) = board {
+                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.ConcealedType"));
+            }
+        }
+    }
+);
+
+/// Copies made of several steps or several things.
+fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let kinds = |id: i64| -> Vec<(u32, String)> {
+        app().store().representations(id).expect("contents").into_iter().map(|r| (r.item, r.uti)).collect()
+    };
+    let newest = || app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id);
+
+    // Only the first step changes the count of the pasteboard.
+    board.clearContents();
+    app().check_pasteboard(origin("Notes"));
+    board.setString_forType(ns_string!("in due tempi"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
+    board.clearContents();
+    app().set_paused(true);
+    board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    app().set_paused(false);
+    app().check_pasteboard(origin("Notes"));
+    check!("unless ClipStack is paused", titles("pausa").is_empty());
+
+    // SAFETY: plain initializer.
+    let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
+    let item = NSPasteboardItem::new();
+    let text = NSArray::from_retained_slice(&[NSString::from_str(uti::TEXT)]);
+    item.setDataProvider_forTypes(objc2::runtime::ProtocolObject::from_ref(&*slow), &text);
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+    app().check_pasteboard(origin("Safari"));
+    let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("the slow app was asked", read.as_deref() == Some("hunter3"));
+    check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
+
+    let [one, two] = [1, 2].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::TIFF));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
+    let both = newest().expect("a clip");
+    let png = |item| (item, uti::PNG.to_string());
+    check!("two pictures are kept, both compressed", kinds(both) == [png(0), png(1)]);
+    app().use_clip(both, false, false);
+    check!("and pasted back", board.pasteboardItems().is_some_and(|i| i.len() == 2));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)]]);
+    check!("the first one alone is another clip", newest() != Some(both));
+
+    let id = newest().expect("a clip");
+    let files: Vec<PathBuf> = [both, id].iter().filter_map(|id| app().image_file(*id)).collect();
+    let year = |f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().contains(" 20"));
+    check!("dragged pictures are named after the date", files.len() == 2 && files.iter().all(year));
+    app().delete(id);
+    check!("deleting a clip deletes its file too", files[0].exists() && !files[1].exists());
+    app().clear();
+    check!("and so does clearing the history", titles("").is_empty() && !files[0].exists());
+}
+
+/// Whether the preview says where a clip came from.
+fn previewed(mtm: MainThreadMarker, app_name: &str) -> bool {
+    (0..20).any(|_| {
+        spin(mtm, 0.05);
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        page.is_some_and(|p| says(&p, app_name))
+    })
+}
+
+/// Shortcuts on keyboards that type something else, and the preview after them.
+fn other_keyboards(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let command = NSEventModifierFlags::Command;
+    app().store().clear().expect("cleared");
+    for (name, text) in [("Notes", "uno"), ("Mail", "due"), ("Safari", "tre"), ("Terminal", "quattro")] {
+        copy(mtm, board, name, &[&[(uti::TEXT, text.as_bytes())]]);
+    }
+    let pinned = || app().store().rows(&Query::default(), None).expect("rows")[0].pinned;
+    app().open_panel(false);
+    check!("the preview shows the first clip", previewed(mtm, "Terminal"));
+    press(mtm, 35, "з", command);
+    check!("command-P pins on a Russian keyboard", pinned());
+    press(mtm, 35, "з", command);
+    check!("and unpins", !pinned());
+    press(mtm, 51, "\u{7f}", command);
+    check!("deleting a clip shows the next one", previewed(mtm, "Safari"));
+    app().with_panel(|p| p.type_text("uno"));
+    check!("searching shows what is found", previewed(mtm, "Notes"));
+    app().with_panel(|p| p.type_text(""));
+    // French keyboards type digits only with Shift.
+    press(mtm, 19, "é", command);
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    let closed = app().with_panel(|_| ()).is_none();
+    check!("command-2 uses the second clip on a French keyboard", closed && text.as_deref() == Some("due"));
+    app().close_panel();
+    spin(mtm, 0.05);
 }
 
 /// Nothing is heard: the self-tests stop just before playing.
@@ -856,9 +972,13 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Out of the screen.
     let screen = app().with_panel(|p| p.windows().0.screen()).flatten().expect("on a screen").frame();
-    let corner = drag(NSRect::new(NSPoint::new(screen.max().x - 80.0, screen.origin.y - 200.0), away.size));
-    check!("left halfway out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
+    // Mostly inside: beyond the edge there may be another screen, which would take it.
+    let out = NSPoint::new(screen.max().x - away.size.width * 0.9, screen.origin.y - away.size.height * 0.2);
+    let corner = drag(NSRect::new(out, away.size));
+    println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
+    check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
     let seen = preview(mtm, 0.0);
+    println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
     let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {

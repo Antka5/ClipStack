@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, rect};
-use clipstack_core::{Clip, Kind, text, uti};
+use clipstack_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
@@ -225,14 +225,8 @@ fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     match c.kind {
         Kind::Image => out.push((tr().save, sel!(saveClip:))),
-        Kind::Text => {
-            let formatted = app()
-                .store()
-                .representations(c.id)
-                .is_ok_and(|r| r.iter().any(|r| r.uti == uti::HTML || r.uti == uti::RTF));
-            if formatted {
-                out.push((tr().plain_text, sel!(pastePlain:)));
-            }
+        Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {
+            out.push((tr().plain_text, sel!(pastePlain:)));
         }
         _ => {}
     }

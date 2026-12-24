@@ -202,6 +202,18 @@ fn paste_key_code() -> u16 {
     (0..128).find(|c| translate(*c, modifier::COMMAND).as_deref() == Some("v")).unwrap_or(V_ON_QWERTY)
 }
 
+/// What a key is called in shortcuts, which is not always what it types: Russian
+/// keyboards type "з" where P is, and French ones type digits only with Shift.
+pub fn shortcut_key(code: u16, typed: String, shift: bool) -> String {
+    const DIGITS: [u16; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
+    let digit = DIGITS.iter().position(|c| *c == code).filter(|_| !shift && typed.parse::<u8>().is_err());
+    match digit {
+        Some(n) => (n + 1).to_string(),
+        None if typed.is_ascii() => typed,
+        None => translate(code, 0).unwrap_or(typed),
+    }
+}
+
 fn translate(code: u16, modifiers: u32) -> Option<String> {
     const DISPLAY: u16 = 3;
     const NO_DEAD_KEYS: u32 = 1;
@@ -289,6 +301,18 @@ mod tests {
         let yesterday = day_start(t, 1);
         assert!((23..=25).contains(&((today - yesterday) / 3_600_000)));
         assert_eq!(day_start(today, 0), today);
+    }
+
+    #[test]
+    fn shortcuts_work_on_every_keyboard() {
+        let key = |code, typed: &str, shift| shortcut_key(code, typed.into(), shift);
+        assert_eq!(key(35, "p", false), "p");
+        // French digits, with and without Shift. The latter on others is not a digit.
+        assert_eq!([key(18, "&", false), key(19, "é", false), key(19, "2", true)], ["1", "2", "2"]);
+        assert_eq!(key(18, "!", true), "!");
+        // What a keyboard types wins over where the key is.
+        assert_eq!([key(18, "1", false), key(25, "4", false)], ["1", "4"]);
+        assert!(key(35, "з", false).is_ascii());
     }
 
     #[test]
