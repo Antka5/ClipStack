@@ -909,9 +909,10 @@ fn only_the_user_can_read_the_history() {
     std::fs::write(&other, "").unwrap();
     std::fs::set_permissions(&other, PermissionsExt::from_mode(0o644)).unwrap();
     std::os::unix::fs::symlink(&other, dir.0.join("history.damaged-43.sqlite")).unwrap();
-    Store::open(&path).unwrap();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&folder), mode(&other)), (0o755, 0o644));
+    let before = mode(&folder);
+    Store::open(&path).unwrap();
+    assert_eq!((mode(&folder), mode(&other)), (before, 0o644));
 }
 
 #[test]

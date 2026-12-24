@@ -597,8 +597,9 @@ impl Store {
         let (check, jump) = (since("last_limits_check")?, since("clock_jump")?);
         let usual = check.is_some_and(|ms| (0..=LONGEST_GAP_MS).contains(&ms));
         if usual || jump.is_some_and(|ms| (DAY_MS..=LONGEST_GAP_MS).contains(&ms)) {
-            save("last_limits_check")?;
+            // In this order: stopped in between, an old jump would look a day old.
             self.db.execute("DELETE FROM settings WHERE key = 'clock_jump'", [])?;
+            save("last_limits_check")?;
             return Ok(true);
         }
         if !jump.is_some_and(|ms| (0..DAY_MS).contains(&ms)) {
