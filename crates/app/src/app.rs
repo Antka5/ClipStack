@@ -12,6 +12,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, Moment, RegisteredHotkey};
 use crate::update::Updates;
+use crate::views::MenuIcon;
 use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
@@ -45,6 +46,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 const CHECK_EVERY: f64 = 0.5;
+/// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
+/// two copies are two signs.
+const SHOW_COPIED: f64 = 0.45;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
@@ -82,6 +86,8 @@ pub struct Ivars {
     lent: Cell<Option<isize>>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
+    /// The icon is showing that something was copied.
+    copied: Cell<bool>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
     panel: RefCell<Option<Retained<Panel>>>,
     /// Closed, but possibly still on the call stack: freed on the next turn.
@@ -221,7 +227,10 @@ define_class!(
         }
 
         #[unsafe(method(unflash:))]
-        fn unflash(&self, _: Option<&AnyObject>) { self.draw_icon(false) }
+        fn unflash(&self, _: Option<&AnyObject>) {
+            self.ivars().copied.set(false);
+            self.draw_icon();
+        }
     }
 );
 
@@ -324,6 +333,7 @@ impl App {
             lent: Cell::new(None),
             front: RefCell::default(),
             status: RefCell::default(),
+            copied: Cell::new(false),
             hotkey: RefCell::default(),
             panel: RefCell::default(),
             closing: RefCell::default(),
@@ -370,9 +380,10 @@ impl App {
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
             b.setAccessibilityLabel(Some(ns_string!("Copylatch")));
+            b.setFont(Some(&views::menu_number_font()));
         }
         *self.ivars().status.borrow_mut() = Some(status);
-        self.draw_icon(false);
+        self.draw_icon();
 
         system::on_hotkey(hotkey_pressed);
         self.set_hotkey_enabled(true);
@@ -481,6 +492,16 @@ impl App {
         if s.sound {
             self.play_sound();
         }
+        if s.flash_icon {
+            self.ivars().copied.set(true);
+            self.draw_icon();
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe {
+                // The end of the one before would cut this one short.
+                NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(unflash:), None);
+                self.performSelector_withObject_afterDelay(sel!(unflash:), None, SHOW_COPIED);
+            }
+        }
         if !self.ivars().live {
             return;
         }
@@ -488,11 +509,6 @@ impl App {
             && let Some(clip) = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten()
         {
             notify(tr().copied, text::prefix(&views::clip_title(&clip), 100));
-        }
-        if s.flash_icon {
-            self.draw_icon(true);
-            // SAFETY: the selector exists and takes one object argument.
-            unsafe { self.performSelector_withObject_afterDelay(sel!(unflash:), None, 0.35) };
         }
     }
 
@@ -1060,7 +1076,7 @@ impl App {
     }
 
     pub fn queue_changed(&self) {
-        self.draw_icon(false);
+        self.draw_icon();
         self.with_panel(Panel::update_footer);
         if self.ivars().queue.left() == 0 {
             // SAFETY: the selector exists and takes one object argument.
@@ -1153,7 +1169,7 @@ impl App {
             strings::remember(choice);
         }
         strings::speak(choice);
-        self.draw_icon(false);
+        self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
         let new = Prefs::new(self.mtm());
         new.replace(&old);
@@ -1213,7 +1229,7 @@ impl App {
         self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
-        self.draw_icon(false);
+        self.draw_icon();
         self.with_panel(Panel::update_footer);
     }
 
@@ -1255,20 +1271,23 @@ impl App {
 
     // MARK: Menu bar
 
-    fn draw_icon(&self, active: bool) {
+    /// What the icon says now.
+    pub fn icon(&self) -> MenuIcon {
+        // Nobody tells yet when a copy could not be saved.
+        MenuIcon::of(self.paused(), false, self.ivars().copied.get())
+    }
+
+    fn draw_icon(&self) {
         if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
-            b.setImage(Some(&views::menu_icon(active)));
-            // How many clips are still to be pasted, next to the icon.
+            b.setImage(Some(&views::menu_icon(self.icon())));
             let left = self.ivars().queue.left();
-            b.setTitle(&NSString::from_str(&if left > 0 { left.to_string() } else { String::new() }));
+            b.setTitle(&NSString::from_str(&views::menu_number(left, self.ivars().queue.begun())));
             b.setImagePosition(if left > 0 {
                 NSCellImagePosition::ImageLeading
             } else {
                 NSCellImagePosition::ImageOnly
             });
-            let paused = self.paused_text();
-            b.setAppearsDisabled(paused.is_some());
-            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), paused];
+            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), self.paused_text()];
             let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
             b.setToolTip(Some(&NSString::from_str(&tip)));
             // Otherwise VoiceOver would only read the number.
