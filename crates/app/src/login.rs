@@ -3,7 +3,7 @@
 //! macOS has a service for it, but it remembers how the app was signed the first time.
 //! Version 0.1.0 was signed in a way that changes at every build. For whoever turned
 //! this on back then, as soon as the app is in another place, as after installing it
-//! again, macOS takes it for another one and refuses for good: turning it off too.
+//! again, macOS 27 takes it for another one and refuses for good: turning it off too.
 //! Then a launch agent, a file in the library of the user, does the same.
 
 use objc2_foundation::{NSBundle, NSString, NSURL};
@@ -64,6 +64,11 @@ fn turn_on() -> Result<(), String> {
     if status() == Status::RequiresApproval {
         return Err(why);
     }
+    add_agent(why)
+}
+
+/// `why` macOS refused to do it is the error, if this does not work either.
+pub fn add_agent(why: String) -> Result<(), String> {
     let (agent, contents) = agent().zip(contents()).ok_or_else(|| why.clone())?;
     let folder = agent.parent().expect("a file in a folder");
     std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&agent, contents)).map_err(|e| e.to_string())?;

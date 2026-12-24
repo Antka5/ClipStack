@@ -5027,10 +5027,17 @@ fn login_item(step: &str) {
         "accepted" => {
             check!("macOS opens the app at login", login::set(true).is_ok() && login::is_on() && !agent.exists());
         }
-        "refused" => {
+        "again" => {
             check!("macOS does not know the app any more", !login::is_on() && !login::is_there());
-            check!("it opens at login all the same", login::set(true).is_ok() && login::is_on() && agent.exists());
-            check!("without the service of macOS", login::status() != SMAppServiceStatus::Enabled);
+            check!("it opens at login all the same", login::set(true).is_ok() && login::is_on());
+            // macOS 27 refuses, 26 does not. Two at once would open it twice.
+            let accepted = login::status() == SMAppServiceStatus::Enabled;
+            println!("     macOS {}", if accepted { "accepted" } else { "refused" });
+            check!("in one way only", accepted != agent.exists());
+            if accepted {
+                let changed = login::set(false).and_then(|()| login::add_agent("no agent".into()));
+                check!("the other way works too", changed.is_ok() && login::is_on() && agent.exists());
+            }
         }
         "moved" => {
             let before = std::fs::read_to_string(&agent).expect("the agent");

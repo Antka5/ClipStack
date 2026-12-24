@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tries opening at login with made-up apps, also when macOS refuses to do it.
+# Tries opening at login with made-up apps, also in the case that macOS 27 refuses.
 # Usage: scripts/test-login.sh target/release/copylatch   (built with --features self-test)
 #
 # macOS says with a banner that they were added. Everything is taken away at the end.
@@ -39,7 +39,7 @@ step "$dir/Old.app" accepted
 sign "$dir/Old.app" -r="designated => identifier \"$name\""
 step "$dir/Old.app" off
 mv "$dir/Old.app" "$dir/New.app"
-step "$dir/New.app" refused
+step "$dir/New.app" again
 
 plutil -lint -s "$agent"
 launchctl bootstrap "gui/$UID" "$agent"
