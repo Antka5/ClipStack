@@ -594,6 +594,9 @@ define_class!(
         #[unsafe(method(openSource:))]
         fn open_source(&self, _: Option<&AnyObject>) { self.act(|id| app().open_source(id)) }
 
+        #[unsafe(method(shareClip:))]
+        fn share_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().share(id)) }
+
         #[unsafe(method(ignoreApp:))]
         fn ignore_app(&self, _: Option<&AnyObject>) {
             self.act(|id| {
@@ -1980,6 +1983,9 @@ impl Panel {
         }
         if app().source_of(id).is_some() {
             add(tr().open_page, sel!(openSource:));
+        }
+        if app().can_share(&clip) {
+            add(tr().share, sel!(shareClip:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         if let (Some(_), Some(name)) = (&clip.app_id, &clip.app_name) {

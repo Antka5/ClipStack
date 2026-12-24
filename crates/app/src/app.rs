@@ -6,6 +6,7 @@ use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::queue::Queue;
 use crate::reader::Reader;
+use crate::share::{self, Contents, Shares};
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, Moment, RegisteredHotkey};
@@ -14,18 +15,18 @@ use crate::{images, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
-    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Representation, Retention, Settings, Store, Sum, Theme,
-    Together, several, text, uti,
+    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Representation, Retention, Settings, Store, Sum, Together,
+    several, text, uti,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSCellImagePosition, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication,
-    NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace,
-    NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationWillTerminateNotification, NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol,
@@ -91,6 +92,7 @@ pub struct Ivars {
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
     reader: Reader,
+    shares: Shares,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
     queue: Queue,
@@ -327,6 +329,7 @@ impl App {
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
+            shares: Shares::new(),
             prepared: channel(),
             pending: Cell::new(0),
             queue: Queue::default(),
@@ -510,7 +513,7 @@ impl App {
         self.ivars().purged.set(now);
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
-        // Files made for drag and drop are only needed for a moment. Those on the
+        // Files made for the other apps are only needed for a moment. Those on the
         // pasteboard may be pasted at any time.
         let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());
         self.remove_dragged(|f| {
@@ -524,7 +527,9 @@ impl App {
 
     fn remove_dragged(&self, unwanted: impl Fn(&std::fs::DirEntry) -> bool) {
         let files = std::fs::read_dir(self.drag_dir()).into_iter().flatten().flatten();
-        for f in files.filter(unwanted) {
+        // AirDrop may still be sending the ones that are being shared.
+        let free = |f: &std::fs::DirEntry| !self.ivars().shares.need(&f.file_name());
+        for f in files.filter(|f| free(f) && unwanted(f)) {
             // A folder for each clip. Version 0.2 left files here.
             let _ = std::fs::remove_dir_all(f.path()).or_else(|_| std::fs::remove_file(f.path()));
         }
@@ -877,8 +882,72 @@ impl App {
         }
     }
 
-    /// Writes the pictures to files, for the app they are being dragged to or pasted
-    /// into. Their names count from `first`: together they need different ones.
+    /// Opens the share menu of macOS where the pointer is.
+    pub fn share(&self, id: i64) {
+        let contents = self.to_share(id);
+        self.close_panel();
+        match contents {
+            Some(c) => self.ivars().shares.open(id, c, NSEvent::mouseLocation(), self.look().theme),
+            None => self.nothing_to_share(id),
+        }
+    }
+
+    /// Whether there is something other apps can take. Only formatting is not enough.
+    pub fn can_share(&self, clip: &Clip) -> bool {
+        let text = || check("cannot read a clip", self.ivars().store.borrow().text(clip.id, 1)).flatten();
+        !matches!(clip.kind, Kind::Text | Kind::Link) || text().is_some()
+    }
+
+    /// Every picture and file of the clip that is still there, or its text.
+    pub fn to_share(&self, id: i64) -> Option<Contents> {
+        let store = self.ivars().store.borrow();
+        let text = || check("cannot read a clip", store.text(id, 10_000_000)).flatten();
+        let files = match check("cannot read a clip", store.clip(id)).flatten()?.kind {
+            Kind::Text => return text().map(Contents::Text),
+            Kind::Link => return text().map(|t| Contents::Link(t.trim().into())),
+            Kind::Image => self.image_files(id, 0),
+            Kind::File => {
+                let reps = check("cannot read a clip", store.representations(id)).unwrap_or_default();
+                // Checking that a file exists needs no permission, unlike opening it.
+                pasteboard::files(&reps).into_iter().filter(|f| f.exists()).collect()
+            }
+        };
+        (!files.is_empty()).then_some(Contents::Files(files))
+    }
+
+    /// Says why, instead of opening a menu with nothing in it.
+    fn nothing_to_share(&self, id: i64) {
+        if !self.ivars().live {
+            return;
+        }
+        let clip = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten();
+        let (title, detail) = match clip {
+            // Its file could not be written: the disk may be full.
+            Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
+            _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
+        };
+        let behind = share::in_front();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(detail));
+        come_forward(self.mtm());
+        alert.runModal();
+        share::give_back(self.mtm(), behind.as_deref());
+    }
+
+    /// The process with the share menu has quit. Its files last a while more: the app
+    /// that received them may be slow to read them.
+    pub fn share_ended(&self) {
+        for id in self.ivars().shares.take_ended() {
+            let folder = std::fs::File::open(self.drag_dir().join(id.to_string()));
+            // Not there for a text.
+            let _ = folder.and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
+        system::trim_memory();
+    }
+
+    /// Writes the pictures to files, for the app they are being dragged to, pasted into
+    /// or shared with. Their names count from `first`: together they need different ones.
     pub fn image_files(&self, id: i64, first: usize) -> Vec<PathBuf> {
         let reps = check("cannot read a clip", self.ivars().store.borrow().representations(id)).unwrap_or_default();
         let images = reps.iter().filter(|r| is_image(&r.uti)).enumerate();
@@ -986,16 +1055,7 @@ impl App {
 
     /// Light or dark for all of our windows. The menu bar icon follows the menu bar.
     fn dress(&self) {
-        // SAFETY: the constants are AppKit's own.
-        let name = unsafe {
-            match self.look().theme {
-                Theme::Mac => None,
-                Theme::Light => Some(NSAppearanceNameAqua),
-                Theme::Dark => Some(NSAppearanceNameDarkAqua),
-            }
-        };
-        let appearance = name.and_then(NSAppearance::appearanceNamed);
-        NSApplication::sharedApplication(self.mtm()).setAppearance(appearance.as_deref());
+        views::dress(self.mtm(), self.look().theme);
     }
 
     pub fn apply(&self, s: Settings) {
@@ -1277,6 +1337,11 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn permission_requests(&self) -> u32 {
         self.ivars().permission_requests.get()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn shares(&self) -> &Shares {
+        &self.ivars().shares
     }
 
     #[cfg(feature = "self-test")]

@@ -47,6 +47,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
 - **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
 - **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
+- **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Pinned clips** stay at the top, in the order you like: drag them up or down.
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
@@ -107,7 +108,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 
 ## Privacy
 
-- Your clips never leave your Mac, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.

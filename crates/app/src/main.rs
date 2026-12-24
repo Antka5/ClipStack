@@ -14,6 +14,7 @@ mod reader;
 #[cfg(feature = "self-test")]
 mod selftest;
 mod settings_file;
+mod share;
 mod sounds;
 mod strings;
 mod system;
@@ -29,6 +30,9 @@ fn main() {
         reader::read_and_exit();
     }
     let mtm = objc2::MainThreadMarker::new().expect("main() runs on the main thread");
+    if std::env::args().nth(1).as_deref() == Some(share::FLAG) {
+        return share::run(mtm);
+    }
     #[cfg(feature = "self-test")]
     if std::env::args().any(|a| a == "--self-test") {
         return selftest::run(mtm);

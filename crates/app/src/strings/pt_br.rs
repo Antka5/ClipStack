@@ -74,6 +74,7 @@ pub const STRINGS: Strings = Strings {
     rename: "Renomear",
     copy_text: "Copiar texto",
     save_image: "Salvar imagem…",
+    share: "Compartilhar…",
     never_save_from: |app| format!("Nunca salvar de {app}"),
     delete: "Apagar",
 
@@ -230,6 +231,8 @@ pub const STRINGS: Strings = Strings {
 
     cannot_open_history: "O Copylatch não consegue abrir o histórico",
     image_not_saved: "A imagem não foi salva",
+    nothing_to_share: "Não há mais nada para compartilhar",
+    nothing_to_share_detail: "O que você copiou foi movido, renomeado ou apagado.",
     update_not_installed: "A atualização não foi instalada",
     cannot_look: "O Copylatch não conseguiu buscar atualizações",
     bad_answer: "A resposta do GitHub não é válida.",

@@ -4,7 +4,7 @@ use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
 use block2::{RcBlock, StackBlock};
-use copylatch_core::{Clip, Kind, Tint, text};
+use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -1068,6 +1068,20 @@ pub fn track(view: &NSView, owner: &AnyObject) {
 }
 
 // MARK: Menus
+
+/// Light or dark for every window of this process.
+pub fn dress(mtm: MainThreadMarker, theme: Theme) {
+    // SAFETY: the constants are AppKit's own.
+    let name = unsafe {
+        match theme {
+            Theme::Mac => None,
+            Theme::Light => Some(NSAppearanceNameAqua),
+            Theme::Dark => Some(NSAppearanceNameDarkAqua),
+        }
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+}
 
 /// Menu bar apps show no menus, but text fields still need the Edit shortcuts.
 pub fn install_main_menu(mtm: MainThreadMarker) {

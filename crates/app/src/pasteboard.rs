@@ -10,8 +10,8 @@ use objc2_app_kit::{
     NSAttributedStringAppKitDocumentFormats, NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem,
     NSPasteboardType, NSPasteboardWriting, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSAttributedString, NSData, NSString};
-use std::path::Path;
+use objc2_foundation::{NSArray, NSAttributedString, NSData, NSString, NSURL};
+use std::path::{Path, PathBuf};
 
 /// Larger copies are left alone: they would only fill the disk. Several clips together
 /// have the same limit.
@@ -120,6 +120,14 @@ pub fn without_lost_file(reps: Vec<Representation>) -> Vec<Representation> {
         capture.reps.retain(|r| is_image(&r.uti));
     }
     capture.reps
+}
+
+/// Where the copied files are now. Finder may give a number instead of a path, which
+/// also finds a file that was moved.
+pub fn files(reps: &[Representation]) -> Vec<PathBuf> {
+    let urls = reps.iter().filter(|r| r.uti == uti::FILE_URL).filter_map(|r| std::str::from_utf8(&r.data).ok());
+    let path = |u: &str| NSURL::URLWithString(&NSString::from_str(u))?.to_file_path();
+    urls.filter_map(path).collect()
 }
 
 /// The words of a clip that came with no plain text, from its formatted one.
