@@ -72,6 +72,12 @@ struct Prepared {
     count: isize,
 }
 
+/// Whether to apply the limits, this long after the last time. A clock moved back makes
+/// it negative.
+fn purge_due(elapsed: i64) -> bool {
+    !(0..=PURGE_EVERY_MS).contains(&elapsed)
+}
+
 pub struct Ivars {
     store: RefCell<Store>,
     settings: RefCell<Settings>,
@@ -133,7 +139,7 @@ define_class!(
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
             // The oldest clips may be waiting to be pasted one by one.
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && self.ivars().queue.left() == 0 {
+            if purge_due(system::now() - self.ivars().purged.get()) && self.ivars().queue.left() == 0 {
                 self.purge();
             }
             self.ivars().updates.check_if_due();
@@ -1527,4 +1533,15 @@ pub fn ask_for_notifications() {
     let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
     UNUserNotificationCenter::currentNotificationCenter()
         .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_do_not_wait_for_a_clock_moved_back() {
+        assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
+        assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
 }
