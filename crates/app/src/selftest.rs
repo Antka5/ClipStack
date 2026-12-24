@@ -3390,6 +3390,12 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
         side.is_some_and(|v| says(&v, what))
     };
+    let buttons = || {
+        app().with_panel(|p| p.update_preview());
+        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+        find::<NSButton>(&side)
+    };
+    let offered = || buttons().iter().map(|b| b.title().to_string()).collect::<Vec<_>>();
     let reopen = || {
         app().close_panel();
         spin(mtm, 0.05);
@@ -3428,9 +3434,8 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     );
     check!("the panel stays open", is_open());
     check!("the preview says how many they are", told(&(tr().selected)(3)) && told("ricco"));
-    check!("and offers no action for only one", {
-        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
-        find::<NSButton>(&side).iter().map(|b| b.title().to_string()).collect::<Vec<_>>() == [tr().pin, tr().one_by_one]
+    check!("and offers to copy them, but no action for only one", {
+        offered() == [tr().copy, tr().one_by_one, tr().pin]
     });
     click("ricco", command);
     check!("another click takes one away", chosen() == ["nota 2", "nota 3"] && numbered() == ["nota 2", "nota 3"]);
@@ -3476,9 +3481,71 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     click("nota 3", none);
     check!("a plain click uses that clip only", pasted() == "nota 3" && !is_open());
     reopen();
+    click("nota 4", command);
+    click("ricco", command);
+    click("nota 1", command);
+    click("ricco", none);
+    check!("on a chosen one it uses them all, in their order", pasted() == "nota 4\nricco\nnota 1" && !is_open());
+    reopen();
+    click("nota 2", command);
+    click("nota 1", command);
+    heard::listen(true);
+    let row =
+        clips(&page()).into_iter().find(|c| c.accessibilityLabel().is_some_and(|l| l.to_string().contains("nota 2")));
+    check!("and so does a press of VoiceOver", {
+        row.is_some_and(|r| r.accessibilityPerformPress()) && wait(mtm, &|| !is_open()) && pasted() == "nota 2\nnota 1"
+    });
+    heard::listen(false);
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    reopen();
+    click("nota 2", command);
+    click("nota 1", command);
+    let pastes = app().pastes();
+    check!("the preview offers to paste them", offered() == [tr().paste, tr().one_by_one, tr().pin]);
+    // SAFETY: what a click does, with no sender.
+    unsafe { buttons()[0].performClick(None) };
+    check!("and does it", pasted() == "nota 2\nnota 1" && !is_open() && app().pastes() == pastes + 1);
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+
+    // With Shift, from the last chosen one to the one under the mouse.
+    reopen();
+    let list = titles("");
+    let first = |n: &[usize]| n.iter().map(|i| list[*i].trim_end().to_string()).collect::<Vec<_>>();
+    let click_nth = |n: usize, flags| click(&list[n], flags);
+    click_nth(1, command);
+    click_nth(4, shift);
+    let four = first(&[1, 2, 3, 4]);
+    check!("shift-click chooses all those in between", chosen() == four && numbered() == four && highlighted() == 4);
+    check!("and the panel stays open", is_open());
+    click_nth(4, shift);
+    check!("on the last one it changes nothing", chosen() == four && is_open());
+    click_nth(0, shift);
+    check!("upwards it passes over those chosen already", chosen() == first(&[1, 2, 3, 4, 0]) && is_open());
+    escape();
+    click_nth(5, command);
+    click_nth(3, shift);
+    check!("and the order is that of the way", chosen() == first(&[5, 4, 3]));
+    let all: Vec<_> = first(&[5, 4, 3]);
+    click_nth(4, none);
+    check!("a click then uses them all", pasted() == all.join("\n") && !is_open());
+    reopen();
     click("ricco", command);
     enter(none);
     check!("one alone keeps its format", offers(uti::HTML));
+
+    // Only where there is a format to remove.
+    for (paste_directly, plain) in [(true, tr().paste_plain), (false, tr().copy_plain)] {
+        app().apply(Settings { paste_directly, ..app().settings() });
+        reopen();
+        let has = |title: &str| {
+            let row = row_of(title).expect("a row");
+            let menu = app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+            [items(&menu).iter().any(|i| i.0 == plain), offered().iter().any(|b| b == plain)]
+        };
+        check!(format!("menu and preview offer \"{plain}\" for a text with a format"), has("ricco") == [true; 2]);
+        let without = ["nota 1", "https://example.com/pagina"].map(has);
+        check!("and not for one without, or for a link", without == [[false; 2]; 2]);
+    }
 
     // With the keyboard. The clips from the top, to compare with.
     reopen();
@@ -3606,6 +3673,12 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     enter(none);
     check!("texts and pictures do not go together", is_open() && board.changeCount() == changes);
     check!("and the preview says so", told(tr().not_together));
+    check!("with no button to try", offered() == [tr().one_by_one, tr().pin]);
+    let four = chosen();
+    click("altro", none);
+    check!("a click on one of them does nothing either", {
+        is_open() && board.changeCount() == changes && chosen() == four
+    });
     let menu = app().with_panel(|p| p.menu_of_chosen());
     check!("the menu does not offer it", same(menu, &[tr().one_by_one, tr().pin, &(tr().delete_clips)(4)]));
     let row = row_of("altro").expect("a row");
@@ -5502,7 +5575,7 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
         offered(ids[2]) == [tr().copy, tr().unpin, tr().rename, tr().save_image, tr().share, &never, tr().delete]
     });
     check!("and so does a link", {
-        let all = [tr().copy, tr().copy_plain, tr().edit, tr().pin, tr().rename, tr().open_page, tr().share];
+        let all = [tr().copy, tr().edit, tr().pin, tr().rename, tr().open_page, tr().share];
         offered(ids[1]) == [&all[..], &[&never, tr().delete]].concat()
     });
     let run = |id: i64, name: &str| {
@@ -6389,6 +6462,28 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             look(&[Some(main), preview].into_iter().flatten().collect::<Vec<_>>(), "image");
         }
+        // Some texts, which go together.
+        app().with_panel(|p| {
+            p.select_first();
+            p.step(5);
+            (0..2).for_each(|_| p.extend(true));
+        });
+        for (paste_directly, name) in [(true, "together-paste"), (false, "together")] {
+            app().apply(Settings { paste_directly, ..app().settings() });
+            app().with_panel(|p| p.update_preview());
+            spin(mtm, 0.05);
+            if let Some((main, Some(preview))) = app().with_panel(|p| p.windows()) {
+                check!(
+                    "three clips can be used together",
+                    find::<NSButton>(&preview.contentView().expect("contents")).len() == 3
+                );
+                look(&[main, preview], name);
+            }
+        }
+        app().with_panel(|p| {
+            p.select_first();
+            p.step(1);
+        });
         // All of them, which do not go together.
         app().with_panel(|p| (1..13).for_each(|_| p.extend(true)));
         app().with_panel(|p| p.update_preview());

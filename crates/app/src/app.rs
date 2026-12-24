@@ -694,6 +694,12 @@ impl App {
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
     }
 
+    /// Whether pasting it as plain text would make a difference.
+    pub fn has_format(&self, clip: &Clip) -> bool {
+        matches!(clip.kind, Kind::Text | Kind::Link)
+            && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
+    }
+
     /// Opens a text in a window of its own, where the panel was.
     pub fn edit(&self, id: i64) {
         let open = self.ivars().editors.borrow().iter().find(|e| e.clip() == id && !e.is_closed()).cloned();

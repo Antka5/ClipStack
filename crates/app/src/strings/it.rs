@@ -23,7 +23,7 @@ pub const STRINGS: Strings = Strings {
     nothing_yet: "Copia qualcosa per iniziare",
     key_copy: "copia",
     key_paste: "incolla",
-    key_plain: "senza formato",
+    key_plain: "solo testo",
     key_pin: "fissa",
     undo: "Annulla",
     paused: "In pausa: le copie non vengono salvate",
@@ -57,7 +57,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fissa",
     unpin: "Non fissare più",
     save: "Salva…",
-    plain_text: "Senza formato",
     open_page: "Apri pagina",
 
     selected: |n| format!("{n} elementi selezionati"),
@@ -68,9 +67,9 @@ pub const STRINGS: Strings = Strings {
     one_by_one: "Incolla uno alla volta",
 
     paste: "Incolla",
-    paste_plain: "Incolla senza formato",
+    paste_plain: "Incolla solo testo",
     copy: "Copia",
-    copy_plain: "Copia senza formato",
+    copy_plain: "Copia solo testo",
     rename: "Rinomina",
     copy_text: "Copia testo",
     save_image: "Salva immagine…",

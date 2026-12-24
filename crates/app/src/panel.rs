@@ -128,6 +128,20 @@ fn extended(entries: &[Entry], chosen: &[i64], down: bool) -> Option<Vec<i64>> {
     Some(if Some(&next) == others.last() { others.to_vec() } else { [chosen, &[next]].concat() })
 }
 
+/// The chosen clips with all those from the last of them to the one in a row, in the
+/// order they are met on the way. Those chosen already keep their place.
+fn stretched(entries: &[Entry], chosen: &[i64], row: usize) -> Option<Vec<i64>> {
+    let last = *chosen.last()?;
+    let from = entries.iter().position(|e| e.clip() == Some(last))?;
+    let already: HashSet<i64> = chosen.iter().copied().collect();
+    let way = entries.get(from.min(row)..=from.max(row))?.iter().filter_map(Entry::clip);
+    let mut new: Vec<i64> = way.filter(|id| !already.contains(id)).collect();
+    if row < from {
+        new.reverse();
+    }
+    Some([chosen, &new].concat())
+}
+
 /// The rows of the pinned clips on show, which are always at the top.
 fn pinned(entries: &[Entry]) -> Range<usize> {
     if entries.first() != Some(&Entry::Header(Section::Pinned)) {
@@ -538,6 +552,10 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
+                // On one of the chosen ones, a click is for all of them.
+                if self.is_chosen(id) {
+                    return self.choose(|ids| app().use_clips(ids, false, true));
+                }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
                 app().use_clip(id, plain, true);
             }
@@ -1397,16 +1415,26 @@ impl Panel {
 
     // MARK: Several clips
 
-    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. False for the
-    /// other clicks, which are not for this.
+    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. Once there are
+    /// some, one with ⇧ adds all those up to there. False for the other clicks, which are
+    /// not for this.
     pub fn pick(&self, row: NSInteger, flags: NSEventModifierFlags) -> bool {
         let clip = self.entry(row).and_then(|e| e.clip());
         let flags = self.not_held(flags);
         let picks = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Control);
+        let stretches = !picks && flags.contains(NSEventModifierFlags::Shift);
+        if clip.is_some() && stretches && !self.ivars().chosen.borrow().is_empty() {
+            let more = stretched(&self.ivars().entries.borrow(), &self.chosen(), row as usize);
+            if let Some(more) = more {
+                self.set_chosen(more);
+                self.say_chosen();
+            }
+            return true;
+        }
         let Some(id) = clip.filter(|_| picks) else { return false };
         self.stop_naming(true);
         // Selected by the mouse that came to click it, it has not been chosen yet.
-        let already = self.ivars().chosen.borrow().contains(&id);
+        let already = self.is_chosen(id);
         let mut chosen = self.chosen();
         chosen.retain(|c| *c != id);
         if !already {
@@ -1461,6 +1489,10 @@ impl Panel {
         if !self.ivars().chosen.take().is_empty() {
             self.number_rows();
         }
+    }
+
+    fn is_chosen(&self, id: i64) -> bool {
+        self.ivars().chosen.borrow().contains(&id)
     }
 
     /// The place of a clip among the chosen ones, from 1.
@@ -2221,7 +2253,7 @@ impl Panel {
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| self.add_action(menu, title, action);
-        let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
+        let formatted = app().has_format(&clip);
         if app().settings().paste_directly {
             add(tr().paste, sel!(pasteClip:));
             if formatted {
@@ -2339,6 +2371,10 @@ impl Panel {
 
     /// The same as a click on a clip.
     pub fn press(&self, id: i64) -> bool {
+        if self.is_chosen(id) {
+            self.soon(sel!(pasteClip:), 0.0);
+            return true;
+        }
         self.run(id, sel!(pasteClip:))
     }
 
@@ -2597,6 +2633,23 @@ mod tests {
         assert_eq!(after(&[5, 3], &[down, down, up, up]), [5, 3], "and back over it");
         assert_eq!(extended(&list, &[], down), None);
         assert_eq!(extended(&list, &[99], down), None, "a clip that is gone");
+    }
+
+    #[test]
+    fn the_selection_stretches_to_a_row() {
+        let clip = |id| Entry::Clip { id, nth: id as u32 };
+        // Clip 1 is in row 1, clip 3 in row 4.
+        let mut list = vec![Entry::Header(Section::Pinned), clip(1), clip(2), Entry::Header(Section::Today)];
+        list.extend((3..=6).map(clip));
+        let to = |chosen: &[i64], row| stretched(&list, chosen, row);
+        assert_eq!(to(&[2], 5), Some(vec![2, 3, 4]), "past a title");
+        assert_eq!(to(&[4], 1), Some(vec![4, 3, 2, 1]), "upwards, in that order");
+        assert_eq!(to(&[1, 5, 3], 7), Some(vec![1, 5, 3, 4, 6]), "from the last one, over those already there");
+        assert_eq!(to(&[2, 3], 4), Some(vec![2, 3]), "to the last one");
+        assert_eq!(to(&[2, 3], 2), Some(vec![2, 3]), "nothing new on the way");
+        assert_eq!(to(&[], 4), None);
+        assert_eq!(to(&[99], 4), None, "a clip that is gone");
+        assert_eq!(to(&[2], 8), None, "a row that is gone");
     }
 
     #[test]

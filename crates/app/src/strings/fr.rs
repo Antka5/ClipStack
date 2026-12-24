@@ -59,7 +59,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Épingler",
     unpin: "Désépingler",
     save: "Enregistrer…",
-    plain_text: "Texte brut",
     open_page: "Ouvrir la page",
 
     selected: |n| format!("{n} éléments sélectionnés"),

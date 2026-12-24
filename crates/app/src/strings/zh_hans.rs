@@ -57,7 +57,6 @@ pub const STRINGS: Strings = Strings {
     pin: "置顶",
     unpin: "取消置顶",
     save: "存储…",
-    plain_text: "纯文本",
     open_page: "打开网页",
 
     selected: |n| format!("已选择 {n} 个项目"),
