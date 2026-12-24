@@ -27,7 +27,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggior
 - **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
-- **Pausa** per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Quando il tempo scade, ricomincia a salvare da sola.
+- **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
 - **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.

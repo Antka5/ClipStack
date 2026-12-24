@@ -41,7 +41,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
-- **Pause.** For 15 minutes, for an hour, until tomorrow morning or until you resume. When the time is up, it starts saving again by itself.
+- **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
