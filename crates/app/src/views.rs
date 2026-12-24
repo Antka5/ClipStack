@@ -218,8 +218,8 @@ fn color_behind(tint: Tint, selected: bool) -> Retained<NSColor> {
     match (selected, dark) {
         (true, _) if has_black(tint, dark) => NSColor::colorWithWhite_alpha(1.0, 0.5),
         (true, _) => NSColor::colorWithWhite_alpha(0.0, 0.25),
-        // The darker of the two colors: under white, a lighter one would be worse than usual.
-        _ if more_contrast() => srgb(selection(tint, false)).colorWithAlphaComponent(0.6),
+        // Yellow is the gold of light glass here too: titles are white on dark.
+        _ if more_contrast() => srgb(selection(tint, dark && !has_black(tint, dark))).colorWithAlphaComponent(0.6),
         (false, true) => {
             let lighter = color().blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
             lighter.unwrap_or_else(color).colorWithAlphaComponent(0.3)

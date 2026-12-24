@@ -4794,6 +4794,14 @@ fn filters(page: &NSView) -> Vec<Retained<NSButton>> {
     find::<NSButton>(page).into_iter().filter(|b| radio(b)).collect()
 }
 
+/// The color a view is filled with, which may let through part of what is behind it.
+fn behind(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = unsafe { msg_send![&*view.layer()?, backgroundColor] };
+    blend(&*NSColor::colorWithCGColor(color?)?, over)
+}
+
 /// How wide the edge of a view is.
 fn edge_width(view: &NSView) -> f64 {
     view.displayIfNeeded();
@@ -4805,7 +4813,9 @@ fn edge_width(view: &NSView) -> f64 {
 /// color, in light and dark, with and without Increase Contrast.
 fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().store().clear().expect("cleared");
-    ["uno", "due", "tre"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    ["nota uno", "nota due", "nota tre"]
+        .iter()
+        .for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
     let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
     let real = (accent(ACCENTS[0].1), increase_contrast(false));
     let mac = ACCENTS.iter().map(|(name, colors)| (format!("{name} of the Mac"), Tint::Mac, *colors));
@@ -4849,9 +4859,7 @@ fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
         }
         let filters = filters(&page);
         let looks_on = |b: &NSButton| {
-            // SAFETY: a property of CALayer, with its type.
-            let back: Option<&_> = b.layer().and_then(|l| unsafe { msg_send![&*l, backgroundColor] });
-            let back = back.and_then(NSColor::colorWithCGColor).and_then(|c| blend(&c, glass));
+            let back = behind(b, glass);
             let text = b.contentTintColor().and_then(|c| as_drawn(mtm, || blend(&c, back.unwrap_or(glass))));
             (back, text)
         };
@@ -4863,6 +4871,18 @@ fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
         let (back, text) = looks_on(&filters[1]);
         need("another filter", back, Some(glass), 3.0);
         need("its name", text, back, 4.5);
+        // How a title comes out over a word that was found, in the rows not selected.
+        app().with_panel(|p| p.type_text("nota"));
+        let found = || clips(&page).iter().find(|c| !is_selected(c)).and_then(|c| marks(c).pop());
+        wait(mtm, &|| found().is_some_and(|m| behind(&m, glass).is_some()));
+        let mark = found().and_then(|m| behind(&m, glass));
+        let title = match (more, theme == Theme::Light) {
+            (true, light) => [if light { 0 } else { 255 }; 3],
+            (false, true) => [0x47; 3],
+            (false, false) => [0xE9; 3],
+        };
+        need("a word that was found", Some(title), mark, 4.5);
+        need("its mark", mark, Some(glass), if more { 1.8 } else { 1.35 });
         if !alike(back, row) || filters.iter().any(|b| b.frame().size.height != 22.0) {
             wrong.push(format!("a filter of another color or height, {name}, {theme:?}"));
         }
@@ -7023,6 +7043,37 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     color_shots(mtm, board, dir);
     row_shots(mtm, board, dir);
+    contrast_shots(mtm, board, dir);
+}
+
+/// The panel with Increase Contrast, also while it filters and marks what it found.
+fn contrast_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    for s in ["#FF8800", "Lunch on Thursday at 12:30", "Notes for Friday", "The notes of the meeting"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    }
+    let before = app().settings();
+    let real = increase_contrast(true);
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        app().apply(Settings { look: Look { theme, ..Look::default() }, ..before.clone() });
+        app().open_panel(false);
+        for state in ["", "-search"] {
+            if !state.is_empty() {
+                app().with_panel(|p| p.set_filter(1));
+                app().with_panel(|p| p.type_text("notes"));
+            }
+            app().with_panel(|p| p.select_first());
+            spin(mtm, 0.4);
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                let path = dir.join(format!("panel-contrast{state}-{name}.png"));
+                check!(format!("screenshot: more contrast{state}, {name}"), shoot(&windows, &path));
+            }
+        }
+        app().close_panel();
+    }
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
+    app().apply(before);
 }
 
 /// The buttons in the footer, all three of them, in every state.
