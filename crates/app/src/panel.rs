@@ -6,7 +6,7 @@ use crate::preview::{MAX_ROOM, Preview};
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, ClipCell, ClipRow, HoverTable, IconButton, Sizes, rect};
-use clipstack_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint};
+use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -178,7 +178,7 @@ define_class!(
     // SAFETY: NSPanel may be subclassed and KeyPanel has no Drop.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackPanel"]
+    #[name = "CopylatchPanel"]
     struct KeyPanel;
 
     unsafe impl NSObjectProtocol for KeyPanel {}
@@ -243,7 +243,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and Panel has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackPanelController"]
+    #[name = "CopylatchPanelController"]
     #[ivars = Ivars]
     pub struct Panel;
 
@@ -763,7 +763,7 @@ impl Panel {
         let v = self.ivars();
         let query = Query::parse(&v.search.stringValue().to_string());
         let rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
-            eprintln!("clipstack: cannot read the history: {e}");
+            eprintln!("copylatch: cannot read the history: {e}");
             Vec::new()
         });
         *v.entries.borrow_mut() = sections(&rows, system::now());
@@ -881,7 +881,7 @@ impl Panel {
     }
 
     /// Icon of the source app, or of the file type for files.
-    fn icon(&self, clip: &clipstack_core::Clip) -> Option<Retained<NSImage>> {
+    fn icon(&self, clip: &copylatch_core::Clip) -> Option<Retained<NSImage>> {
         let key = match clip.kind {
             Kind::File => file_type(&app().store().first_file(clip.id).ok().flatten().unwrap_or_default()).to_string(),
             _ => clip.app_id.clone().unwrap_or_default(),
@@ -934,7 +934,7 @@ impl Panel {
             }
             Some(Kind::File) => {
                 let reps = app().store().representations(id).unwrap_or_default();
-                let files = reps.iter().filter(|r| r.uti == clipstack_core::uti::FILE_URL);
+                let files = reps.iter().filter(|r| r.uti == copylatch_core::uti::FILE_URL);
                 let files = files.filter_map(|r| std::str::from_utf8(&r.data).ok());
                 files.filter_map(|f| NSURL::URLWithString(&NSString::from_str(f))).map(url).collect()
             }

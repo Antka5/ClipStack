@@ -22,7 +22,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, IconButton};
-use clipstack_core::{
+use copylatch_core::{
     Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
@@ -110,10 +110,10 @@ pub fn run(mtm: MainThreadMarker) {
     });
     ns.finishLaunching();
 
-    let dir = std::env::temp_dir().join(format!("clipstack-self-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("copylatch-self-test-{}", std::process::id()));
     // Named after the process: "unique" names collide when tests run in parallel.
     let board =
-        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("clipstack-self-test-{}", std::process::id())));
+        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("copylatch-self-test-{}", std::process::id())));
     App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
     let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
     if let Some(shots) = &shots {
@@ -134,6 +134,7 @@ pub fn run(mtm: MainThreadMarker) {
         updates(mtm, &dir);
         menus(mtm);
         replacing(&dir);
+        old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
         arranging(mtm, &board);
@@ -476,7 +477,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and SlowApp has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackSlowApp"]
+    #[name = "CopylatchSlowApp"]
     /// Hands over a password when asked, and only then says that it is one.
     struct SlowApp;
 
@@ -514,7 +515,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().check_pasteboard(origin("Notes"));
     app().set_paused(false);
     app().check_pasteboard(origin("Notes"));
-    check!("unless ClipStack is paused", titles("pausa").is_empty());
+    check!("unless Copylatch is paused", titles("pausa").is_empty());
 
     // SAFETY: plain initializer.
     let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
@@ -653,7 +654,7 @@ fn release_json(version: &str, asset: &str, url: &str) -> String {
 }
 
 fn release(version: &str) -> Release {
-    let asset = format!("ClipStack-{version}.zip");
+    let asset = format!("Copylatch-{version}.zip");
     let url = format!("https://github.com/Antka5/ClipStack/releases/download/v{version}/{asset}");
     update::parse(release_json(version, &asset, &url).as_bytes()).expect("a valid release")
 }
@@ -662,9 +663,11 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     let good = release("99.0.0");
     check!("a release is read", good.version.to_string() == "99.0.0" && good.notes == "• Faster search.\n• See #12.");
     let refused = |json: String| update::parse(json.as_bytes()).is_none();
-    let zip = "ClipStack-99.0.0.zip";
+    let zip = "Copylatch-99.0.0.zip";
     check!("a file from elsewhere is refused", refused(release_json("99.0.0", zip, "https://example.com/a.zip")));
     check!("a release without the app is refused", refused(release_json("99.0.0", "a.zip", "https://x.y/a.zip")));
+    let renamed = "https://github.com/Antka5/Copylatch/releases/download/v99.0.0/Copylatch-99.0.0.zip";
+    check!("the repository can take the new name", !refused(release_json("99.0.0", zip, renamed)));
     check!("an answer that is not a release is refused", refused("[]".into()) && refused("oops".into()));
 
     let u = app().updates();
@@ -719,14 +722,14 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     };
     app().apply(Settings { last_update_check: 0, ..app().settings() });
     // SAFETY: no other thread reads the environment at this point.
-    unsafe { std::env::set_var("CLIPSTACK_FEED", format!("file://{}", feed.display())) };
+    unsafe { std::env::set_var("COPYLATCH_FEED", format!("file://{}", feed.display())) };
     u.check(true);
     check!("checking finds the new version", wait(&|| window().is_some()));
     check!("and remembers when", system::now() - app().settings().last_update_check < 10_000);
     close(1);
     u.told.take();
     // SAFETY: as above, the previous check is over.
-    unsafe { std::env::set_var("CLIPSTACK_FEED", "file:///nowhere.json") };
+    unsafe { std::env::set_var("COPYLATCH_FEED", "file:///nowhere.json") };
     u.check(true);
     check!("a failed check says so", wait(&|| !u.told.borrow().is_empty()) && window().is_none());
     u.told.take();
@@ -762,7 +765,7 @@ fn menus(mtm: MainThreadMarker) {
     let (gear, icon) = (app().gear_menu(), app().icon_menu());
     let item = |title: &str, action: &str, key: &str| (title.to_string(), action.to_string(), key.to_string());
     let expected = [
-        item(tr().about_clipstack, "openAbout:", ""),
+        item(tr().about_copylatch, "openAbout:", ""),
         item(tr().look_for_updates, "checkUpdates:", ""),
         item(tr().open_settings, "openSettings:", ","),
         item("", "", ""),
@@ -850,10 +853,10 @@ fn replacing(dir: &Path) {
     let make = |at: &Path, id: &str, version: &str| {
         let contents = at.join("Contents");
         std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/ClipStack")).expect("program");
+        std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>ClipStack</string><key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleIdentifier</key><string>{id}</string>
             <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
         );
@@ -866,16 +869,16 @@ fn replacing(dir: &Path) {
     };
 
     let root = dir.join("updates");
-    let installed = root.join("Applications/ClipStack.app");
-    make(&installed, "test.clipstack", "1.0.0");
+    let installed = root.join("Applications/Copylatch.app");
+    make(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
-    let place = Place::trusting(&installed, "identifier \"test.clipstack\"");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
-        let source = root.join(name).join("ClipStack.app");
+        let source = root.join(name).join("Copylatch.app");
         make(&source, id, version);
         if damage {
-            std::fs::write(source.join("Contents/MacOS/ClipStack"), "something else").expect("damage");
+            std::fs::write(source.join("Contents/MacOS/Copylatch"), "something else").expect("damage");
         }
         let zip = root.join(format!("{name}.zip"));
         assert!(tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &path(&source), &path(&zip)]), "zip");
@@ -886,13 +889,31 @@ fn replacing(dir: &Path) {
     };
     let untouched = || installed.exists() && !version_of(&installed);
     check!("someone else's app is refused", attempt("other", "test.other", "2.0.0", false).is_err() && untouched());
-    check!("a damaged app is refused", attempt("damaged", "test.clipstack", "2.0.0", true).is_err() && untouched());
+    check!("a damaged app is refused", attempt("damaged", "test.copylatch", "2.0.0", true).is_err() && untouched());
     check!(
         "an unexpected version is refused",
-        attempt("old", "test.clipstack", "0.9.0", false).is_err() && untouched()
+        attempt("old", "test.copylatch", "0.9.0", false).is_err() && untouched()
     );
-    check!("a genuine update takes its place", attempt("new", "test.clipstack", "2.0.0", false).is_ok());
-    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/ClipStack").exists());
+    check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
+    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/Copylatch").exists());
+}
+
+/// Up to 0.3.0 the app was called ClipStack, and kept the history in a folder with that name.
+fn old_name(dir: &Path) {
+    let support = dir.join("support");
+    let (old, new) = (support.join("ClipStack"), support.join("Copylatch"));
+    let read = |folder: &Path| std::fs::read_to_string(folder.join("history.sqlite")).unwrap_or_default();
+    std::fs::create_dir_all(&support).expect("folder");
+    check!("a new copy starts with the new name", crate::app::history_folder(&support) == new && !new.exists());
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("history.sqlite"), "from ClipStack").expect("history");
+    check!("the history of ClipStack is kept", crate::app::history_folder(&support) == new && !old.exists());
+    check!("with what was in it", read(&new) == "from ClipStack");
+    // As when someone opens ClipStack again.
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("history.sqlite"), "newer").expect("history");
+    check!("and never replaced", crate::app::history_folder(&support) == new && read(&new) == "from ClipStack");
+    check!("nor is the other one touched", read(&old) == "newer");
 }
 
 // MARK: Pictures
@@ -901,7 +922,7 @@ fn replacing(dir: &Path) {
 fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
     // In the middle, so the room for the preview does not depend on the pointer.
-    let settings = Settings { position: clipstack_core::PanelPosition::Center, ..Settings::default() };
+    let settings = Settings { position: copylatch_core::PanelPosition::Center, ..Settings::default() };
     app().apply(settings.clone());
     let count = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows").len();
     let newest = || app().store().rows(&Query::default(), None).expect("rows")[0].id;
@@ -1763,7 +1784,7 @@ fn target(mtm: MainThreadMarker) {
         w.setReleasedWhenClosed(false);
         w
     };
-    window.setTitle(ns_string!("ClipStack test target"));
+    window.setTitle(ns_string!("Copylatch test target"));
     window.makeKeyAndOrderFront(None);
     let log = block2::RcBlock::new(|e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit passes a valid event.
@@ -1931,7 +1952,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     println!("     with 1000 clips, never opened: {idle:.1} MB");
 
     // In the middle, so the room for the preview does not depend on the pointer.
-    app().apply(Settings { position: clipstack_core::PanelPosition::Center, ..app().settings() });
+    app().apply(Settings { position: copylatch_core::PanelPosition::Center, ..app().settings() });
     let mut opening = Vec::new();
     let pictures = Cell::new(true);
     let cycle = |opening: &mut Vec<f64>| {
@@ -2116,7 +2137,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
         app().apply(Settings::default());
 
-        for place in [None, Some(Place::trusting(Path::new("/Applications/ClipStack.app"), ""))] {
+        for place in [None, Some(Place::trusting(Path::new("/Applications/Copylatch.app"), ""))] {
             app().updates().offer(release("99.0.0"), place, true);
             if let Some(w) = app().updates().window() {
                 spin(mtm, 0.1);
@@ -2164,7 +2185,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // Where the pointer happens to be must not decide where windows go.
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
     let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
-    copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe ClipStack team"))]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe Copylatch team"))]]);
     let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
     app().toggle_pin(pin);
     copy(mtm, board, "Finder", &[&[(uti::FILE_URL, t("file:///tmp/Quarterly%20report.pdf"))]]);
@@ -2281,7 +2302,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
         ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
-        let bundle = Path::new("/Applications/ClipStack.app");
+        let bundle = Path::new("/Applications/Copylatch.app");
         app().updates().offer(release("99.0.0"), Some(Place::trusting(bundle, "")), true);
         if let Some(w) = app().updates().window() {
             spin(mtm, 0.6);

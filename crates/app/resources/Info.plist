@@ -5,9 +5,10 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>ClipStack</string>
+	<string>Copylatch</string>
 	<key>CFBundleIconFile</key>
-	<string>ClipStack</string>
+	<string>Copylatch</string>
+	<!-- From when the app was called ClipStack. Updates, permissions and preferences depend on it. -->
 	<key>CFBundleIdentifier</key>
 	<string>io.github.antka5.clipstack</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -26,7 +27,7 @@
 		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>ClipStack</string>
+	<string>Copylatch</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

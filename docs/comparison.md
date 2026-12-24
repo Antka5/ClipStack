@@ -1,10 +1,10 @@
-# ClipStack and Maccy
+# Copylatch and Maccy
 
-[Maccy](https://github.com/p0deje/Maccy) is an excellent app, and the one that inspired ClipStack. This page is for people choosing between the two.
+[Maccy](https://github.com/p0deje/Maccy) is an excellent app, and the one that inspired Copylatch. This page is for people choosing between the two.
 
 ## Memory
 
-| | ClipStack | Maccy |
+| | Copylatch | Maccy |
 | --- | ---: | ---: |
 | **200 texts** | | |
 | Running, never opened | 15 MB | 43 MB |
@@ -15,7 +15,7 @@
 | Window open | 37 MB | 78 MB |
 | Closed again, after 10 openings | 35 MB | 80 MB |
 
-Measured on 23 December 2026 with ClipStack 0.1.2 and Maccy 2.8.0, on an M3 Pro with macOS 27.3. Lower is better.
+Measured on 23 December 2026 with Copylatch 0.1.2, then called ClipStack, and Maccy 2.8.0, on an M3 Pro with macOS 27.3. Lower is better.
 
 ### How it was measured
 
@@ -25,16 +25,16 @@ Measured on 23 December 2026 with ClipStack 0.1.2 and Maccy 2.8.0, on an M3 Pro 
 - **Default settings**, except for the size of Maccy's history. Both apps were started once before measuring, so that any one-time work was done.
 - Both were copies signed again under another name, so that they could run next to the real ones with a history of their own. Maccy's copy ran without the sandbox. Nothing else was changed.
 
-"Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while ClipStack never went over 41 MB. ClipStack's numbers are a little higher than in the [README](../README.md#memory), which comes from a different test.
+"Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while Copylatch never went over 41 MB. Copylatch's numbers are a little higher than in the [README](../README.md#memory), which comes from a different test.
 
 Memory varies by a few MB from one run to the next, and with other Macs, screens and histories. If you get different results, please [open an issue](https://github.com/Antka5/ClipStack/issues).
 
 ### Why they differ
 
-Maccy loads the whole history when it starts and keeps it in memory. ClipStack keeps it on disk and reads a clip when its row appears. [design.md](design.md) has the details.
+Maccy loads the whole history when it starts and keeps it in memory. Copylatch keeps it on disk and reads a clip when its row appears. [design.md](design.md) has the details.
 
 ## Which one to choose
 
-**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also speaks more than 40 languages, finds text inside images, searches with regular expressions and pastes several clips in sequence. ClipStack does none of this yet.
+**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also speaks more than 40 languages, finds text inside images, searches with regular expressions and pastes several clips in sequence. Copylatch does none of this yet.
 
-**Choose ClipStack** if you want the lightest one, or a history with no fixed number of clips. It also shows the website a copy came from, filters by type and by app, and has separate limits for text, images and files.
+**Choose Copylatch** if you want the lightest one, or a history with no fixed number of clips. It also shows the website a copy came from, filters by type and by app, and has separate limits for text, images and files.

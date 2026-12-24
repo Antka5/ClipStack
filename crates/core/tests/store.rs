@@ -1,4 +1,4 @@
-use clipstack_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
+use copylatch_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
 use std::path::PathBuf;
 
 const DAY: i64 = 86_400_000;
@@ -31,7 +31,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> TempDir {
-        let p = std::env::temp_dir().join(format!("clipstack-test-{}-{name}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("copylatch-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&p).unwrap();
         TempDir(p)
     }

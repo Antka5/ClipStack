@@ -8,7 +8,7 @@ use crate::app::app;
 use crate::panel::{Panel, picture};
 use crate::selftest::{copy, painting, press, spin};
 use crate::views::{self, rect};
-use clipstack_core::{Arrangement, PanelPosition, Settings, uti};
+use copylatch_core::{Arrangement, PanelPosition, Settings, uti};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -295,7 +295,7 @@ pub fn record(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     spin(mtm, 0.5);
     set.shoot(0.9);
-    set.press(&["⇧", "⌘", "C"], "Open ClipStack");
+    set.press(&["⇧", "⌘", "C"], "Open Copylatch");
     set.open(0.9);
     set.press(&["↓"], "Choose a clip");
     press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
@@ -314,7 +314,7 @@ pub fn record(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         page.insertNewline(None);
         page.insertNewline(None);
     }
-    set.press(&["⇧", "⌘", "C"], "Open ClipStack");
+    set.press(&["⇧", "⌘", "C"], "Open Copylatch");
     set.open(0.7);
     set.press(&[], "Type to search");
     for (typed, seconds) in [("v", 0.14), ("vi", 0.14), ("vis", 0.14), ("visi", 0.14), ("visit", 1.0)] {

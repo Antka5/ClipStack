@@ -43,11 +43,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "clipstack"
+name = "copylatch"
 version = "0.3.0"
 dependencies = [
  "block2",
- "clipstack-core",
+ "copylatch-core",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -57,7 +57,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "clipstack-core"
+name = "copylatch-core"
 version = "0.3.0"
 dependencies = [
  "rusqlite",

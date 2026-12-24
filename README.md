@@ -1,15 +1,17 @@
 <div align="center">
   <img src="assets/icon.png" width="112" alt="">
-  <h1>ClipStack</h1>
+  <h1>Copylatch</h1>
   <p>A light, native clipboard manager for the macOS menu bar.</p>
   <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
 </div>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="800" alt="Opening ClipStack with a shortcut, choosing an image and pasting it into a note, then searching for a text and pasting that too">
+  <img src="docs/images/demo.gif" width="800" alt="Opening Copylatch with a shortcut, choosing an image and pasting it into a note, then searching for a text and pasting that too">
 </p>
 
-ClipStack remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
+Copylatch remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
+
+Up to version 0.3.0 it was called ClipStack. Copies with that name update to Copylatch by themselves and keep their history.
 
 ## Memory
 
@@ -23,13 +25,13 @@ Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with 
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
-In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, ClipStack 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
+In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, Copylatch 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
 
 ## Features
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="860" alt="The ClipStack panel, with the preview of a copied image next to it">
+  <img src="docs/images/panel-light.png" width="860" alt="The Copylatch panel, with the preview of a copied image next to it">
 </picture>
 
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
@@ -41,29 +43,29 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
-- **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. ClipStack follows your Mac, or you choose one in the settings.
+- **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.
 - **Your look.** Light, dark or like the Mac, with the color, the lines per clip and the text size you prefer. The settings show a sample while you choose.
 
 ## Install
 
-ClipStack needs macOS 14 or later, on Apple Silicon or Intel.
+Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
-1. Download the `.dmg` from the [latest release](https://github.com/Antka5/ClipStack/releases/latest), open it and drag ClipStack onto Applications.
-2. Open ClipStack from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+1. Download the `.dmg` from the [latest release](https://github.com/Antka5/ClipStack/releases/latest), open it and drag Copylatch onto Applications.
+2. Open Copylatch from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
 ### Pasting without ⌘V
 
-ClipStack can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. ClipStack only uses it to press ⌘V.
+Copylatch can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. Copylatch only uses it to press ⌘V.
 
-The button opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If ClipStack is not in the list, press **+** and choose it. macOS may then let you choose which apps it can control: pick the ones you paste into.
+The button opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If Copylatch is not in the list, press **+** and choose it. macOS may then let you choose which apps it can control: pick the ones you paste into.
 
 ## Shortcuts
 
 | Keys | Action |
 | --- | --- |
-| ⇧⌘C | Open or close ClipStack. You can change it in the settings |
+| ⇧⌘C | Open or close Copylatch. You can change it in the settings |
 | ↑ ↓ | Move |
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
@@ -76,13 +78,13 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | ⌘⌫ | Delete |
 | ⌘, | Settings |
 
-The gear in the panel opens a menu to check for updates, change the settings or quit ClipStack. Right-click the menu bar icon to do the same, pause ClipStack or clear the history.
+The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
 
 ## Privacy
 
-- Your clips never leave your Mac. The only connection ClipStack makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Your clips never leave your Mac. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
-- The history is in `~/Library/Application Support/ClipStack`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
+- The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.
 
 ## Build
@@ -93,14 +95,14 @@ You need [Rust](https://rustup.rs) and the Xcode Command Line Tools (`xcode-sele
 git clone https://github.com/Antka5/ClipStack.git
 cd ClipStack
 ./scripts/bundle.sh
-open dist/ClipStack.app
+open dist/Copylatch.app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
 
 ## Thanks
 
-[Maccy](https://github.com/p0deje/Maccy) is the clipboard manager that inspired this one, and the requests of its users shaped the roadmap. ClipStack does not share code with it.
+[Maccy](https://github.com/p0deje/Maccy) is the clipboard manager that inspired this one, and the requests of its users shaped the roadmap. Copylatch does not share code with it.
 
 ## License
 

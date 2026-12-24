@@ -1,4 +1,4 @@
-//! Everything in ClipStack that does not need a screen: what a clip is, how it
+//! Everything in Copylatch that does not need a screen: what a clip is, how it
 //! is stored, how it is searched and when it expires.
 
 pub mod classify;

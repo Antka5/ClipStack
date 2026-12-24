@@ -1,4 +1,4 @@
-//! ClipStack: a light clipboard manager living in the macOS menu bar.
+//! Copylatch: a light clipboard manager living in the macOS menu bar.
 
 mod app;
 #[cfg(feature = "self-test")]

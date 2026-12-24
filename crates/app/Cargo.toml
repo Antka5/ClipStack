@@ -1,5 +1,5 @@
 [package]
-name = "clipstack"
+name = "copylatch"
 description = "A light, native clipboard manager for the macOS menu bar"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ self-test = []
 
 [dependencies]
 block2 = "0.6.2"
-clipstack-core = { path = "../core" }
+copylatch-core = { path = "../core" }
 libc = "0.2.192"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
