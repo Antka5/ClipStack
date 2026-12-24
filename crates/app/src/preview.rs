@@ -1,12 +1,13 @@
 //! The side panel with the selected clip, where it came from and what can be
-//! done with it.
+//! done with it. With several clips it says how many, which ones and in what order.
 
 use crate::app::app;
 use crate::images;
 use crate::panel::{Panel, glass, picture};
+use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Sizes, rect};
-use copylatch_core::{Clip, Kind, text};
+use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
@@ -34,6 +35,10 @@ const LINE: f64 = 20.0;
 const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
 const MAX_TEXT: u32 = 20_000;
+/// Room for the number of a clip in the list of several.
+const NUMBER: f64 = 18.0;
+/// Several clips are listed up to this many. The others are only counted.
+const LISTED: usize = 8;
 /// Seconds that a picture takes to grow, or to go back.
 const GROWTH: f64 = 0.25;
 
@@ -44,9 +49,47 @@ pub struct Preview {
     growth: RefCell<Option<Growth>>,
 }
 
-/// The clip on show and the parts of its page.
+/// What the panel has selected.
+pub enum Subject {
+    One(Clip),
+    Several(Several),
+}
+
+/// Several clips, in the order they were chosen.
+pub struct Several {
+    /// Only the first ones: there may be a thousand.
+    listed: Vec<Clip>,
+    sum: Sum,
+    /// Whether they are about to be deleted, and one more press does it.
+    asked: bool,
+}
+
+impl Subject {
+    /// Nothing when there is no clip.
+    pub fn of(chosen: &[i64], asked: bool) -> Option<Subject> {
+        let clip = |id: &i64| app().store().clip(*id).ok().flatten();
+        if let [] | [_] = chosen {
+            return chosen.first().and_then(clip).map(Subject::One);
+        }
+        // "And 1 more" would take the same room as that one.
+        let listed = if chosen.len() == LISTED + 1 { chosen.len() } else { LISTED.min(chosen.len()) };
+        let listed = chosen[..listed].iter().filter_map(clip).collect();
+        Some(Subject::Several(Several { listed, sum: app().sum(chosen), asked }))
+    }
+
+    /// The clip, when it is the only one.
+    fn id(&self) -> Option<i64> {
+        match self {
+            Subject::One(clip) => Some(clip.id),
+            Subject::Several(_) => None,
+        }
+    }
+}
+
+/// What is on show and the parts of its page.
 struct Shown {
-    id: i64,
+    /// Nothing with several clips.
+    id: Option<i64>,
     /// Whether the mouse makes its picture larger, and whether it has.
     grows: bool,
     large: bool,
@@ -132,14 +175,18 @@ impl Preview {
         self.window.close();
     }
 
-    /// Shows a clip next to the main window, on its left or right, within the screen.
-    /// Pictures are small, or as large as they can be. True when the window is not
+    /// Shows what is selected next to the main window, on its left or right, within the
+    /// screen. Pictures are small, or as large as they can be. True when the window is not
     /// there yet, and `grow` has to take it.
-    pub fn show(&self, clip: &Clip, target: &Panel, main: &NSWindow, left: bool, large: bool) -> bool {
+    pub fn show(&self, what: &Subject, target: &Panel, main: &NSWindow, left: bool, large: bool) -> bool {
         let Some(screen) = main.screen().map(|s| s.visibleFrame()) else { return false };
         let mtm = target.mtm();
         let panel = main.frame();
-        let (facts, buttons) = (facts(clip), buttons(clip, target));
+        let (facts, actions, pixels) = match what {
+            Subject::One(clip) => (facts(clip), actions(clip), clip.size),
+            Subject::Several(several) => (Vec::new(), several.actions(), None),
+        };
+        let buttons = buttons(actions, target);
         // Under something this wide.
         let rows = |width: f64| facts.len().div_ceil(columns(width));
         let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
@@ -151,11 +198,14 @@ impl Preview {
                 (screen.size.height - 2.0 * GAP - PAD - below(INNER)).clamp(MAX_CONTENT, MAX_PICTURE.height),
             ),
         ];
-        let sizes = clip.size.map(|pixels| limits.map(|limit| images::fit(pixels, limit)));
+        let sizes = pixels.map(|pixels| limits.map(|limit| images::fit(pixels, limit)));
         let grows = sizes.is_some_and(|[small, large]| small != large);
         let large = large && grows;
 
-        let content = content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor());
+        let content = match what {
+            Subject::One(clip) => content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor()),
+            Subject::Several(several) => Some(several.list(mtm)),
+        };
         let (content, size) = content.map_or((None, NSSize::ZERO), |(view, size)| (Some(view), size));
         let around = |content: NSSize| {
             let inner = content.width.max(INNER);
@@ -171,7 +221,7 @@ impl Preview {
         let to = around(size);
         let from = match (self.shown.borrow().as_ref(), sizes) {
             // From where it is, even halfway.
-            (Some(s), _) if s.large && large || s.id == clip.id && s.large != large => s.extent.get(),
+            (Some(s), _) if s.large && large || s.id == what.id() && s.large != large => s.extent.get(),
             // Or as it would be without the mouse.
             (_, Some([small, _])) if large => around(small),
             _ => to,
@@ -186,11 +236,11 @@ impl Preview {
         if let Some(c) = &content {
             page.addSubview(c);
         }
-        let columns: Vec<_> = facts.chunks(rows(size.width)).map(|f| column(mtm, f)).collect();
+        let columns: Vec<_> = facts.chunks(rows(size.width).max(1)).map(|f| column(mtm, f)).collect();
         columns.iter().for_each(|c| page.addSubview(c));
         page.addSubview(&buttons);
         let extent = Cell::new(from);
-        let shown = Shown { id: clip.id, grows, large, page, content, columns, buttons, extent };
+        let shown = Shown { id: what.id(), grows, large, page, content, columns, buttons, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
@@ -253,7 +303,7 @@ impl Preview {
 
     /// Whether this clip is on show, with a picture that should not have that size.
     pub fn differs(&self, id: i64, large: bool) -> bool {
-        self.shown.borrow().as_ref().is_some_and(|s| s.id == id && s.grows && s.large != large)
+        self.shown.borrow().as_ref().is_some_and(|s| s.id == Some(id) && s.grows && s.large != large)
     }
 
     /// Whether the mouse, at a point of the window, is on the picture. A large one
@@ -265,10 +315,10 @@ impl Preview {
         })
     }
 
-    /// The clip on show.
+    /// The clip on show, when it is only one.
     #[cfg(feature = "self-test")]
     pub fn clip(&self) -> Option<i64> {
-        self.shown.borrow().as_ref().map(|s| s.id)
+        self.shown.borrow().as_ref().and_then(|s| s.id)
     }
 
     /// Whether the picture is large. Nothing while it changes size.
@@ -313,15 +363,15 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page
 }
 
-/// What can be done with a clip.
-fn buttons(clip: &Clip, target: &Panel) -> Retained<Flipped> {
+/// What can be done with what is on show.
+fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
     let mtm = target.mtm();
     let page = Flipped::new(mtm, NSRect::ZERO);
     let (mut x, mut y) = (PAD, 6.0);
-    for (title, action) in actions(clip) {
+    for (title, action) in actions {
         // SAFETY: the actions exist on Panel, which outlives this window.
         let b = unsafe {
-            NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm)
+            NSButton::buttonWithTitle_target_action(&NSString::from_str(&title), Some(target), Some(action), mtm)
         };
         b.setBezelStyle(NSBezelStyle::Push);
         b.setControlSize(NSControlSize::Small);
@@ -417,7 +467,7 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     out
 }
 
-fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
+fn actions(c: &Clip) -> Vec<(String, Sel)> {
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     match c.kind {
         Kind::Image => out.push((tr().save, sel!(saveClip:))),
@@ -429,5 +479,62 @@ fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
     if c.kind == Kind::Link || c.source_url.is_some() {
         out.push((tr().open_page, sel!(openSource:)));
     }
-    out
+    out.into_iter().map(|(title, action)| (title.into(), action)).collect()
+}
+
+impl Several {
+    /// How many they are, the first ones by name, and what there is to know before
+    /// using them.
+    fn list(&self, mtm: MainThreadMarker) -> (Retained<NSView>, NSSize) {
+        let page = Flipped::new(mtm, NSRect::ZERO);
+        let (ink, soft) = (NSColor::labelColor(), NSColor::secondaryLabelColor());
+        // Labels keep two points free on each side.
+        let add = |l: &NSTextField, x: f64, y: f64, height: f64| {
+            l.setFrame(rect(x - 2.0, y, INNER - x + 4.0, height));
+            page.addSubview(l);
+        };
+        let count = self.sum.count();
+        let title = views::label(mtm, &(tr().selected)(count as u64), 13.0, &ink);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        add(&title, 0.0, 0.0, 17.0);
+        let mut y = LINE + 2.0;
+        for (i, clip) in self.listed.iter().enumerate() {
+            add(&views::label(mtm, &(i + 1).to_string(), 12.0, &soft), 0.0, y, 16.0);
+            add(&views::label(mtm, &views::clip_title(clip), 12.0, &ink), NUMBER, y, 16.0);
+            y += LINE;
+        }
+        let more = count.saturating_sub(self.listed.len());
+        if more > 0 {
+            add(&views::label(mtm, &(tr().and_more)(more as u64), 12.0, &soft), NUMBER, y, 16.0);
+            y += LINE;
+        }
+        if let Some(note) = self.note() {
+            let l = NSTextField::wrappingLabelWithString(&NSString::from_str(&note), mtm);
+            l.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+            l.setSelectable(false);
+            let height = l.sizeThatFits(NSSize::new(INNER + 4.0, 1000.0)).height.ceil();
+            add(&l, 0.0, y + 6.0, height);
+            y += 6.0 + height;
+        }
+        page.setFrameSize(NSSize::new(INNER, y));
+        (Retained::into_super(page), NSSize::new(INNER, y))
+    }
+
+    fn note(&self) -> Option<String> {
+        if self.asked {
+            return Some(tr().delete_again.into());
+        }
+        match self.sum.together(MAX_BYTES as u64) {
+            Together::Mixed => Some(tr().not_together.into()),
+            Together::TooLarge => Some((tr().too_large)(&strings::bytes(MAX_BYTES as u64))),
+            Together::Text | Together::Files => None,
+        }
+    }
+
+    fn actions(&self) -> Vec<(String, Sel)> {
+        if self.asked {
+            return vec![((tr().delete_clips)(self.sum.count() as u64), sel!(deleteClip:))];
+        }
+        vec![(if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:))]
+    }
 }

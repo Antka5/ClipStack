@@ -68,6 +68,13 @@ pub struct Strings {
     pub plain_text: &'static str,
     pub open_page: &'static str,
 
+    pub selected: fn(u64) -> String,
+    pub and_more: fn(u64) -> String,
+    pub not_together: &'static str,
+    pub too_large: fn(&str) -> String,
+    pub delete_clips: fn(u64) -> String,
+    pub delete_again: &'static str,
+
     pub paste: &'static str,
     pub paste_plain: &'static str,
     pub copy: &'static str,

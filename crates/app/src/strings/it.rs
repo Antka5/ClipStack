@@ -47,6 +47,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Senza formato",
     open_page: "Apri pagina",
 
+    selected: |n| format!("{n} elementi selezionati"),
+    and_more: |n| format!("e altri {n}"),
+    not_together: "Testi e link non si possono copiare insieme a immagini e file.",
+    too_large: |size| format!("Insieme superano {size}: troppo per una copia sola."),
+    delete_clips: |n| format!("Elimina {n} elementi"),
+    delete_again: "Premi di nuovo ⌘⌫ per eliminarli. Non si può annullare.",
+
     paste: "Incolla",
     paste_plain: "Incolla senza formato",
     copy: "Copia",

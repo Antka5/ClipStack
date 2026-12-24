@@ -59,6 +59,16 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Plain text",
     open_page: "Open page",
 
+    // The same with several clips, always two or more. The first ones are listed, and
+    // "and 5 more" follows. Then one of the next two when they cannot be copied, or
+    // the last one after pressing ⌘⌫, over a button that says "Delete 7 clips".
+    selected: |n| format!("{n} clips selected"),
+    and_more: |n| format!("and {n} more"),
+    not_together: "Text and links cannot be copied together with images and files.",
+    too_large: |size| format!("Together they are over {size}, too much for one copy."),
+    delete_clips: |n| format!("Delete {n} clips"),
+    delete_again: "Press ⌘⌫ again to delete them. This cannot be undone.",
+
     // Right click on a clip.
     paste: "Paste",
     paste_plain: "Paste as plain text",

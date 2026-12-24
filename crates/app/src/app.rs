@@ -10,7 +10,10 @@ use crate::update::Updates;
 use crate::{images, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
-use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::{
+    Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Sum, Theme, Together, several, text,
+    uti,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
@@ -29,6 +32,7 @@ use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
 };
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -62,6 +66,8 @@ pub struct Ivars {
     /// False in self-tests: no hotkey, no synthetic keys, no sounds, no pointer.
     live: bool,
     seen: Cell<isize>,
+    /// The change count when our own files were put on the pasteboard, if ever.
+    lent: Cell<Option<isize>>,
     paused: Cell<bool>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
@@ -258,6 +264,7 @@ impl App {
             board,
             live,
             seen: Cell::new(seen),
+            lent: Cell::new(None),
             paused: Cell::new(false),
             front: RefCell::default(),
             status: RefCell::default(),
@@ -422,8 +429,13 @@ impl App {
         self.ivars().purged.set(now);
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
-        // Files made for drag and drop are only needed for a moment.
+        // Files made for drag and drop are only needed for a moment. Those on the
+        // pasteboard may be pasted at any time.
+        let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());
         self.remove_dragged(|f| {
+            if lent {
+                return false;
+            }
             let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
             age.is_some_and(|a| a.as_secs() > 3600)
         });
@@ -493,12 +505,78 @@ impl App {
             return;
         }
         let reps = pasteboard::without_lost_file(reps);
-        v.seen.set(pasteboard::write(&v.board, &reps, plain));
-        check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        self.put(&reps, plain, &[id], paste);
+    }
+
+    /// The same for several clips, as a single copy. False, and nothing happens, when
+    /// they do not go together. They are not a new clip, as the one of `use_clip` is
+    /// not: all of them move to the top. Together they never have a format, whatever
+    /// `plain` says.
+    pub fn use_clips(&self, ids: &[i64], plain: bool, paste: bool) -> bool {
+        if let [id] = ids {
+            self.use_clip(*id, plain, paste);
+            return true;
+        }
+        let Some(reps) = self.together(ids) else { return false };
+        self.put(&reps, false, ids, paste);
+        if reps.iter().any(|r| r.uti == uti::FILE_URL) {
+            self.ivars().lent.set(Some(self.ivars().seen.get()));
+        }
+        true
+    }
+
+    fn put(&self, reps: &[Representation], plain: bool, ids: &[i64], paste: bool) {
+        let v = self.ivars();
+        v.seen.set(pasteboard::write(&v.board, reps, plain));
+        check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
         self.close_panel();
         if paste && v.settings.borrow().paste_directly {
             self.paste();
         }
+    }
+
+    pub fn sum(&self, ids: &[i64]) -> Sum {
+        check("cannot read the clips", self.ivars().store.borrow().sum(ids)).unwrap_or_default()
+    }
+
+    /// What several clips are as a single copy, in this order: one text, or many files.
+    /// Nothing when they do not go together.
+    pub fn together(&self, ids: &[i64]) -> Option<Vec<Representation>> {
+        match self.sum(ids).together(pasteboard::MAX_BYTES as u64) {
+            Together::Text => {
+                let mut all = String::new();
+                for id in ids {
+                    several::add_text(&mut all, &self.plain_text(*id)?);
+                }
+                Some(vec![Representation { item: 0, uti: uti::TEXT.into(), data: all.into_bytes() }])
+            }
+            Together::Files => {
+                let (mut all, mut pictures) = (Vec::new(), 0);
+                for id in ids {
+                    let kind = check("cannot read a clip", self.store().clip(*id)).flatten()?.kind;
+                    let files = if kind == Kind::Image {
+                        // One at a time, so they are never in memory together.
+                        let files = self.image_files(*id, pictures);
+                        pictures += files.len();
+                        files.iter().enumerate().flat_map(|(n, f)| file(n as u32, f)).collect()
+                    } else {
+                        check("cannot read a clip", self.store().representations(*id))?
+                    };
+                    if files.is_empty() {
+                        return None;
+                    }
+                    several::add_items(&mut all, files);
+                }
+                Some(all)
+            }
+            Together::Mixed | Together::TooLarge => None,
+        }
+    }
+
+    fn plain_text(&self, id: i64) -> Option<String> {
+        let store = self.store();
+        let text = check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?;
+        text.or_else(|| pasteboard::unformatted(check("cannot read a clip", store.representations(id))?))
     }
 
     fn paste(&self) {
@@ -524,9 +602,10 @@ impl App {
         }
     }
 
-    pub fn delete(&self, id: i64) {
-        check("cannot delete a clip", self.ivars().store.borrow().delete(id));
-        self.remove_dragged(|f| f.file_name().to_string_lossy() == id.to_string());
+    pub fn delete(&self, ids: &[i64]) {
+        check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
+        let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
+        self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
         self.with_panel(Panel::reload);
     }
 
@@ -536,12 +615,10 @@ impl App {
         self.remove_dragged(|_| true);
     }
 
-    pub fn toggle_pin(&self, id: i64) {
-        {
-            let store = self.ivars().store.borrow();
-            let pinned = check("cannot read a clip", store.clip(id)).flatten().is_some_and(|c| c.pinned);
-            check("cannot pin a clip", store.set_pinned(id, !pinned));
-        }
+    /// Pins the clips, or unpins them if they all are.
+    pub fn toggle_pin(&self, ids: &[i64]) {
+        let pin = !self.sum(ids).all_pinned();
+        check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, pin));
         self.with_panel(Panel::reload);
     }
 
@@ -590,12 +667,13 @@ impl App {
         }
     }
 
-    /// Writes the pictures to files, for the app they are being dragged to.
-    pub fn image_files(&self, id: i64) -> Vec<PathBuf> {
+    /// Writes the pictures to files, for the app they are being dragged to or pasted
+    /// into. Their names count from `first`: together they need different ones.
+    pub fn image_files(&self, id: i64, first: usize) -> Vec<PathBuf> {
         let reps = check("cannot read a clip", self.ivars().store.borrow().representations(id)).unwrap_or_default();
         let images = reps.iter().filter(|r| is_image(&r.uti)).enumerate();
         let dir = self.drag_dir().join(id.to_string());
-        images.filter_map(|(n, r)| check("cannot prepare the drag", export(&dir, n, r))).collect()
+        images.filter_map(|(n, r)| check("cannot write a picture", export(&dir, first + n, r))).collect()
     }
 
     // MARK: Settings
@@ -884,6 +962,18 @@ fn prepare(mut capture: Capture, at: i64) -> Prepared {
         height: s.height,
     });
     Prepared { capture, thumb, at }
+}
+
+/// An item of the pasteboard with a file, as Finder makes them: apps that only take
+/// text get its name.
+fn file(item: u32, path: &Path) -> Vec<Representation> {
+    let Some(url) = path.to_str().and_then(|p| NSURL::fileURLWithPath(&NSString::from_str(p)).absoluteString()) else {
+        return Vec::new();
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    [(uti::FILE_URL, url.to_string()), (uti::TEXT, name.into_owned())]
+        .map(|(uti, data)| Representation { item, uti: uti.into(), data: data.into_bytes() })
+        .into()
 }
 
 /// The name is the one the file keeps where it is dropped.

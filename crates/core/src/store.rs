@@ -1,7 +1,7 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
-use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image};
+use crate::{Capture, Kind, Query, Representation, Settings, Sum, classify::is_image};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
 use std::path::{Path, PathBuf};
 
@@ -273,6 +273,19 @@ impl Store {
             .optional()
     }
 
+    /// Of the clips that are still there.
+    pub fn sum(&self, ids: &[i64]) -> Result<Sum> {
+        let mut sum = Sum::default();
+        let mut clip = self.db.prepare_cached("SELECT kind, pin IS NOT NULL, bytes FROM clips WHERE id = ?1")?;
+        for id in ids {
+            let found = clip.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?))).optional()?;
+            if let Some((kind, pinned, bytes)) = found {
+                sum.add(Kind::from_i64(kind), pinned, bytes as u64);
+            }
+        }
+        Ok(sum)
+    }
+
     pub fn thumbnail(&self, id: i64) -> Result<Option<Vec<u8>>> {
         self.db.prepare_cached("SELECT png FROM thumbs WHERE clip = ?1")?.query_row([id], |r| r.get(0)).optional()
     }
@@ -332,6 +345,11 @@ impl Store {
         self.db.execute("UPDATE clips SET last_at = ?2 WHERE id = ?1", [id, now]).map(drop)
     }
 
+    /// The same for several clips. They keep their order, with the first one at the top.
+    pub fn touch_all(&self, ids: &[i64], now: i64) -> Result<()> {
+        self.each(ids.iter().zip(0..), |(id, after)| self.touch(*id, now - after))
+    }
+
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
         let sql = if pinned {
             "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL"
@@ -341,9 +359,25 @@ impl Store {
         self.db.execute(sql, [id]).map(drop)
     }
 
+    /// The first one goes above the others, under what is pinned already.
+    pub fn pin_all(&self, ids: &[i64], pinned: bool) -> Result<()> {
+        self.each(ids, |id| self.set_pinned(*id, pinned))
+    }
+
     pub fn delete(&self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        self.delete_all(&[id])
+    }
+
+    pub fn delete_all(&self, ids: &[i64]) -> Result<()> {
+        self.each(ids, |id| self.db.execute("DELETE FROM clips WHERE id = ?1", [id]).map(drop))?;
         self.reclaim()
+    }
+
+    /// Changes several clips at once: all of them, or none if something goes wrong.
+    fn each<T>(&self, all: impl IntoIterator<Item = T>, change: impl FnMut(T) -> Result<()>) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        all.into_iter().try_for_each(change)?;
+        tx.commit()
     }
 
     /// Empties the history, keeping what is pinned.

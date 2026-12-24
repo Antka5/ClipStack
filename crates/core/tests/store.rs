@@ -1,4 +1,6 @@
-use copylatch_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
+use copylatch_core::{
+    Capture, Kind, Query, Representation, Retention, Settings, Store, Together, store::Thumbnail, uti,
+};
 use std::path::PathBuf;
 
 const DAY: i64 = 86_400_000;
@@ -80,6 +82,41 @@ fn pins_stay_on_top_in_the_order_they_were_pinned() {
     s.set_pinned(v[0], true).unwrap();
     s.set_pinned(v[2], true).unwrap();
     assert_eq!(ids(&s, ""), [v[2], v[0], v[3], v[1]]);
+}
+
+#[test]
+fn several_clips_change_together() {
+    let mut s = Store::in_memory().unwrap();
+    let v: Vec<i64> = (1..=5).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
+    // Used together, they go to the top in the order they were chosen.
+    s.touch_all(&[v[1], v[3], v[0]], 100).unwrap();
+    assert_eq!(ids(&s, ""), [v[1], v[3], v[0], v[4], v[2]]);
+    // Pinned together too, but under the ones that were there.
+    s.set_pinned(v[4], true).unwrap();
+    s.pin_all(&[v[2], v[4], v[0]], true).unwrap();
+    assert_eq!(ids(&s, ""), [v[4], v[2], v[0], v[1], v[3]]);
+    s.pin_all(&[v[4], v[2], v[0]], false).unwrap();
+    assert_eq!(ids(&s, ""), [v[1], v[3], v[0], v[4], v[2]]);
+    s.delete_all(&[v[3], v[1], v[3]]).unwrap();
+    assert_eq!(ids(&s, ""), [v[0], v[4], v[2]]);
+    assert!(s.representations(v[1]).unwrap().is_empty());
+}
+
+#[test]
+fn several_clips_add_up() {
+    let mut s = Store::in_memory().unwrap();
+    let a = text(&mut s, "uno", 1);
+    let b = add(&mut s, uti::PNG, &[7; 1000], "Safari", 2);
+    let c = text(&mut s, "https://example.com", 3);
+    s.set_pinned(a, true).unwrap();
+    let sum = s.sum(&[c, a]).unwrap();
+    assert_eq!((sum.texts, sum.files, sum.pinned, sum.bytes), (2, 0, 1, 22));
+    assert_eq!(sum.together(1000), Together::Text);
+    let sum = s.sum(&[a, b]).unwrap();
+    assert_eq!((sum.texts, sum.files, sum.bytes), (1, 1, 1003));
+    assert_eq!(sum.together(5000), Together::Mixed);
+    s.delete(b).unwrap();
+    assert_eq!(s.sum(&[a, b]).unwrap().count(), 1, "one is gone");
 }
 
 #[test]

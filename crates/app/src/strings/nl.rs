@@ -47,6 +47,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Zonder opmaak",
     open_page: "Open pagina",
 
+    selected: |n| format!("{n} onderdelen geselecteerd"),
+    and_more: |n| format!("en nog {n}"),
+    not_together: "Tekst en links kunnen niet samen met afbeeldingen en bestanden worden gekopieerd.",
+    too_large: |size| format!("Samen zijn ze groter dan {size}: te veel voor één kopie."),
+    delete_clips: |n| format!("Verwijder {n} onderdelen"),
+    delete_again: "Druk nogmaals op ⌘⌫ om ze te verwijderen. Dit kan niet ongedaan worden gemaakt.",
+
     paste: "Plak",
     paste_plain: "Plak zonder opmaak",
     copy: "Kopieer",

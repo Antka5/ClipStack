@@ -139,6 +139,7 @@ pub fn run(mtm: MainThreadMarker) {
         pointing(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
+        choosing(mtm, &board, &dir);
         buttons(mtm);
         looks(mtm, &board);
         if let Some(shots) = shots {
@@ -323,7 +324,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         check!("TIFF is compressed to PNG", data.uti == uti::PNG && data.data.len() * 10 < tiff.len());
         check!("source page is kept", clip.source_url.as_deref() == Some("https://example.com/foto"));
         check!("thumbnail is made", app().store().thumbnail(r.id).expect("thumb").is_some_and(|t| t.len() < 40_000));
-        let files = app().image_files(r.id);
+        let files = app().image_files(r.id, 0);
         let same = |f: &PathBuf| std::fs::read(f).is_ok_and(|d| d == data.data);
         check!("dragged image becomes a file", files.len() == 1 && files.iter().all(same));
     }
@@ -536,13 +537,13 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the first one alone is another clip", newest() != Some(both));
 
     let id = newest().expect("a clip");
-    let files: Vec<PathBuf> = [both, id].iter().flat_map(|id| app().image_files(*id)).collect();
+    let files: Vec<PathBuf> = [both, id].iter().flat_map(|id| app().image_files(*id, 0)).collect();
     let names: Vec<_> = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy()).collect();
     let dated = |n: &str| n.starts_with(&format!("{} 20", tr().image));
     check!("dragged pictures are named after the date", names.len() == 3 && names.iter().all(|n| dated(n)));
     check!("and the second of a clip has a number", names[1].ends_with(" 2.png") && !names[2].ends_with(" 2.png"));
     let here = || files.iter().map(|f| f.exists()).collect::<Vec<_>>();
-    app().delete(id);
+    app().delete(&[id]);
     check!("deleting a clip deletes its file too", here() == [true, true, false]);
     app().clear();
     check!("and so does clearing the history", titles("").is_empty() && here() == [false; 3]);
@@ -1480,6 +1481,299 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
+/// Several clips, used together.
+fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let (none, shift) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Shift);
+    let command = NSEventModifierFlags::Command;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string()).unwrap_or_default();
+    let offers = |t: &str| board.types().is_some_and(|all| all.iter().any(|o| o.to_string() == t));
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let row_of = |title: &str| {
+        let row = titles("").iter().position(|t| t == title).expect("a clip") as isize;
+        // Past the titles of the sections above it.
+        (row..row + 6)
+            .find(|r| app().with_panel(|p| (0..=*r).filter(|r| p.is_clip(*r)).count() as isize) == Some(row + 1))
+    };
+    let click = |title: &str, flags| app().with_panel(|p| p.click(row_of(title).expect("a row"), flags));
+    let names = |ids: Vec<i64>| -> Vec<String> {
+        ids.iter().map(|id| views::clip_title(&app().store().clip(*id).expect("clip").expect("exists"))).collect()
+    };
+    let chosen = || names(app().with_panel(|p| p.chosen()).unwrap_or_default());
+    // As the rows say, in the order of their numbers, which must be 1, 2, 3...
+    let numbered = || {
+        // Rows that have just changed come at the next turn.
+        spin(mtm, 0.03);
+        let cells = clips(&page());
+        let labels =
+            |c: &ClipCell| find::<NSTextField>(c).iter().map(|l| l.stringValue().to_string()).collect::<Vec<_>>();
+        let mut all: Vec<(usize, String)> =
+            cells.iter().map(|c| labels(c)).filter_map(|l| Some((l[2].parse().ok()?, l[0].clone()))).collect();
+        all.sort();
+        let in_order = all.iter().enumerate().all(|(i, (n, _))| i + 1 == *n);
+        (if in_order { all } else { Vec::new() }).into_iter().map(|(_, title)| title).collect::<Vec<_>>()
+    };
+    let highlighted = || {
+        spin(mtm, 0.03);
+        clips(&page()).iter().filter(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized).count()
+    };
+    let told = |what: &str| {
+        spin(mtm, 0.2);
+        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        side.is_some_and(|v| says(&v, what))
+    };
+    let reopen = || {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+    let down = |flags| press(mtm, 125, "\u{F701}", flags);
+    let up = |flags| press(mtm, 126, "\u{F700}", flags);
+    let enter = |flags| press(mtm, 36, "\r", flags);
+    let delete = || press(mtm, 51, "\u{7f}", command);
+    let escape = || press(mtm, 53, "\u{1b}", none);
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    (1..=4).for_each(|i| text(&format!("nota {i}")));
+    text("con a capo\n");
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"ricco"), (uti::HTML, b"<b>ricco</b>")]]);
+    text("https://example.com/pagina");
+    let before = titles("");
+
+    // With the mouse.
+    reopen();
+    let point = |title: &str| app().with_panel(|p| p.point_at_row(row_of(title).expect("a row")));
+    point("nota 2");
+    click("nota 2", command);
+    check!("command-click keeps the clip under the mouse", chosen() == ["nota 2"] && numbered() == ["nota 2"]);
+    point("nota 4");
+    check!("the mouse does not take it away", chosen() == ["nota 2"] && highlighted() == 1);
+    click("ricco", command);
+    click("nota 3", command);
+    point("nota 1");
+    let three = ["nota 2", "ricco", "nota 3"];
+    check!(
+        "others join it, in the order of the clicks",
+        chosen() == three && numbered() == three && highlighted() == 3
+    );
+    check!("the panel stays open", is_open());
+    check!("the preview says how many they are", told(&(tr().selected)(3)) && told("ricco"));
+    check!("and offers no action for only one", {
+        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+        find::<NSButton>(&side).iter().map(|b| b.title().to_string()).collect::<Vec<_>>() == [tr().pin]
+    });
+    click("ricco", command);
+    check!("another click takes one away", chosen() == ["nota 2", "nota 3"] && numbered() == ["nota 2", "nota 3"]);
+    click("ricco", command);
+    let menu = app().with_panel(|p| p.menu_of_chosen());
+    let same = |a: Option<Vec<String>>, b: &[&str]| a.is_some_and(|a| a == b);
+    check!("the menu is for all of them", same(menu, &[tr().copy, tr().pin, &(tr().delete_clips)(3)]));
+
+    let (changes, pastes) = (board.changeCount(), app().pastes());
+    enter(none);
+    check!("return joins the texts, in the order they were chosen", pasted() == "nota 2\nnota 3\nricco");
+    check!("in one item, without a format", {
+        board.pasteboardItems().is_some_and(|i| i.len() == 1)
+            && !offers(uti::HTML)
+            && board.changeCount() == changes + 1
+    });
+    check!("and closes the panel without pasting", !is_open() && app().pastes() == pastes);
+    app().check_pasteboard(origin("Notes"));
+    let after = titles("");
+    check!("they are not a new clip", after.len() == before.len());
+    check!("but all move to the top, in that order", after[..3] == ["nota 2", "nota 3", "ricco"]);
+
+    reopen();
+    click("con a capo", command);
+    click("https://example.com/pagina", command);
+    click("nota 1", command);
+    press(mtm, 8, "c", command);
+    check!(
+        "command-C too, and a line that ends stays one",
+        pasted() == "con a capo\nhttps://example.com/pagina\nnota 1"
+    );
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    reopen();
+    let pastes = app().pastes();
+    click("nota 4", command);
+    click("nota 1", command);
+    enter(shift);
+    check!("they are pasted once", app().pastes() == pastes + 1 && pasted() == "nota 4\nnota 1");
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+    reopen();
+    click("nota 4", command);
+    click("nota 1", command);
+    click("nota 3", none);
+    check!("a plain click uses that clip only", pasted() == "nota 3" && !is_open());
+    reopen();
+    click("ricco", command);
+    enter(none);
+    check!("one alone keeps its format", offers(uti::HTML));
+
+    // With the keyboard. The clips from the top, to compare with.
+    reopen();
+    let list = titles("");
+    let first = |n: &[usize]| n.iter().map(|i| list[*i].trim_end().to_string()).collect::<Vec<_>>();
+    down(shift);
+    check!("shift-down starts from the top", chosen() == first(&[0]));
+    [0, 1].iter().for_each(|_| down(shift));
+    check!("and goes on", chosen() == first(&[0, 1, 2]) && numbered() == first(&[0, 1, 2]));
+    up(shift);
+    check!("shift-up takes back the last one", chosen() == first(&[0, 1]) && numbered() == first(&[0, 1]));
+    down(none);
+    check!(
+        "an arrow alone goes back to one clip",
+        chosen() == first(&[2]) && numbered().is_empty() && highlighted() == 1
+    );
+    up(shift);
+    up(shift);
+    check!("upwards the order is the other way round", chosen() == first(&[2, 1, 0]));
+    up(shift);
+    check!("the selection stops at the top", chosen() == first(&[2, 1, 0]));
+    escape();
+    check!("escape lets them go, and the panel stays", chosen().is_empty() && highlighted() == 0 && is_open());
+    down(none);
+    down(shift);
+    app().with_panel(|p| p.type_text("nota"));
+    check!("a search starts over", chosen().len() == 1 && numbered().is_empty() && highlighted() == 1);
+    escape();
+    check!("and escape clears it", chosen().is_empty() && is_open());
+
+    // Pinned, and still selected.
+    let pinned = || {
+        let rows = app().store().rows(&Query::default(), None).expect("rows");
+        names(rows.iter().filter(|r| r.pinned).map(|r| r.id).collect())
+    };
+    click("nota 3", command);
+    click("nota 1", command);
+    click("ricco", command);
+    let three = ["nota 3", "nota 1", "ricco"];
+    press(mtm, 35, "p", command);
+    check!("command-P pins them in that order", pinned() == three);
+    check!("and they stay selected", chosen() == three && numbered() == three && highlighted() == 3);
+    text("arrivata");
+    check!("also when a new copy comes", chosen() == three && numbered() == three);
+    press(mtm, 35, "p", command);
+    check!("once more, and none is pinned", pinned().is_empty() && chosen() == three);
+    click("ricco", command);
+    press(mtm, 35, "p", command);
+    click("ricco", command);
+    press(mtm, 35, "p", command);
+    check!("some pinned and some not become all pinned", pinned() == three);
+    press(mtm, 35, "p", command);
+    press(mtm, 31, "o", command);
+    press(mtm, 1, "s", command);
+    check!("open and save are not for several", is_open() && chosen() == three);
+
+    // Deleted, but not by mistake.
+    let before = titles("");
+    let all_here = || titles("") == before;
+    delete();
+    check!("command-delete asks first", all_here() && told(tr().delete_again) && told(&(tr().selected)(3)));
+    app().with_panel(|p| p.repeat_delete());
+    check!("keeping it down is not an answer", all_here());
+    escape();
+    check!("escape is a no", all_here() && !told(tr().delete_again) && chosen() == three);
+    delete();
+    down(shift);
+    up(shift);
+    delete();
+    check!("so is any other key", all_here() && chosen() == three && told(tr().delete_again));
+    delete();
+    let left = titles("");
+    check!(
+        "twice in a row deletes them",
+        left.len() == before.len() - 3 && !left.iter().any(|t| three.contains(&&**t))
+    );
+    delete();
+    check!("and nothing else", titles("") == left && chosen().is_empty() && highlighted() == 0);
+
+    // Pictures and files.
+    let pictures = [5, 6].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::PNG));
+    for p in &pictures {
+        copy(mtm, board, "Safari", &[&[(uti::PNG, p)]]);
+    }
+    let urls = ["file:///tmp/uno.pdf", "file:///tmp/due%20file.txt"];
+    let items = urls.map(|u| [(uti::FILE_URL, u.as_bytes())]);
+    copy(mtm, board, "Finder", &items.each_ref().map(|i| &i[..]));
+    reopen();
+    [0, 1, 2].iter().for_each(|_| down(shift));
+    let count = titles("").len();
+    enter(none);
+    let given = || -> Vec<String> {
+        let items = board.pasteboardItems().map(|i| i.to_vec()).unwrap_or_default();
+        items
+            .iter()
+            .filter_map(|i| i.stringForType(&NSString::from_str(uti::FILE_URL)))
+            .map(|s| s.to_string())
+            .collect()
+    };
+    let files = given();
+    check!("pictures and files go as files, in order", files.len() == 4 && files[..2] == urls);
+    let paths = Capture {
+        reps: files[2..]
+            .iter()
+            .map(|f| Representation { item: 0, uti: uti::FILE_URL.into(), data: f.as_bytes().into() })
+            .collect(),
+        ..Capture::default()
+    }
+    .files();
+    let contents: Vec<_> = paths.iter().filter_map(|p| std::fs::read(p).ok()).collect();
+    check!("the pictures are whole", contents.len() == 2 && contents[0] == pictures[1] && contents[1] == pictures[0]);
+    let folders: Vec<&Path> = paths.iter().filter_map(|p| Path::new(p).parent()).collect();
+    check!("in our own folder, with different names", {
+        let [a, b] = [0, 1].map(|i| Path::new(&paths[i]).file_name());
+        folders.iter().all(|f| f.starts_with(dir)) && a != b
+    });
+    app().check_pasteboard(origin("Finder"));
+    check!("they are not a new clip either", titles("").len() == count);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for f in &folders {
+        std::fs::File::open(f).and_then(|f| f.set_modified(long_ago)).expect("an older folder");
+    }
+    app().purge();
+    check!("their files last as long as they can be pasted", paths.iter().all(|p| Path::new(p).exists()));
+    text("altro");
+    app().purge();
+    check!("and no longer", !paths.iter().any(|p| Path::new(p).exists()));
+
+    // Dragged.
+    reopen();
+    [0, 1, 2, 3].iter().for_each(|_| down(shift));
+    let changes = board.changeCount();
+    enter(none);
+    check!("texts and pictures do not go together", is_open() && board.changeCount() == changes);
+    check!("and the preview says so", told(tr().not_together));
+    let menu = app().with_panel(|p| p.menu_of_chosen());
+    check!("the menu does not offer it", same(menu, &[tr().pin, &(tr().delete_clips)(4)]));
+    let row = row_of("altro").expect("a row");
+    app().with_panel(|p| p.drag(row, board));
+    check!("nor can they be dragged", board.types().is_none_or(|t| t.is_empty()));
+    click("altro", command);
+    app().with_panel(|p| p.drag(row + 1, board));
+    check!("without the text they can", given().len() == 4 && given()[..2] == urls);
+    app().with_panel(|p| p.drag(row, board));
+    check!("a clip that is not selected leaves alone", pasted() == "altro");
+    escape();
+    click("nota 4", command);
+    click("altro", command);
+    app().with_panel(|p| p.drag(row, board));
+    check!("texts leave as one", pasted() == "nota 4\naltro" && board.pasteboardItems().is_some_and(|i| i.len() == 1));
+
+    // Only with a format.
+    let rtf = br"{\rtf1\ansi solo {\b RTF}}";
+    copy(mtm, board, "Notes", &[&[(uti::RTF, rtf)]]);
+    copy(mtm, board, "Notes", &[&[(uti::HTML, b"<p>solo <i>HTML</i></p>")]]);
+    reopen();
+    [0, 1, 2].iter().for_each(|_| down(shift));
+    enter(none);
+    check!("a text without a plain one gets it", pasted() == "solo HTML\nsolo RTF\naltro");
+    app().apply(Settings::default());
+}
+
 // MARK: Look
 
 /// The views of a kind that are on show, wherever they are.
@@ -1996,6 +2290,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a large picture was shown every time", pictures.get());
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
+    choose_many(mtm, board, open);
     if asleep {
         return println!("skip: growth and large panels, which take a display that is on");
     }
@@ -2010,6 +2305,51 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         println!("     {name}, on the same picture: {large:.1} MB");
         check!(format!("{name} takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
     }
+}
+
+/// All the thousand clips selected, and the hundred pictures copied together. `open` is
+/// what the panel takes with one of them.
+fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
+    let choose = |filter: usize, count: usize| {
+        autoreleasepool(|_| {
+            app().open_panel(false);
+            app().with_panel(|p| p.set_filter(filter));
+            app().with_panel(|p| p.select_first());
+        });
+        let t = std::time::Instant::now();
+        (1..count).for_each(|_| autoreleasepool(|_| app().with_panel(|p| p.extend(true))).unwrap_or(()));
+        let each = t.elapsed().as_secs_f64() * 1000.0 / count as f64;
+        spin(mtm, 0.4);
+        (app().with_panel(|p| p.chosen().len()) == Some(count), each)
+    };
+    let close = || {
+        autoreleasepool(|_| app().close_panel());
+        spin(mtm, 0.15);
+    };
+    let (mut all, mut each) = choose(0, 1000);
+    let many = footprint();
+    close();
+    let held = in_use();
+    for _ in 0..5 {
+        let (whole, time) = choose(0, 1000);
+        (all, each) = (all && whole, each.max(time));
+        close();
+    }
+    let growth = in_use() - held;
+    println!("     1000 clips selected: {many:.1} MB, {each:.1} ms for each one, {growth:.2} MB more after 5 times");
+    check!("a thousand clips are selected", all);
+    check!("they take no more than one", many - open < 5.0);
+    check!("nor does selecting them leave anything behind", growth < MAX_GROWTH_MB);
+
+    let (whole, _) = choose(2, 100);
+    let t = std::time::Instant::now();
+    press(mtm, 36, "\r", NSEventModifierFlags::empty());
+    let time = t.elapsed().as_secs_f64() * 1000.0;
+    let pasted = footprint();
+    println!("     100 pictures copied together: {pasted:.1} MB, in {time:.0} ms");
+    check!("a hundred pictures are copied", whole && board.pasteboardItems().is_some_and(|i| i.len() == 100));
+    check!("without having them all in memory", pasted - open < 5.0);
+    app().check_pasteboard(origin("Finder"));
 }
 
 // MARK: Languages
@@ -2073,8 +2413,14 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     // Past the pasteboard, which only knows the present.
     let mut store = Store::open(&data.join("history.sqlite")).expect("the history");
     let [_, id] = [1, 2].map(|_| store.insert(&clip, kind, None, at).expect("stored").id);
+    // Enough of them not to be all listed when they are selected together.
+    for i in 1..=12 {
+        let (uti, kind) = if i == 1 { (uti::PNG, Kind::Image) } else { (uti::TEXT, Kind::Text) };
+        let rep = Representation { item: 0, uti: uti.into(), data: format!("{i}").into() };
+        store.insert(&Capture { reps: vec![rep], ..Capture::default() }, kind, None, at).expect("stored");
+    }
     drop(store);
-    app().toggle_pin(id);
+    app().toggle_pin(&[id]);
     let before = strings::language();
     for l in Language::ALL {
         let (mut wrong, mut off_center) = (Vec::new(), false);
@@ -2096,6 +2442,18 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
                 off_center |= !centered();
+            }
+        }
+        // All of them, which do not go together, and then about to be deleted.
+        app().with_panel(|p| (1..13).for_each(|_| p.extend(true)));
+        app().with_panel(|p| p.update_preview());
+        for name in ["several", "deleting"] {
+            if name == "deleting" {
+                press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command);
+            }
+            spin(mtm, 0.05);
+            if let Some((main, Some(preview))) = app().with_panel(|p| p.windows()) {
+                look(&[main, preview], name);
             }
         }
         app().close_panel();
@@ -2181,7 +2539,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
     copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe Copylatch team"))]]);
     let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
-    app().toggle_pin(pin);
+    app().toggle_pin(&[pin]);
     copy(mtm, board, "Finder", &[&[(uti::FILE_URL, t("file:///tmp/Quarterly%20report.pdf"))]]);
     copy(mtm, board, "Mail", &[&[(uti::TEXT, t("Lunch on Thursday at 12:30, usual place?"))]]);
     for _ in 0..3 {
@@ -2208,6 +2566,29 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             let path = dir.join(format!("panel-{name}.png"));
             check!(format!("screenshot: panel, {name}"), shoot(&windows, &path));
         }
+        app().close_panel();
+        spin(mtm, 0.2);
+    }
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        app().open_panel(false);
+        spin(mtm, 0.3);
+        let shot = |what: &str| {
+            spin(mtm, 0.5);
+            let windows = app().with_panel(|p| p.windows()).map(|(main, side)| [Some(main), side]);
+            let windows: Vec<_> = windows.into_iter().flatten().flatten().collect();
+            let path = dir.join(format!("panel-{what}-{name}.png"));
+            check!(format!("screenshot: {what}, {name}"), windows.len() == 2 && shoot(&windows, &path));
+        };
+        // Out of order: the text at the bottom, the link, and one from the terminal.
+        for row in [6, 4, 5] {
+            app().with_panel(|p| p.click(row, NSEventModifierFlags::Command));
+        }
+        shot("several");
+        press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command);
+        shot("deleting");
+        app().with_panel(|p| p.click(3, NSEventModifierFlags::Command));
+        shot("mixed");
         app().close_panel();
         spin(mtm, 0.2);
     }
