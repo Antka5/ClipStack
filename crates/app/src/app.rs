@@ -1417,13 +1417,10 @@ impl App {
             Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
             _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
         };
-        let behind = share::in_front();
         let alert = NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(detail));
-        come_forward(self.mtm());
-        alert.runModal();
-        share::give_back(self.mtm(), behind.as_deref());
+        in_front_while(self.mtm(), || alert.runModal());
     }
 
     /// The process with the share menu has quit. Its files last a while more: the app

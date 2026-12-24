@@ -427,6 +427,10 @@ impl Editor {
         let (command, shift) =
             (flags.contains(NSEventModifierFlags::Command), flags.contains(NSEventModifierFlags::Shift));
         match event.keyCode() {
+            // Kept down, a key neither answers the question nor asks it again.
+            53 if event.isARepeat() => {}
+            36 | 76 if event.isARepeat() && self.is_asking() => {}
+            51 if event.isARepeat() && command && self.is_asking() => {}
             53 if self.is_asking() => self.ask(false),
             53 => self.cancel(),
             36 | 76 if command => _ = self.use_text(),
