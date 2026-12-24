@@ -43,8 +43,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "copylatch"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2",
  "copylatch-core",
@@ -58,18 +64,12 @@ dependencies = [
 
 [[package]]
 name = "copylatch-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "sha2",
  "unicode-normalization",
 ]
-
-[[package]]
-name = "const-oid"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "cpufeatures"
