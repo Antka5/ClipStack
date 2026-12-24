@@ -37,6 +37,7 @@ use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
+use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{
@@ -58,7 +59,7 @@ use objc2_app_kit::{
 use objc2_app_kit::{
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
     NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
-    NSProgressIndicator, NSRunningApplication,
+    NSProgressIndicator, NSRunningApplication, NSScrollViewDidLiveScrollNotification,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
@@ -197,6 +198,7 @@ pub fn run(mtm: MainThreadMarker) {
         naming(mtm, &board);
         choosing(mtm, &board, &dir);
         undoing(mtm, &board, &dir);
+        steering(mtm, &board);
         in_turn(mtm, &board);
         holding(mtm, &board);
         buttons(mtm);
@@ -3877,6 +3879,283 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("a changed text is not lost with its clip", there("uno, cambiato") && on_disk().len() == 4);
     close();
     app().delete(&app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect::<Vec<_>>());
+    app().apply(Settings::default());
+}
+
+/// A wheel that turns by this many points, as macOS tells it to a view.
+fn wheel(points: i32) -> Retained<NSEvent> {
+    #[repr(C)]
+    struct CgEvent([u8; 0]);
+    // SAFETY: how CoreGraphics names what a CGEventRef points to.
+    unsafe impl RefEncode for CgEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateScrollWheelEvent2(
+            source: *mut c_void,
+            units: u32,
+            wheels: u32,
+            first: i32,
+            second: i32,
+            third: i32,
+        ) -> *mut CgEvent;
+        fn CFRelease(object: *mut c_void);
+    }
+    // SAFETY: the event is only made, never posted, and released once.
+    unsafe {
+        let event = CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 0, 1, points, 0, 0);
+        let made: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), eventWithCGEvent: event];
+        CFRelease(event.cast());
+        made.expect("an event")
+    }
+}
+
+/// The mouse and the arrows on the same list: neither takes the selection from the other.
+fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const DOWN: (u16, &str) = (125, "\u{F701}");
+    const UP: (u16, &str) = (126, "\u{F700}");
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    let key = |(code, chars): (u16, &str)| press(mtm, code, chars, none);
+    let repeat = |(code, chars): (u16, &str), times: usize| {
+        (0..times).for_each(|_| keyboard(mtm, NSEventType::KeyDown, code, chars, none, true));
+    };
+    // The middle of a row, that far from the left of the list.
+    let on_row = |row: isize, x: f64| {
+        let (list, window) = (list(), app().with_panel(|p| p.windows().0).expect("the panel is open"));
+        let at = NSPoint::new(x, list.rectOfRow(row).mid().y);
+        window.convertPointToScreen(list.convertPoint_toView(at, None))
+    };
+    let mouse = |at: NSPoint| _ = app().with_panel(|p| p.move_mouse(at));
+    let by = |at: NSPoint, x: f64, y: f64| NSPoint::new(at.x + x, at.y + y);
+    let part = |a: NSPoint, b: NSPoint, way: f64| NSPoint::new(a.x + (b.x - a.x) * way, a.y + (b.y - a.y) * way);
+    // Goes there a few points at a time, and says which clips were selected on the way.
+    let glide = |from: NSPoint, to: NSPoint| {
+        let steps = ((to.x - from.x).hypot(to.y - from.y) / 7.0).ceil() as usize;
+        let mut seen: Vec<String> = Vec::new();
+        for step in 0..=steps {
+            mouse(part(from, to, step as f64 / steps as f64));
+            seen.extend(selected());
+        }
+        seen.dedup();
+        seen
+    };
+    let roll = |points: f64| {
+        let (list, scroll) = (list(), list().enclosingScrollView().expect("a scroll view"));
+        let clip = scroll.contentView();
+        clip.scrollToPoint(NSPoint::new(0.0, list.visibleRect().origin.y + points));
+        scroll.reflectScrolledClipView(&clip);
+        // SAFETY: the constant is AppKit's own. This is how it says that the user did it.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSScrollViewDidLiveScrollNotification, Some(&scroll));
+        }
+    };
+    let shown = || app().with_panel(|p| p.preview()).flatten().and_then(|p| p.clip());
+    let id = || app().with_panel(|p| p.selected()).flatten();
+    let top = || press(mtm, UP.0, UP.1, command);
+    // Longer than anything here waits for.
+    let pause = || spin(mtm, 0.4);
+    let start = |spot: u32| {
+        app().close_panel();
+        let panel = Arrangement { spot: Some((spot, 100_000)), ..Arrangement::default() };
+        app().apply(Settings { panel, ..Settings::default() });
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+
+    app().close_panel();
+    app().store().clear().expect("cleared");
+    // Row 0 is the title, and row n is clip n.
+    (1..=30).rev().for_each(|i| copy(mtm, board, "Notes", &[&[(uti::TEXT, format!("nota {i}").as_bytes())]]));
+
+    // A bump.
+    start(50_000);
+    let rest = on_row(5, 100.0);
+    mouse(rest);
+    check!("coming from afar, the mouse selects", is("nota 5"));
+    top();
+    key(DOWN);
+    mouse(by(rest, 1.0, 0.0));
+    mouse(by(rest, 3.0, 4.0));
+    check!("after a key, a bump of the mouse selects nothing", is("nota 2"));
+    mouse(by(rest, 4.0, 4.0));
+    check!("after more than five points the mouse counts", is("nota 5"));
+    let edge = by(on_row(5, 100.0), 0.0, -list().rectOfRow(5).size.height / 2.0);
+    mouse(by(edge, 0.0, 1.0));
+    mouse(by(edge, 0.0, -1.0));
+    check!("and from there every point does", is("nota 6"));
+    key(UP);
+    mouse(by(edge, 0.0, 2.0));
+    check!("until the next key", is("nota 5"));
+    press(mtm, 35, "p", command);
+    press(mtm, 35, "p", command);
+    mouse(by(edge, 0.0, -2.0));
+    check!("whatever it does", is("nota 5"));
+
+    // The end of the list.
+    start(50_000);
+    repeat(DOWN, 1);
+    check!("an arrow that repeats enters the list", is("nota 1"));
+    repeat(DOWN, 33);
+    check!("held down, it stops at the end", is("nota 30"));
+    key(DOWN);
+    check!("a new press starts again from the top", is("nota 1"));
+    repeat(UP, 2);
+    check!("held up, it stops at the top", is("nota 1"));
+    key(UP);
+    check!("a new press goes to the end", is("nota 30"));
+    let control = NSEventModifierFlags::Control;
+    keyboard(mtm, NSEventType::KeyDown, 45, "n", control, true);
+    check!("control-N held down stops too", is("nota 30"));
+    press(mtm, 45, "n", control);
+    check!("and starts again when pressed", is("nota 1"));
+
+    // When the preview follows.
+    start(50_000);
+    let since = std::time::Instant::now();
+    key(DOWN);
+    check!("the first preview waits", shown().is_none() || since.elapsed().as_secs_f64() > 0.12);
+    preview(mtm);
+    let quick = |go: &dyn Fn()| {
+        go();
+        let before = std::time::Instant::now();
+        spin(mtm, 0.03);
+        (id().is_some() && shown() == id(), before.elapsed().as_secs_f64() < 0.1)
+    };
+    check!("with one open, an arrow changes it at once", quick(&|| key(DOWN)).0);
+    let waits = |(shown, soon): (bool, bool)| !shown || !soon;
+    check!("not one that repeats", waits(quick(&|| repeat(DOWN, 1))));
+    pause();
+    check!("until it rests", shown() == id());
+    check!(
+        "nor the mouse",
+        waits(quick(&|| {
+            mouse(on_row(7, 100.0));
+            mouse(on_row(8, 100.0));
+        }))
+    );
+    pause();
+    check!("until it rests too", is("nota 8") && shown() == id());
+
+    // On the way to the preview.
+    for (spot, side, x) in [(50_000, "right", 130.0), (950_000, "left", 270.0)] {
+        start(spot);
+        mouse(on_row(7, x));
+        mouse(on_row(8, x));
+        let window = preview(mtm).expect("the preview is open");
+        let right = beside(window, frame()) && window.min().x > frame().min().x;
+        check!(format!("the preview is on the {side}"), right == (side == "right"));
+        // The last button of the preview, near its bottom.
+        let button =
+            NSPoint::new(if right { window.min().x + 60.0 } else { window.max().x - 60.0 }, window.min().y + 22.0);
+        let from = on_row(8, x);
+        check!("on the way to its buttons the clip stays", glide(from, button) == ["nota 8"]);
+        pause();
+        check!("and also there", is("nota 8") && shown() == id());
+
+        // Back, and stopping halfway.
+        mouse(on_row(8, x));
+        check!("coming back selects as always", is("nota 8"));
+        // On the same way, but only as far as two rows above.
+        let near = part(from, button, (on_row(6, x).y - from.y) / (button.y - from.y));
+        check!("over two other clips", glide(from, near) == ["nota 8"]);
+        check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
+        press(mtm, 51, "\u{7f}", command);
+        check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
+        pause();
+        press(mtm, 51, "\u{7f}", command);
+        check!("only after", titles("").len() == 29);
+        press(mtm, 6, "z", command);
+
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        app().with_panel(|p| p.click(6, command));
+        check!("a click means the clip under the mouse, and only that", {
+            is("nota 6") && app().with_panel(|p| p.chosen().len()) == Some(1)
+        });
+        press(mtm, 53, "\u{1b}", none);
+
+        // Any other direction.
+        mouse(on_row(7, x));
+        mouse(on_row(8, x));
+        preview(mtm);
+        check!("straight up, every clip is selected", glide(from, on_row(5, x)).len() == 4);
+        mouse(on_row(8, x));
+        let away = on_row(6, if right { 20.0 } else { 380.0 });
+        check!("and away from the preview", glide(on_row(8, x), away).len() == 3);
+
+        // A key comes first.
+        mouse(on_row(8, x));
+        glide(from, near);
+        key(DOWN);
+        pause();
+        check!("a key wins over a mouse that has stopped", is("nota 9"));
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        roll(20.0);
+        check!("and the wheel does not wait", selected().is_some() && !is("nota 8"));
+    }
+
+    // The wheel.
+    start(50_000);
+    let under = || {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let at = list().convertPoint_fromView(window.convertPointFromScreen(rest), None);
+        format!("nota {}", list().rowAtPoint(at))
+    };
+    mouse(rest);
+    top();
+    roll(2.0);
+    roll(-2.0);
+    check!("a wheel that is only brushed selects nothing", is("nota 1"));
+    roll(60.0);
+    check!("the wheel selects what comes under the mouse", is(&under()) && !is("nota 1"));
+    roll(120.0);
+    check!("and goes on", is(&under()));
+    press(mtm, 51, "\u{7f}", command);
+    check!("a clip that has just come there is not deleted", titles("").len() == 30);
+    roll(120.0);
+    check!("the same turn does not take the selection back from a key", !is(&under()));
+    pause();
+    roll(60.0);
+    check!("a new one does", is(&under()));
+    pause();
+    press(mtm, 51, "\u{7f}", command);
+    check!("after a while it is deleted", titles("").len() == 29);
+    press(mtm, 6, "z", command);
+
+    pause();
+    app().with_panel(|p| p.select_first());
+    repeat(DOWN, 20);
+    check!("a list scrolled by the arrows means nothing", is("nota 21") && under() != "nota 5");
+    pause();
+    roll(2.0);
+    check!("nor do the points it went by count for the wheel", is("nota 21"));
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift);
+    pause();
+    roll(-200.0);
+    check!("the wheel leaves several clips alone", app().with_panel(|p| p.chosen().len()) == Some(2));
+    press(mtm, 53, "\u{1b}", none);
+
+    // As macOS tells it, and not as we do.
+    start(50_000);
+    mouse(rest);
+    top();
+    list().enclosingScrollView().expect("a scroll view").scrollWheel(&wheel(-150));
+    check!("a real turn of the wheel does it too", { wait(mtm, &|| under() != "nota 5" && is(&under())) });
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().store().clear().expect("cleared");
     app().apply(Settings::default());
 }
 
