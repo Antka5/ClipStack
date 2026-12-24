@@ -67,6 +67,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Borrar",
     cancel: "Cancelar",
 
+    preview: "Vista previa",
+    filter: "Filtro",
+    found: |n| if n == 1 { "1 elemento".into() } else { format!("{n} elementos") },
+    link: "Enlace",
+    file: "Archivo",
+    is_pinned: "fijado",
+    did_copy: "Copiado",
+    did_paste: "Pegado",
+    did_pin: "Fijado",
+    did_unpin: "Ya no está fijado",
+    did_delete: "Eliminado",
+
     general: "General",
     appearance: "Aspecto",
     history: "Historial",

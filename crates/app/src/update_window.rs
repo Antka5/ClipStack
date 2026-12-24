@@ -4,9 +4,11 @@ use crate::app::app;
 use crate::strings::tr;
 use crate::update::{self, Release};
 use crate::views::{self, rect};
+use crate::voice;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBorderType, NSButton, NSColor, NSControlSize, NSFloatingWindowLevel, NSFont,
     NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView,
@@ -107,6 +109,10 @@ impl UpdateWindow {
         }
         // SAFETY: plain start and stop of the animation.
         unsafe { if busy { v.spinner.startAnimation(None) } else { v.spinner.stopAnimation(None) } }
+        if busy {
+            // The button that had the keyboard is gone.
+            voice::say(|| tr().installing.into());
+        }
     }
 
     fn build(&self, release: &Release, can_install: bool) {
@@ -115,6 +121,7 @@ impl UpdateWindow {
 
         let image = NSApplication::sharedApplication(mtm).applicationIconImage().unwrap_or_default();
         let icon = NSImageView::imageViewWithImage(&image, mtm);
+        views::decorative(&icon);
         icon.widthAnchor().constraintEqualToConstant(64.0).setActive(true);
         icon.heightAnchor().constraintEqualToConstant(64.0).setActive(true);
 
@@ -132,6 +139,8 @@ impl UpdateWindow {
             t.setFont(Some(&NSFont::systemFontOfSize(12.0)));
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setEditable(false);
+            let version = format!("{} {}", tr().version, release.version);
+            t.setAccessibilityLabel(Some(&NSString::from_str(&version)));
             t.setTextContainerInset(NSSize::new(4.0, 6.0));
         }
 
@@ -146,6 +155,8 @@ impl UpdateWindow {
 
         v.spinner.setStyle(NSProgressIndicatorStyle::Spinning);
         v.spinner.setControlSize(NSControlSize::Small);
+        // The text next to it says the same.
+        v.spinner.setAccessibilityElement(false);
         let busy = tr().installing;
         v.progress.addArrangedSubview(&v.spinner);
         v.progress.addArrangedSubview(&views::label(mtm, busy, 12.0, &NSColor::secondaryLabelColor()));

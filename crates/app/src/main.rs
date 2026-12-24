@@ -16,6 +16,7 @@ mod system;
 mod update;
 mod update_window;
 mod views;
+mod voice;
 
 fn main() {
     let mtm = objc2::MainThreadMarker::new().expect("main() runs on the main thread");

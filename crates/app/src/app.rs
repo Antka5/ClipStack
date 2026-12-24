@@ -7,13 +7,14 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
-use crate::{images, views};
+use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
     NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSEventMask, NSEventModifierFlags,
@@ -300,6 +301,7 @@ impl App {
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
             b.setToolTip(Some(ns_string!("Copylatch")));
+            b.setAccessibilityLabel(Some(ns_string!("Copylatch")));
         }
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon(false);
@@ -495,6 +497,11 @@ impl App {
         let reps = pasteboard::without_lost_file(reps);
         v.seen.set(pasteboard::write(&v.board, &reps, plain));
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        // Before the panel closes, or there would be no window to say it from.
+        voice::say(|| {
+            let pastes = paste && v.settings.borrow().paste_directly && (!v.live || system::can_paste(false));
+            if pastes { tr().did_paste } else { tr().did_copy }.into()
+        });
         self.close_panel();
         if paste && v.settings.borrow().paste_directly {
             self.paste();
@@ -525,9 +532,15 @@ impl App {
     }
 
     pub fn delete(&self, id: i64) {
-        check("cannot delete a clip", self.ivars().store.borrow().delete(id));
+        let deleted = check("cannot delete a clip", self.ivars().store.borrow().delete(id));
         self.remove_dragged(|f| f.file_name().to_string_lossy() == id.to_string());
         self.with_panel(Panel::reload);
+        if deleted.is_some() {
+            voice::say(|| {
+                let next = self.with_panel(Panel::after_delete);
+                [Some(tr().did_delete.to_string()), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            });
+        }
     }
 
     /// Empties the history, keeping what is pinned.
@@ -537,12 +550,15 @@ impl App {
     }
 
     pub fn toggle_pin(&self, id: i64) {
-        {
+        let (pinned, done) = {
             let store = self.ivars().store.borrow();
             let pinned = check("cannot read a clip", store.clip(id)).flatten().is_some_and(|c| c.pinned);
-            check("cannot pin a clip", store.set_pinned(id, !pinned));
-        }
+            (pinned, check("cannot pin a clip", store.set_pinned(id, !pinned)))
+        };
         self.with_panel(Panel::reload);
+        if done.is_some() {
+            voice::say(|| if pinned { tr().did_unpin } else { tr().did_pin }.into());
+        }
     }
 
     pub fn ignore_app(&self, bundle_id: &str) {

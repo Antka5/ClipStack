@@ -10,6 +10,7 @@ use copylatch_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
     NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView,
@@ -117,6 +118,10 @@ impl Preview {
             false,
         );
         let glass = glass(mtm, &window, NSSize::new(WIDTH, 200.0));
+        window.setTitle(&NSString::from_str(tr().preview));
+        // macOS takes it for a dialog of the system, which would ask for attention.
+        // SAFETY: the constant is AppKit's own.
+        window.setAccessibilitySubrole(Some(unsafe { NSAccessibilityFloatingWindowSubrole }));
         views::track(&glass, target);
         Preview { window, glass, shown: RefCell::new(None), growth: RefCell::new(None) }
     }
@@ -350,6 +355,7 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
             let view = NSImageView::imageViewWithImage(&*picture(&png)?, mtm);
             // It has the size of the picture, also on its way to another.
             view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            view.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
             Some((Retained::into_super(Retained::into_super(view)), size))
         }
         Kind::File => {

@@ -11,6 +11,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
 | `crates/app/src/prefs.rs` | Settings window |
+| `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
 | `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
@@ -56,6 +57,15 @@ Every text of the interface is in `crates/app/src/strings/`, one file per langua
 Corrections from native speakers are very welcome. You can edit the file of your language directly on GitHub.
 
 To add a language, follow the steps at the top of `en.rs`, then run the self-test with `--languages`: it opens every window in every language, finds the texts that do not fit and saves the pictures.
+
+## VoiceOver
+
+- A control needs a name: its title, or `setAccessibilityLabel`. The self-tests look for those without one.
+- What can be done with a clip goes in its menu, in `add_actions` of `panel.rs`. VoiceOver offers it on the row by itself.
+- What a clip has to say goes in `voice::clip`, short, and before the app and the date only if it helps to choose.
+- When something happens that only the eyes would notice, say it with `voice::say`.
+
+The self-tests write down what would be said and never turn VoiceOver on. How it sounds has to be tried by hand.
 
 ## Release
 

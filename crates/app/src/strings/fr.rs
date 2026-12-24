@@ -69,6 +69,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Effacer",
     cancel: "Annuler",
 
+    preview: "Aperçu",
+    filter: "Filtre",
+    found: |n| if n < 2 { format!("{n} élément") } else { format!("{n} éléments") },
+    link: "Lien",
+    file: "Fichier",
+    is_pinned: "épinglé",
+    did_copy: "Copié",
+    did_paste: "Collé",
+    did_pin: "Épinglé",
+    did_unpin: "Désépinglé",
+    did_delete: "Supprimé",
+
     general: "Général",
     appearance: "Apparence",
     history: "Historique",

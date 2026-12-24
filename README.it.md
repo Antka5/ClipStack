@@ -29,6 +29,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, es
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
 - **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.
+- **VoiceOver.** Le frecce leggono ogni elemento, una ricerca dice quanti ce ne sono e ogni riga offre quello che ci puoi fare.
 - **Dieci lingue:** italiano, inglese, tedesco, spagnolo, francese, portoghese brasiliano, olandese, polacco, giapponese e cinese semplificato. Copylatch segue quella del Mac, oppure la scegli nelle impostazioni.
 - **Come piace a te:** chiara, scura o come il Mac, con il colore, le righe per elemento e la dimensione del testo che preferisci. Mentre scegli, le impostazioni mostrano un esempio.
 

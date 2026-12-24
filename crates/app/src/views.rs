@@ -3,11 +3,13 @@
 use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
+use crate::voice;
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{Clip, Kind, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
@@ -282,6 +284,14 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     parts.join(" · ")
 }
 
+/// A picture or a text that says nothing: VoiceOver goes past it. For macOS what one
+/// finds there is the cell, not the view.
+pub fn decorative(part: &NSControl) {
+    if let Some(cell) = part.cell() {
+        cell.setAccessibilityElement(false);
+    }
+}
+
 // MARK: Icon buttons
 
 /// Seconds. Coming is quicker than going, and a press shows at once.
@@ -450,6 +460,8 @@ const MAX_THUMBNAIL: f64 = 64.0;
 
 pub struct CellIvars {
     sizes: Sizes,
+    /// The clip on show.
+    id: Cell<i64>,
     /// A picture takes more room than an icon.
     wide: Cell<bool>,
     icon: Retained<NSImageView>,
@@ -504,6 +516,26 @@ define_class!(
 
         #[unsafe(method(resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, _: NSSize) { self.arrange() }
+
+        // For those who explore the list with VoiceOver, one row at a time. macOS
+        // asks only then, so nothing is prepared for the others.
+        #[unsafe(method_id(accessibilityLabel))]
+        fn spoken(&self) -> Option<Retained<NSString>> {
+            voice::describe(self.ivars().id.get()).map(|s| NSString::from_str(&s))
+        }
+
+        /// The label has it all: no stop at the icon and at each text.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn spoken_parts(&self) -> Option<Retained<NSArray>> { Some(NSArray::new()) }
+
+        #[unsafe(method_id(accessibilityCustomActions))]
+        fn spoken_actions(&self) -> Option<Retained<NSArray<NSAccessibilityCustomAction>>> {
+            app().with_panel(|p| p.spoken_actions(self.ivars().id.get()))
+        }
+
+        /// The same as a click.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn pressed(&self) -> bool { app().with_panel(|p| p.press(self.ivars().id.get())) == Some(true) }
     }
 );
 
@@ -526,7 +558,15 @@ impl ClipCell {
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
         key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        let this = Self::alloc(mtm).set_ivars(CellIvars {
+            sizes,
+            id: Cell::new(0),
+            wide: Cell::new(false),
+            icon,
+            title,
+            subtitle,
+            key,
+        });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
@@ -538,6 +578,7 @@ impl ClipCell {
 
     pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
         let v = self.ivars();
+        v.id.set(clip.id);
         v.wide.set(wide);
         v.icon.setImage(picture);
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));

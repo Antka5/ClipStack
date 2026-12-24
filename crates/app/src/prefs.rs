@@ -6,10 +6,12 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::views::{self, ClipCell, Sizes, rect};
+use crate::voice;
 use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
     NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont,
@@ -29,6 +31,11 @@ use std::cell::{Cell, OnceCell, RefCell};
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const PAGE_WIDTH: f64 = 480.0;
 const PAGE_MARGIN: f64 = 22.0;
+
+/// A name and what follows it, as on the page: "Also save: Images".
+fn named(name: &str, what: &str) -> String {
+    format!("{name}{} {what}", tr().colon)
+}
 
 fn style_note(note: &NSTextField, width: f64) {
     note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -107,6 +114,14 @@ impl Field {
     ];
 }
 
+/// The menu in a row of a page: the control itself, or among those it holds.
+fn popup_in(control: &NSView) -> Option<Retained<NSPopUpButton>> {
+    match control.downcast_ref::<NSPopUpButton>() {
+        Some(p) => Some(p.retain()),
+        None => control.subviews().iter().find_map(|v| v.downcast::<NSPopUpButton>().ok()),
+    }
+}
+
 // MARK: Shortcut recorder
 
 define_class!(
@@ -124,7 +139,17 @@ define_class!(
         fn accepts_first_responder(&self) -> bool { true }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _: &NSEvent) { if self.ivars().get() { self.stop() } else { self.start() } }
+        fn mouse_down(&self, _: &NSEvent) { self.switch() }
+
+        /// The space bar, or VoiceOver.
+        #[unsafe(method(press:))]
+        fn press(&self, _: Option<&AnyObject>) { self.switch() }
+
+        /// The name on its left and the keys, which are its title.
+        #[unsafe(method_id(accessibilityLabel))]
+        fn spoken(&self) -> Option<Retained<NSString>> {
+            Some(NSString::from_str(&named(tr().shortcut, &self.title().to_string())))
+        }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
@@ -152,6 +177,11 @@ impl Recorder {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 160.0, 24.0)] };
         this.setBezelStyle(NSBezelStyle::Push);
         this.setToolTip(Some(&NSString::from_str(tr().shortcut_tip)));
+        // SAFETY: the action exists on this class, and a button does not own its target.
+        unsafe {
+            this.setTarget(Some(&this));
+            this.setAction(Some(sel!(press:)));
+        }
         this.describe();
         this.widthAnchor().constraintGreaterThanOrEqualToConstant(150.0).setActive(true);
         this
@@ -161,6 +191,10 @@ impl Recorder {
         self.setTitle(&NSString::from_str(&system::describe(app().settings().hotkey)));
     }
 
+    fn switch(&self) {
+        if self.ivars().get() { self.stop() } else { self.start() }
+    }
+
     fn start(&self) {
         self.ivars().set(true);
         app().set_hotkey_enabled(false);
@@ -168,6 +202,7 @@ impl Recorder {
         if let Some(w) = self.window() {
             w.makeFirstResponder(Some(self));
         }
+        voice::say(|| tr().press_keys.into());
     }
 
     fn stop(&self) {
@@ -213,6 +248,7 @@ impl Recorder {
             alert.runModal();
         }
         self.stop();
+        voice::say(|| self.title().to_string());
         true
     }
 }
@@ -480,6 +516,9 @@ impl Prefs {
             cell.setBackgroundStyle(if selected { NSBackgroundStyle::Emphasized } else { NSBackgroundStyle::Normal });
             v.sample.addSubview(&cell);
         }
+        // Made-up clips to look at, not to read.
+        // SAFETY: an empty list.
+        unsafe { v.sample.setAccessibilityChildren(Some(&NSArray::new())) };
         v.sample_height.setConstant(clips.len() as f64 * sizes.row + 2.0 * MARGIN);
     }
 
@@ -506,6 +545,8 @@ impl Prefs {
         }
         let w = &self.ivars().window;
         w.setContentViewController(Some(&tabs));
+        // The page chosen in the toolbar stands in for a title, for those who see it.
+        w.setAccessibilityTitle(Some(ns_string!("Copylatch")));
         w.setDelegate(Some(ProtocolObject::from_ref(self)));
         w.center();
         let _ = self.ivars()._tabs.set(tabs);
@@ -550,6 +591,7 @@ impl Prefs {
         let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr().play_sound, s.sound);
         let which = self.sound_menu(sounds::position(&s.sound_name));
+        which.setAccessibilityLabel(Some(&NSString::from_str(tr().play_sound)));
         let sounding = NSStackView::new(mtm);
         sounding.setAlignment(NSLayoutAttribute::FirstBaseline);
         sounding.addArrangedSubview(&sound);
@@ -609,7 +651,11 @@ impl Prefs {
             self.popup(Field::Space, &spaces, SPACE.iter().position(|m| *m == s.max_mb).unwrap_or(SPACE.len() - 1));
         let images = self.checkbox(Field::Images, tr().images, s.save_images);
         let files = self.checkbox(Field::Files, tr().files, s.save_files);
+        for (b, name) in [(&images, tr().images), (&files, tr().files)] {
+            b.setAccessibilityLabel(Some(&NSString::from_str(&named(tr().also_save, name))));
+        }
         let clear = self.button(tr().clear_button, sel!(clear:));
+        clear.setAccessibilityLabel(Some(&NSString::from_str(tr().clear_history)));
         let note = tr().limits_note;
         let note = self.note(note, 250.0);
         self.page(&[
@@ -633,6 +679,7 @@ impl Prefs {
         t.addTableColumn(&column);
         t.setHeaderView(None);
         t.setRowHeight(24.0);
+        t.setAccessibilityLabel(Some(&NSString::from_str(tr().ignored_apps)));
         // SAFETY: this object outlives its window.
         unsafe {
             t.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -659,6 +706,7 @@ impl Prefs {
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         let image = objc2_app_kit::NSApplication::sharedApplication(mtm).applicationIconImage().unwrap_or_default();
         let icon = NSImageView::imageViewWithImage(&image, mtm);
+        views::decorative(&icon);
         icon.widthAnchor().constraintEqualToConstant(96.0).setActive(true);
         icon.heightAnchor().constraintEqualToConstant(96.0).setActive(true);
         let name = views::label(mtm, "Copylatch", 20.0, &NSColor::labelColor());
@@ -690,8 +738,15 @@ impl Prefs {
         let cells: Vec<Retained<NSArray<NSView>>> = rows
             .iter()
             .map(|(name, control)| {
+                // Alone, a menu would only say what is chosen.
+                if let Some(menu) = popup_in(control).filter(|_| !name.is_empty()) {
+                    menu.setAccessibilityLabel(Some(&NSString::from_str(name)));
+                }
                 let name = if name.is_empty() { String::new() } else { format!("{name}{}", tr().colon) };
                 let l = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+                if name.is_empty() {
+                    views::decorative(&l);
+                }
                 NSArray::from_slice(&[&*l as &NSView, control])
             })
             .collect();
@@ -884,6 +939,7 @@ impl Prefs {
         let cell = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 260.0, 24.0));
         if let Some(icon) = path.and_then(|p| views::shrink(&workspace.iconForFile(&p), 16.0)) {
             let image = NSImageView::imageViewWithImage(&icon, mtm);
+            views::decorative(&image);
             image.setFrame(rect(4.0, 4.0, 16.0, 16.0));
             cell.addSubview(&image);
         }

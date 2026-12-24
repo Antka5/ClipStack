@@ -77,6 +77,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Wyczyść",
     cancel: "Anuluj",
 
+    preview: "Podgląd",
+    filter: "Filtr",
+    found: |n| format!("{n} {}", plural(n, "element", "elementy", "elementów")),
+    link: "Link",
+    file: "Plik",
+    is_pinned: "przypięty",
+    did_copy: "Skopiowano",
+    did_paste: "Wklejono",
+    did_pin: "Przypięto",
+    did_unpin: "Odpięto",
+    did_delete: "Usunięto",
+
     general: "Ogólne",
     appearance: "Wygląd",
     history: "Historia",

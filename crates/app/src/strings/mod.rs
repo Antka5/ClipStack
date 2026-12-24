@@ -88,6 +88,18 @@ pub struct Strings {
     pub clear: &'static str,
     pub cancel: &'static str,
 
+    pub preview: &'static str,
+    pub filter: &'static str,
+    pub found: fn(u64) -> String,
+    pub link: &'static str,
+    pub file: &'static str,
+    pub is_pinned: &'static str,
+    pub did_copy: &'static str,
+    pub did_paste: &'static str,
+    pub did_pin: &'static str,
+    pub did_unpin: &'static str,
+    pub did_delete: &'static str,
+
     pub general: &'static str,
     pub appearance: &'static str,
     pub history: &'static str,
