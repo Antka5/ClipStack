@@ -11,14 +11,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle,
-    NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
-    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardWriting,
-    NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSTableCellView,
-    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
-    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSControlTextEditingDelegate, NSDragOperation, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard,
+    NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate,
+    NSTableCellView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
     NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
@@ -382,10 +382,12 @@ define_class!(
         fn reset_panel(&self, _: Option<&AnyObject>) { app().reset_panel() }
 
         #[unsafe(method(togglePause:))]
-        fn toggle_pause(&self, _: Option<&AnyObject>) { app().set_paused(!app().paused()) }
+        fn toggle_pause(&self, button: &IconButton) {
+            if app().paused() { app().pause_until(0) } else { self.show_menu(button, &self.pause_menu()) }
+        }
 
         #[unsafe(method(openMenu:))]
-        fn open_menu(&self, gear: &IconButton) { self.show_gear_menu(gear) }
+        fn open_menu(&self, gear: &IconButton) { self.show_menu(gear, &app().gear_menu()) }
 
         #[unsafe(method(pasteClip:))]
         fn paste_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().use_clip(id, false, true)) }
@@ -419,6 +421,13 @@ define_class!(
         }
     }
 );
+
+/// For those who cannot see that a menu will open.
+fn says_it_has_a_menu(button: &IconButton, menu: bool) {
+    // SAFETY: the constants are AppKit's own.
+    let role = unsafe { if menu { NSAccessibilityMenuButtonRole } else { NSAccessibilityButtonRole } };
+    button.setAccessibilityRole(Some(role));
+}
 
 /// The most useful keys and what they do.
 fn keys() -> String {
@@ -607,12 +616,13 @@ impl Panel {
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
         page.addSubview(&v.hint);
         let gear = views::icon_button(mtm, "gearshape", tr().settings_and_more, self, sel!(openMenu:));
-        // As every menu does, it opens when the button goes down. Then one can keep
-        // it down, reach an item and let it go there.
-        gear.sendActionOn(NSEventMask::LeftMouseDown);
-        // SAFETY: the constant is AppKit's own.
-        gear.setAccessibilityRole(Some(unsafe { NSAccessibilityMenuButtonRole }));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
+        for b in [&gear, &pause] {
+            // As every menu does, theirs open when the button goes down. Then one can
+            // keep it down, reach an item and let it go there.
+            b.sendActionOn(NSEventMask::LeftMouseDown);
+            says_it_has_a_menu(b, true);
+        }
         let reset = views::icon_button(mtm, "arrow.counterclockwise", tr().reset_panel, self, sel!(resetPanel:));
         for (b, from_right) in [(&gear, 34.0), (&pause, 62.0), (&reset, 90.0)] {
             b.setFrame(rect(WIDTH - from_right, 6.0, 26.0, 26.0));
@@ -623,7 +633,7 @@ impl Panel {
         let _ = v.reset.set(reset);
 
         // The narrowest that shows every filter, and the footer whatever it says.
-        let footer = [keys(), tr().paused.to_string()].map(|s| {
+        let footer = [keys(), tr().paused.into(), tr().paused_until_tomorrow.into()].map(|s| {
             v.hint.setStringValue(&NSString::from_str(&s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
@@ -810,13 +820,15 @@ impl Panel {
 
     pub fn update_footer(&self) {
         let v = self.ivars();
-        let paused = app().paused();
-        let hint = if paused { tr().paused.to_string() } else { keys() };
-        v.hint.setStringValue(&NSString::from_str(&hint));
+        let text = app().paused_text();
+        let paused = text.is_some();
+        v.hint.setStringValue(&NSString::from_str(&text.unwrap_or_else(keys)));
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
             b.setImage(views::symbol(name, tip).as_deref());
             b.setToolTip(Some(&NSString::from_str(tip)));
+            // To resume, a press is enough.
+            says_it_has_a_menu(b, !paused);
             b.set_active(paused);
         }
     }
@@ -1207,16 +1219,23 @@ impl Panel {
 
     // MARK: Menus
 
-    /// Waits until the menu is closed. Its items belong to the app, so they work
-    /// also when they close the panel.
-    fn show_gear_menu(&self, gear: &IconButton) {
+    /// The menu of a button. Waits until it is closed. Its items belong to the app, so
+    /// they work also when they close the panel.
+    fn show_menu(&self, button: &IconButton, menu: &NSMenu) {
         let window = &self.ivars().window;
         let (Some(page), Some(screen)) = (window.contentView(), window.screen()) else { return };
-        let menu = app().gear_menu();
-        let button = window.convertRectToScreen(gear.convertRect_toView(gear.bounds(), None));
-        let corner = window.convertPointFromScreen(menu_corner(button, menu.size(), screen.visibleFrame()));
+        let frame = window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
+        let corner = window.convertPointFromScreen(menu_corner(frame, menu.size(), screen.visibleFrame()));
         menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
-        gear.look_for_mouse();
+        button.look_for_mouse();
+    }
+
+    /// The same choices as in the menu of the icon, under a title.
+    fn pause_menu(&self) -> Retained<NSMenu> {
+        let menu = app().pause_menu();
+        let title = NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(tr().pause), self.mtm());
+        menu.insertItem_atIndex(&title, 0);
+        menu
     }
 
     /// The menu of the magnifying glass, with the days to choose from.

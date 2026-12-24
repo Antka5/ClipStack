@@ -49,6 +49,12 @@ pub struct Strings {
     pub paused: &'static str,
     pub pause: &'static str,
     pub resume: &'static str,
+    pub for_15_minutes: &'static str,
+    pub for_1_hour: &'static str,
+    pub until_tomorrow: &'static str,
+    pub until_resumed: &'static str,
+    pub paused_until: fn(&str) -> String,
+    pub paused_until_tomorrow: &'static str,
     pub settings_and_more: &'static str,
 
     pub now: &'static str,

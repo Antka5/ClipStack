@@ -18,9 +18,9 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSApplicationActivationPolicy, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
@@ -37,6 +37,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 const CHECK_EVERY: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
+const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
 
@@ -64,7 +65,6 @@ pub struct Ivars {
     /// False in self-tests: no hotkey, no synthetic keys, no sounds, no pointer.
     live: bool,
     seen: Cell<isize>,
-    paused: Cell<bool>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
@@ -97,6 +97,7 @@ define_class!(
     impl App {
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
+            self.resume_if_due();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
             if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
@@ -134,8 +135,16 @@ define_class!(
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
 
-        #[unsafe(method(togglePause:))]
-        fn toggle_pause(&self, _: Option<&AnyObject>) { self.set_paused(!self.paused()) }
+        /// The item says for how long.
+        #[unsafe(method(pause:))]
+        fn pause(&self, item: &NSMenuItem) {
+            if let Some((_, until)) = pauses(system::now()).get(item.tag() as usize) {
+                self.pause_until(*until);
+            }
+        }
+
+        #[unsafe(method(resume:))]
+        fn resume(&self, _: Option<&AnyObject>) { self.pause_until(0) }
 
         #[unsafe(method(openAbout:))]
         fn open_about_action(&self, _: Option<&AnyObject>) { self.open_about() }
@@ -184,6 +193,16 @@ extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> 
 
 extern "C" fn pictures_ready(_: *mut c_void) {
     app().store_prepared();
+}
+
+/// How long a pause can be, in the order of the menus: its name, and when it ends.
+fn pauses(now: i64) -> [(&'static str, i64); 4] {
+    [
+        (tr().for_15_minutes, now + HOUR_MS / 4),
+        (tr().for_1_hour, now + HOUR_MS),
+        (tr().until_tomorrow, system::next_morning(now)),
+        (tr().until_resumed, Settings::UNTIL_RESUMED),
+    ]
 }
 
 /// Logs a storage error. The app keeps working: one lost clip is not a crash.
@@ -260,7 +279,6 @@ impl App {
             board,
             live,
             seen: Cell::new(seen),
-            paused: Cell::new(false),
             front: RefCell::default(),
             status: RefCell::default(),
             hotkey: RefCell::default(),
@@ -282,6 +300,7 @@ impl App {
         let this: &'static App = Box::leak(Box::new(this));
         APP.with(|a| a.set(this)).map_err(|_| "already running".to_string())?;
         this.dress();
+        this.resume_if_due();
         this.purge();
         Ok(this)
     }
@@ -301,7 +320,6 @@ impl App {
                 b.setAction(Some(sel!(statusClicked:)));
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
-            b.setToolTip(Some(ns_string!("Copylatch")));
         }
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon(false);
@@ -337,7 +355,7 @@ impl App {
         let v = self.ivars();
         let count = v.board.changeCount();
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
-        if v.paused.get() || v.seen.get() == count {
+        if self.paused() || v.seen.get() == count {
             return;
         }
         // Still empty, it may be about to be filled, which does not change the count.
@@ -688,6 +706,7 @@ impl App {
             strings::remember(choice);
         }
         strings::speak(choice);
+        self.draw_icon(false);
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
         let new = Prefs::new(self.mtm());
         new.replace(&old);
@@ -718,16 +737,38 @@ impl App {
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
     }
 
+    /// Also when the time is up, until `resume_if_due` has left out what was copied
+    /// in the meantime.
     pub fn paused(&self) -> bool {
-        self.ivars().paused.get()
+        self.ivars().settings.borrow().paused_until != 0
     }
 
-    pub fn set_paused(&self, paused: bool) {
-        self.ivars().paused.set(paused);
+    /// When the pause ends, or that it does not. Nothing while not paused.
+    pub fn paused_text(&self) -> Option<String> {
+        let until = self.ivars().settings.borrow().paused_until;
+        Some(match until {
+            0 => return None,
+            Settings::UNTIL_RESUMED => tr().paused.into(),
+            // From here on the time alone cannot be of another day.
+            _ if until - system::now() < 12 * HOUR_MS => (tr().paused_until)(&views::time(until)),
+            _ => tr().paused_until_tomorrow.into(),
+        })
+    }
+
+    /// Saves nothing until then. 0 is to start again. It is a setting, so it lasts
+    /// also when the Mac restarts.
+    pub fn pause_until(&self, until: i64) {
+        self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
         self.draw_icon(false);
         self.with_panel(Panel::update_footer);
+    }
+
+    pub fn resume_if_due(&self) {
+        if self.paused() && self.ivars().settings.borrow().paused_until <= system::now() {
+            self.pause_until(0);
+        }
     }
 
     pub fn confirm_clear(&self) {
@@ -765,7 +806,10 @@ impl App {
     fn draw_icon(&self, active: bool) {
         if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
             b.setImage(Some(&views::menu_icon(active)));
-            b.setAppearsDisabled(self.paused());
+            let paused = self.paused_text();
+            b.setAppearsDisabled(paused.is_some());
+            let tip = paused.map_or("Copylatch".into(), |p| format!("Copylatch\n{p}"));
+            b.setToolTip(Some(&NSString::from_str(&tip)));
         }
     }
 
@@ -773,11 +817,24 @@ impl App {
     pub fn icon_menu(&self) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
         self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
-        let pause = self.add_item(&menu, tr().pause, "pause.circle", sel!(togglePause:));
-        pause.setState(if self.paused() { NSControlStateValueOn } else { NSControlStateValueOff });
+        if self.paused() {
+            self.add_item(&menu, tr().resume, "play.circle", sel!(resume:));
+        } else {
+            let pause = self.add_item(&menu, tr().pause, "pause.circle", sel!(pause:));
+            pause.setSubmenu(Some(&self.pause_menu()));
+        }
         self.add_item(&menu, tr().clear_history, "trash", sel!(clearHistory:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         self.add_app_items(&menu);
+        menu
+    }
+
+    /// For how long to pause. Also the menu of the button in the panel.
+    pub fn pause_menu(&self) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        for (i, (name, _)) in pauses(0).iter().enumerate() {
+            self.add_item(&menu, name, "", sel!(pause:)).setTag(i as isize);
+        }
         menu
     }
 
@@ -798,7 +855,7 @@ impl App {
         settings
     }
 
-    /// `action` must be one of this class.
+    /// `action` must be one of this class. Choices of the same kind have no icon.
     fn add_item(&self, menu: &NSMenu, title: &str, icon: &str, action: Sel) -> Retained<NSMenuItem> {
         // SAFETY: the action exists on this class, and the target is never freed.
         let item = unsafe {
@@ -812,7 +869,7 @@ impl App {
             item
         };
         // Menus have icons since macOS 26. Before, they would look out of place.
-        if available!(macos = 26.0) {
+        if !icon.is_empty() && available!(macos = 26.0) {
             item.setImage(views::symbol(icon, title).as_deref());
         }
         menu.addItem(&item);

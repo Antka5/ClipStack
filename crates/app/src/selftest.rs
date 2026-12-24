@@ -133,6 +133,7 @@ pub fn run(mtm: MainThreadMarker) {
         behaviour(mtm, &board, &dir);
         confirming(mtm, &board);
         odd_copies(mtm, &board);
+        pausing(mtm, &board);
         other_keyboards(mtm, &board);
         updates(mtm, &dir);
         menus(mtm);
@@ -313,9 +314,9 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     copy(mtm, board, "Mail", &[&[(uti::TEXT, b"dalla posta")]]);
     check!("ignored app is not stored", titles("").len() == 1);
 
-    app().set_paused(true);
+    pause(true);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"in pausa")]]);
-    app().set_paused(false);
+    pause(false);
     app().check_pasteboard(origin("Notes"));
     check!("nothing is stored while paused, nor right after", titles("").len() == 1);
 
@@ -513,10 +514,10 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().check_pasteboard(origin("Notes"));
     check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
     board.clearContents();
-    app().set_paused(true);
+    pause(true);
     board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
     app().check_pasteboard(origin("Notes"));
-    app().set_paused(false);
+    pause(false);
     app().check_pasteboard(origin("Notes"));
     check!("unless Copylatch is paused", titles("pausa").is_empty());
 
@@ -579,6 +580,65 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
         }
     );
     check!("and a title gives nothing", dragged(0) == Some(0));
+    app().close_panel();
+    spin(mtm, 0.05);
+}
+
+fn pause(on: bool) {
+    app().pause_until(if on { Settings::UNTIL_RESUMED } else { 0 });
+}
+
+/// Pauses chosen from the menus, and how they end.
+fn pausing(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let t = tr();
+    let (menu, title) = (app().pause_menu(), |i: &(String, String, String)| i.0.clone());
+    let choices = [t.for_15_minutes, t.for_1_hour, t.until_tomorrow, t.until_resumed];
+    check!("a pause can last as one likes", items(&menu).iter().map(title).eq(choices));
+    let pause = app().icon_menu().itemAtIndex(1).expect("an item");
+    let same = pause.submenu().is_some_and(|m| items(&m) == items(&menu));
+    check!("also from the menu of the icon", same && pause.title().to_string() == t.pause);
+
+    app().open_panel(false);
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let (minute, until) = (60_000, || app().settings().paused_until);
+    for (index, minutes) in [15, 60].into_iter().enumerate() {
+        let now = system::now();
+        menu.performActionForItemAtIndex(index as isize);
+        let text = (t.paused_until)(&views::time(until()));
+        check!(
+            format!("{}: {text}", choices[index]),
+            says(&page, &text) && { app().paused() && (0..minute).contains(&(until() - now - minutes * minute)) }
+        );
+    }
+    menu.performActionForItemAtIndex(2);
+    let night = (until() - system::now()) / minute;
+    check!(format!("until tomorrow is {night} minutes away"), (2 * 60 - 1..=27 * 60).contains(&night));
+    app().pause_until(system::now() + 13 * 60 * minute);
+    check!("far away, it says tomorrow", says(&page, t.paused_until_tomorrow));
+    menu.performActionForItemAtIndex(3);
+    app().resume_if_due();
+    check!("the last one does not end by itself", app().paused() && says(&page, t.paused));
+    let icon = app().icon_menu();
+    check!("the menu of the icon says how to end it", title(&items(&icon)[1]) == t.resume);
+    icon.performActionForItemAtIndex(1);
+    check!("and does", !app().paused() && !says(&page, t.paused));
+
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"prima")]]);
+    app().pause_until(system::now() + minute);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"durante")]]);
+    app().resume_if_due();
+    check!("a pause lasts until its end", app().paused());
+    // The time passes, and the panel opens just before the timer notices.
+    app().apply(Settings { paused_until: system::now(), ..app().settings() });
+    app().check_pasteboard(origin("Notes"));
+    check!("then nothing copied meanwhile gets in", titles("") == ["prima"]);
+    app().resume_if_due();
+    app().check_pasteboard(origin("Notes"));
+    check!("not even once it is over", !app().paused() && titles("") == ["prima"]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"dopo")]]);
+    check!("and what comes next does", titles("") == ["dopo", "prima"]);
     app().close_panel();
     spin(mtm, 0.05);
 }
@@ -1931,7 +1991,7 @@ fn buttons(mtm: MainThreadMarker) {
     app().open_panel(false);
     spin(mtm, 0.1);
     let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
-    let [gear, pause, reset] = &all[..] else { panic!("three buttons") };
+    let [gear, pause_button, reset] = &all[..] else { panic!("three buttons") };
     let rest = look(gear);
     let frames: Vec<NSRect> = all.iter().map(|b| b.frame()).collect();
     check!("three buttons in the footer, in a row", {
@@ -1948,7 +2008,7 @@ fn buttons(mtm: MainThreadMarker) {
     };
     check!("they hear the mouse while another app is active", all.iter().all(|b| listens(b)));
 
-    for (b, name) in [(gear, "settings"), (pause, "pause"), (reset, "reset")] {
+    for (b, name) in [(gear, "settings"), (pause_button, "pause"), (reset, "reset")] {
         point(b, true);
         let lit = look(b);
         check!(format!("{name} fades in under the mouse"), lit.0 > rest.0 && lit.1 > rest.1 && fading(b));
@@ -1966,17 +2026,22 @@ fn buttons(mtm: MainThreadMarker) {
         hold(mtm, b.frame().mid(), slip);
         spin(mtm, 0.2);
     };
-    click(pause, 0.0);
-    let on = look(pause);
-    check!("a click pauses", app().paused());
-    check!("which shows without the mouse", on.1 > rest.1 && pause.contentTintColor() != gear.contentTintColor());
-    point(pause, true);
-    check!("and still lights up under it", look(pause).0 > on.0);
-    point(pause, false);
-    click(pause, -200.0);
-    check!("letting go elsewhere does nothing", app().paused() && look(pause) == on);
-    click(pause, 0.0);
-    check!("another click resumes", !app().paused() && look(pause) == rest);
+    click(reset, -200.0);
+    check!("letting go elsewhere does nothing", !reset.isHidden() && look(reset) == rest);
+    // Its menu would show up on the screen: the tests of the pause choose from it.
+    // SAFETY: the constant is AppKit's own.
+    let menu = |b: &IconButton| b.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityMenuButtonRole });
+    check!("the pause says it opens a menu", menu(pause_button));
+    pause(true);
+    let on = look(pause_button);
+    let colored = pause_button.contentTintColor() != gear.contentTintColor();
+    check!("a pause shows without the mouse", on.1 > rest.1 && colored);
+    point(pause_button, true);
+    check!("and still lights up under it", look(pause_button).0 > on.0);
+    point(pause_button, false);
+    check!("then it has no menu", !menu(pause_button));
+    click(pause_button, 0.0);
+    check!("and a click resumes", !app().paused() && look(pause_button) == rest);
 
     reduce_motion(true);
     point(gear, true);
@@ -2332,7 +2397,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         preview(mtm).expect("the preview is open");
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
-            app().set_paused(paused);
+            pause(paused);
             app().with_panel(|p| p.update_footer());
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
@@ -2346,8 +2411,10 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         let largest = Look { text_size: 150, ..Look::default() };
         app().apply(Settings { panel: narrow, look: largest, ..app().settings() });
         app().open_panel(false);
-        for paused in [true, false] {
-            app().set_paused(paused);
+        // Every text there can be at the bottom.
+        let [soon, tomorrow] = [1, 13].map(|hours| system::now() + hours * 3_600_000);
+        for until in [Settings::UNTIL_RESUMED, soon, tomorrow, 0] {
+            app().pause_until(until);
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(&[main], "narrow");
@@ -2587,13 +2654,13 @@ fn footers(mtm: MainThreadMarker, dir: &Path) {
         for state in ["rest", "hover", "pressed", "paused"] {
             point(&all[0], state == "hover" || state == "pressed");
             all[0].highlight(state == "pressed");
-            app().set_paused(state == "paused");
+            pause(state == "paused");
             spin(mtm, 0.5);
             let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
             let path = dir.join(format!("buttons-{name}-{state}.png"));
             check!(format!("screenshot: buttons, {state}, {name}"), shoot(&[window], &path));
         }
-        app().set_paused(false);
+        pause(false);
         app().close_panel();
         spin(mtm, 0.2);
     }

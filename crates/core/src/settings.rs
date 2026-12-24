@@ -144,6 +144,8 @@ pub struct Settings {
     pub last_update_check: i64,
     /// The version the user does not want to hear about.
     pub skipped_version: String,
+    /// When to start saving again, in milliseconds since 1970. 0 while not paused.
+    pub paused_until: i64,
 }
 
 impl Default for Settings {
@@ -178,6 +180,7 @@ impl Default for Settings {
             check_updates: true,
             last_update_check: 0,
             skipped_version: String::new(),
+            paused_until: 0,
         }
     }
 }
@@ -187,9 +190,10 @@ impl Settings {
     pub const DAYS: [u32; 7] = [1, 7, 30, 90, 180, 365, 0];
     pub const SPACES: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
 
-    /// What makes sense on another Mac too: not what this copy of the app did.
+    /// What makes sense on another Mac too: not what this copy of the app did, nor a
+    /// pause that is about now.
     pub fn portable_pairs(&self) -> Vec<(&'static str, String)> {
-        const HERE_ONLY: [&str; 2] = ["last_update_check", "skipped_version"];
+        const HERE_ONLY: [&str; 3] = ["last_update_check", "skipped_version", "paused_until"];
         self.to_pairs().into_iter().filter(|(k, _)| !HERE_ONLY.contains(k)).collect()
     }
 
@@ -225,6 +229,9 @@ impl Settings {
         }
     }
 
+    /// A pause that never ends by itself.
+    pub const UNTIL_RESUMED: i64 = i64::MAX;
+
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         let b = |v: bool| if v { "1" } else { "0" }.to_string();
         let maybe = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
@@ -253,6 +260,7 @@ impl Settings {
             ("check_updates", b(self.check_updates)),
             ("last_update_check", self.last_update_check.to_string()),
             ("skipped_version", self.skipped_version.clone()),
+            ("paused_until", self.paused_until.to_string()),
         ]
     }
 
@@ -266,6 +274,7 @@ impl Settings {
         };
         let maybe = |k: &str| map.get(k).and_then(|v| v.parse().ok());
         let number = |k: &str, or: u32| maybe(k).unwrap_or(or);
+        let time = |k: &str| map.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
         let among = |k: &str, all: &[u32], or: u32| maybe(k).filter(|n| all.contains(n)).unwrap_or(or);
         let pair = |k: &str| {
             let (a, b) = map.get(k)?.split_once(',')?;
@@ -301,8 +310,9 @@ impl Settings {
                 None => d.ignored_apps,
             },
             check_updates: flag("check_updates", d.check_updates),
-            last_update_check: map.get("last_update_check").and_then(|v| v.parse().ok()).unwrap_or(0),
+            last_update_check: time("last_update_check"),
             skipped_version: map.get("skipped_version").cloned().unwrap_or_default(),
+            paused_until: time("paused_until"),
         }
     }
 }
@@ -330,6 +340,7 @@ mod tests {
             check_updates: false,
             last_update_check: 1_800_000_000_000,
             skipped_version: "0.2.0".into(),
+            paused_until: Settings::UNTIL_RESUMED,
             ..Default::default()
         };
         assert_eq!(Settings::from_pairs(&map(&s)), s);
@@ -355,6 +366,7 @@ mod tests {
             ("tint", "pink"),
             ("lines", "0"),
             ("text_size", "1000"),
+            ("paused_until", "tomorrow"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
         assert_eq!(Settings::from_pairs(&bad.into()), Settings::default());
@@ -375,11 +387,12 @@ mod tests {
             ignored_apps: vec!["a.b".into(), "c.d".into()],
             last_update_check: 5,
             skipped_version: "9.9.9".into(),
+            paused_until: Settings::UNTIL_RESUMED,
             ..Default::default()
         };
         let file: HashMap<_, _> = there.portable_pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let here = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), ..Default::default() };
-        let expected = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), ..there };
+        let expected = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), paused_until: 0, ..there };
         assert_eq!(here.updated(&file), Some(expected));
     }
 

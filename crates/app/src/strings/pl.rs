@@ -37,6 +37,12 @@ pub const STRINGS: Strings = Strings {
     paused: "Wstrzymano: kopie nie są zachowywane",
     pause: "Wstrzymaj",
     resume: "Wznów",
+    for_15_minutes: "Na 15 minut",
+    for_1_hour: "Na 1 godzinę",
+    until_tomorrow: "Do jutra rana",
+    until_resumed: "Do odwołania",
+    paused_until: |time| format!("Wstrzymano do {time}"),
+    paused_until_tomorrow: "Wstrzymano do jutra rana",
     settings_and_more: "Ustawienia i nie tylko",
 
     now: "teraz",

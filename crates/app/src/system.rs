@@ -78,13 +78,24 @@ pub fn now() -> i64 {
 
 /// Local midnight, `days` days before the day `at` falls in.
 pub fn day_start(at: i64, days: i32) -> i64 {
+    at_hour(at, days, 0)
+}
+
+/// Six in the morning of the next day, or of today for those still up at night.
+pub fn next_morning(at: i64) -> i64 {
+    let today = at_hour(at, 0, 6);
+    // Whoever is up at five has already started the day.
+    if today - at >= 2 * 3_600_000 { today } else { at_hour(at, -1, 6) }
+}
+
+fn at_hour(at: i64, days: i32, hour: i32) -> i64 {
     let secs: libc::time_t = at.div_euclid(1000);
     // SAFETY: plain C calls on local values. `mktime` normalizes the day, which
     // also gets daylight saving changes right.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&secs, &mut tm);
-        tm.tm_hour = 0;
+        tm.tm_hour = hour;
         tm.tm_min = 0;
         tm.tm_sec = 0;
         tm.tm_mday -= days;
@@ -318,6 +329,16 @@ mod tests {
         let yesterday = day_start(t, 1);
         assert!((23..=25).contains(&((today - yesterday) / 3_600_000)));
         assert_eq!(day_start(today, 0), today);
+    }
+
+    #[test]
+    fn the_next_morning_comes_after_a_night() {
+        const HOUR: i64 = 3_600_000;
+        let today = day_start(now(), 0);
+        let (this, next) = (at_hour(today, 0, 6), at_hour(today, -1, 6));
+        assert!((5..=7).contains(&((this - today) / HOUR)) && (23..=25).contains(&((next - this) / HOUR)));
+        assert_eq!([today, this - 2 * HOUR].map(next_morning), [this; 2]);
+        assert_eq!([this - HOUR, this, today + 15 * HOUR, day_start(now(), -1) - 1].map(next_morning), [next; 4]);
     }
 
     #[test]

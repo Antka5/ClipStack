@@ -240,10 +240,15 @@ pub fn when(at: i64, now: i64) -> String {
     } else if minutes < 60 {
         (tr().minutes_ago)(minutes)
     } else if at >= system::day_start(now, 1) {
-        format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
+        time(at)
     } else {
         format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle)
     }
+}
+
+/// The time of the day, the way the Mac writes it.
+pub fn time(at: i64) -> String {
+    format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
 }
 
 /// Complete, for the preview.

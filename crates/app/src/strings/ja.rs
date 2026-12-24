@@ -28,6 +28,12 @@ pub const STRINGS: Strings = Strings {
     paused: "一時停止中: コピーは保存されません",
     pause: "一時停止",
     resume: "再開",
+    for_15_minutes: "15分間",
+    for_1_hour: "1時間",
+    until_tomorrow: "明日の朝まで",
+    until_resumed: "再開するまで",
+    paused_until: |time| format!("{time}まで一時停止中"),
+    paused_until_tomorrow: "明日の朝まで一時停止中",
     settings_and_more: "設定など",
 
     now: "たった今",
