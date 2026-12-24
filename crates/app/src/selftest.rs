@@ -22,7 +22,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, IconButton};
-use clipstack_core::{
+use copylatch_core::{
     Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
@@ -37,8 +37,8 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
     NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -110,10 +110,10 @@ pub fn run(mtm: MainThreadMarker) {
     });
     ns.finishLaunching();
 
-    let dir = std::env::temp_dir().join(format!("clipstack-self-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("copylatch-self-test-{}", std::process::id()));
     // Named after the process: "unique" names collide when tests run in parallel.
     let board =
-        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("clipstack-self-test-{}", std::process::id())));
+        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("copylatch-self-test-{}", std::process::id())));
     App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
     let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
     if let Some(shots) = &shots {
@@ -135,6 +135,7 @@ pub fn run(mtm: MainThreadMarker) {
         updates(mtm, &dir);
         menus(mtm);
         replacing(&dir);
+        old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
         arranging(mtm, &board);
@@ -143,10 +144,6 @@ pub fn run(mtm: MainThreadMarker) {
         looks(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
-        }
-        // Only on a machine that nobody is using, or without touching anything.
-        if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("DRY_MOUSE").is_some() {
-            follow_mouse(mtm, &board);
         }
     }
     // SAFETY: gives the private pasteboard back to the system.
@@ -477,7 +474,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and SlowApp has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackSlowApp"]
+    #[name = "CopylatchSlowApp"]
     /// Hands over a password when asked, and only then says that it is one.
     struct SlowApp;
 
@@ -515,7 +512,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().check_pasteboard(origin("Notes"));
     app().set_paused(false);
     app().check_pasteboard(origin("Notes"));
-    check!("unless ClipStack is paused", titles("pausa").is_empty());
+    check!("unless Copylatch is paused", titles("pausa").is_empty());
 
     // SAFETY: plain initializer.
     let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
@@ -680,8 +677,8 @@ fn release_json(version: &str, asset: &str, url: &str) -> String {
 }
 
 fn release(version: &str) -> Release {
-    let asset = format!("ClipStack-{version}.zip");
-    let url = format!("https://github.com/Antka5/ClipStack/releases/download/v{version}/{asset}");
+    let asset = format!("Copylatch-{version}.zip");
+    let url = format!("https://github.com/Antka5/Copylatch/releases/download/v{version}/{asset}");
     update::parse(release_json(version, &asset, &url).as_bytes()).expect("a valid release")
 }
 
@@ -689,7 +686,7 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     let good = release("99.0.0");
     check!("a release is read", good.version.to_string() == "99.0.0" && good.notes == "• Faster search.\n• See #12.");
     let refused = |json: String| update::parse(json.as_bytes()).is_none();
-    let zip = "ClipStack-99.0.0.zip";
+    let zip = "Copylatch-99.0.0.zip";
     check!("a file from elsewhere is refused", refused(release_json("99.0.0", zip, "https://example.com/a.zip")));
     check!("a release without the app is refused", refused(release_json("99.0.0", "a.zip", "https://x.y/a.zip")));
     check!("an answer that is not a release is refused", refused("[]".into()) && refused("oops".into()));
@@ -746,14 +743,14 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     };
     app().apply(Settings { last_update_check: 0, ..app().settings() });
     // SAFETY: no other thread reads the environment at this point.
-    unsafe { std::env::set_var("CLIPSTACK_FEED", format!("file://{}", feed.display())) };
+    unsafe { std::env::set_var("COPYLATCH_FEED", format!("file://{}", feed.display())) };
     u.check(true);
     check!("checking finds the new version", wait(&|| window().is_some()));
     check!("and remembers when", system::now() - app().settings().last_update_check < 10_000);
     close(1);
     u.told.take();
     // SAFETY: as above, the previous check is over.
-    unsafe { std::env::set_var("CLIPSTACK_FEED", "file:///nowhere.json") };
+    unsafe { std::env::set_var("COPYLATCH_FEED", "file:///nowhere.json") };
     u.check(true);
     check!("a failed check says so", wait(&|| !u.told.borrow().is_empty()) && window().is_none());
     u.told.take();
@@ -789,7 +786,7 @@ fn menus(mtm: MainThreadMarker) {
     let (gear, icon) = (app().gear_menu(), app().icon_menu());
     let item = |title: &str, action: &str, key: &str| (title.to_string(), action.to_string(), key.to_string());
     let expected = [
-        item(tr().about_clipstack, "openAbout:", ""),
+        item(tr().about_copylatch, "openAbout:", ""),
         item(tr().look_for_updates, "checkUpdates:", ""),
         item(tr().open_settings, "openSettings:", ","),
         item("", "", ""),
@@ -877,10 +874,10 @@ fn replacing(dir: &Path) {
     let make = |at: &Path, id: &str, version: &str| {
         let contents = at.join("Contents");
         std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/ClipStack")).expect("program");
+        std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>ClipStack</string><key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleIdentifier</key><string>{id}</string>
             <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
         );
@@ -893,16 +890,16 @@ fn replacing(dir: &Path) {
     };
 
     let root = dir.join("updates");
-    let installed = root.join("Applications/ClipStack.app");
-    make(&installed, "test.clipstack", "1.0.0");
+    let installed = root.join("Applications/Copylatch.app");
+    make(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
-    let place = Place::trusting(&installed, "identifier \"test.clipstack\"");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
-        let source = root.join(name).join("ClipStack.app");
+        let source = root.join(name).join("Copylatch.app");
         make(&source, id, version);
         if damage {
-            std::fs::write(source.join("Contents/MacOS/ClipStack"), "something else").expect("damage");
+            std::fs::write(source.join("Contents/MacOS/Copylatch"), "something else").expect("damage");
         }
         let zip = root.join(format!("{name}.zip"));
         assert!(tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &path(&source), &path(&zip)]), "zip");
@@ -913,13 +910,31 @@ fn replacing(dir: &Path) {
     };
     let untouched = || installed.exists() && !version_of(&installed);
     check!("someone else's app is refused", attempt("other", "test.other", "2.0.0", false).is_err() && untouched());
-    check!("a damaged app is refused", attempt("damaged", "test.clipstack", "2.0.0", true).is_err() && untouched());
+    check!("a damaged app is refused", attempt("damaged", "test.copylatch", "2.0.0", true).is_err() && untouched());
     check!(
         "an unexpected version is refused",
-        attempt("old", "test.clipstack", "0.9.0", false).is_err() && untouched()
+        attempt("old", "test.copylatch", "0.9.0", false).is_err() && untouched()
     );
-    check!("a genuine update takes its place", attempt("new", "test.clipstack", "2.0.0", false).is_ok());
-    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/ClipStack").exists());
+    check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
+    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/Copylatch").exists());
+}
+
+/// Up to 0.3.0 the app was called ClipStack, and kept the history in a folder with that name.
+fn old_name(dir: &Path) {
+    let support = dir.join("support");
+    let (old, new) = (support.join("ClipStack"), support.join("Copylatch"));
+    let read = |folder: &Path| std::fs::read_to_string(folder.join("history.sqlite")).unwrap_or_default();
+    std::fs::create_dir_all(&support).expect("folder");
+    check!("a new copy starts with the new name", crate::app::history_folder(&support) == new && !new.exists());
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("history.sqlite"), "from ClipStack").expect("history");
+    check!("the history of ClipStack is kept", crate::app::history_folder(&support) == new && !old.exists());
+    check!("with what was in it", read(&new) == "from ClipStack");
+    // As when someone opens ClipStack again.
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("history.sqlite"), "newer").expect("history");
+    check!("and never replaced", crate::app::history_folder(&support) == new && read(&new) == "from ClipStack");
+    check!("nor is the other one touched", read(&old) == "newer");
 }
 
 // MARK: Pictures
@@ -928,7 +943,7 @@ fn replacing(dir: &Path) {
 fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
     // In the middle, so the room for the preview does not depend on the pointer.
-    let settings = Settings { position: clipstack_core::PanelPosition::Center, ..Settings::default() };
+    let settings = Settings { position: copylatch_core::PanelPosition::Center, ..Settings::default() };
     app().apply(settings.clone());
     let count = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows").len();
     let newest = || app().store().rows(&Query::default(), None).expect("rows")[0].id;
@@ -1790,7 +1805,7 @@ fn target(mtm: MainThreadMarker) {
         w.setReleasedWhenClosed(false);
         w
     };
-    window.setTitle(ns_string!("ClipStack test target"));
+    window.setTitle(ns_string!("Copylatch test target"));
     window.makeKeyAndOrderFront(None);
     let log = block2::RcBlock::new(|e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit passes a valid event.
@@ -1958,7 +1973,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     println!("     with 1000 clips, never opened: {idle:.1} MB");
 
     // In the middle, so the room for the preview does not depend on the pointer.
-    app().apply(Settings { position: clipstack_core::PanelPosition::Center, ..app().settings() });
+    app().apply(Settings { position: copylatch_core::PanelPosition::Center, ..app().settings() });
     let mut opening = Vec::new();
     let pictures = Cell::new(true);
     let cycle = |opening: &mut Vec<f64>| {
@@ -2143,7 +2158,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
         app().apply(Settings::default());
 
-        for place in [None, Some(Place::trusting(Path::new("/Applications/ClipStack.app"), ""))] {
+        for place in [None, Some(Place::trusting(Path::new("/Applications/Copylatch.app"), ""))] {
             app().updates().offer(release("99.0.0"), place, true);
             if let Some(w) = app().updates().window() {
                 spin(mtm, 0.1);
@@ -2191,7 +2206,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // Where the pointer happens to be must not decide where windows go.
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
     let t = |s: &'static str| -> &'static [u8] { s.as_bytes() };
-    copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe ClipStack team"))]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, t("Best regards,\nThe Copylatch team"))]]);
     let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
     app().toggle_pin(pin);
     copy(mtm, board, "Finder", &[&[(uti::FILE_URL, t("file:///tmp/Quarterly%20report.pdf"))]]);
@@ -2308,7 +2323,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
         ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
-        let bundle = Path::new("/Applications/ClipStack.app");
+        let bundle = Path::new("/Applications/Copylatch.app");
         app().updates().offer(release("99.0.0"), Some(Place::trusting(bundle, "")), true);
         if let Some(w) = app().updates().window() {
             spin(mtm, 0.6);
@@ -2401,164 +2416,4 @@ struct CgImage {
 // SAFETY: matches the encoding of CGImageRef.
 unsafe impl objc2::RefEncode for CgImage {
     const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
-}
-
-// MARK: Temporary, to see what macOS says about a real mouse
-
-static REAL_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn real_mouse() -> bool {
-    REAL_MOUSE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-thread_local! {
-    static SAID: std::cell::RefCell<std::collections::HashMap<&'static str, String>> = Default::default();
-    static START: std::time::Instant = std::time::Instant::now();
-}
-
-/// Says what happens, once until it changes.
-pub fn trace(who: &'static str, what: String) {
-    if real_mouse() && SAID.with(|s| s.borrow_mut().insert(who, what.clone())) != Some(what.clone()) {
-        println!("  {:>7.0} ms  {who}: {what}", START.with(|s| s.elapsed()).as_secs_f64() * 1000.0);
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Do {
-    Mouse(u32, NSPoint),
-    Key(u16),
-    Wait(u64),
-}
-
-fn act(what: Do, dry: bool) {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, at: NSPoint, button: u32) -> *mut c_void;
-        fn CGEventPost(tap: u32, event: *mut c_void);
-        fn CFRelease(object: *mut c_void);
-    }
-    match what {
-        Do::Wait(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
-        _ if dry => {}
-        Do::Key(code) => system::press_key(code, 0),
-        // SAFETY: the event is checked for null and released once.
-        Do::Mouse(kind, at) => unsafe {
-            let e = CGEventCreateMouseEvent(std::ptr::null_mut(), kind, at, u32::from(kind == 3 || kind == 4));
-            if !e.is_null() {
-                CGEventPost(0, e);
-                CFRelease(e);
-            }
-        },
-    }
-}
-
-fn follow_mouse(mtm: MainThreadMarker, board: &NSPasteboard) {
-    unsafe extern "C" {
-        fn CGPreflightPostEventAccess() -> bool;
-    }
-    const MOVED: u32 = 5;
-    const DRAGGED: u32 = 6;
-    let dry = std::env::var_os("GITHUB_ACTIONS").is_none();
-    // SAFETY: only asks.
-    println!("REAL MOUSE: may post events {}", unsafe { CGPreflightPostEventAccess() });
-    // Whatever happens, it neither hangs nor fails the tests that came before.
-    let failed = FAILED.with(Cell::get);
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(90));
-        println!("REAL MOUSE: gave up");
-        std::process::exit(i32::from(failed > 0));
-    });
-    app().store().clear().expect("cleared");
-    app().apply(Settings {
-        panel: Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() },
-        ..Settings::default()
-    });
-    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Una riga")]]);
-    for seed in [8, 9] {
-        copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, seed, NSBitmapImageFileType::PNG))]]);
-    }
-    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame();
-    println!("     screen {:?}", screen.size);
-    let up = |p: NSPoint| NSPoint::new(p.x, screen.size.height - p.y);
-    // Under the panel and the preview, on the desktop.
-    let away = NSPoint::new(100.0, screen.size.height - 150.0);
-    let below = NSPoint::new(600.0, away.y);
-    let here = Cell::new(away);
-    let state = |name: &str| {
-        let now = app().with_panel(|p| (p.selected(), p.preview()));
-        let (selected, preview) = now.unwrap_or_default();
-        let large = preview.as_ref().map(|p| p.is_large());
-        let frame = preview.as_ref().map(|p| p.window().frame());
-        let mouse = up(NSEvent::mouseLocation());
-        println!("  == {name}: selected {selected:?}, large {large:?}, preview {frame:?}, mouse {mouse:?}");
-    };
-    let go = |name: &str, steps: Vec<Do>| {
-        println!("  -- {name}");
-        let hand = std::thread::spawn(move || steps.into_iter().for_each(|s| act(s, dry)));
-        while !hand.is_finished() {
-            spin(mtm, 0.01);
-        }
-        spin(mtm, 0.9);
-        state(name);
-    };
-    // As a hand does it: in small steps, 12 points every 8 thousandths of a second.
-    let path = |to: NSPoint, kind: u32| -> Vec<Do> {
-        let from = here.replace(to);
-        let steps = ((to.x - from.x).hypot(to.y - from.y) / 12.0).ceil().max(1.0);
-        let at = |i: f64| NSPoint::new(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
-        (1..=steps as u32).flat_map(|i| [Do::Mouse(kind, at(f64::from(i))), Do::Wait(8)]).collect()
-    };
-    let main = || app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let row = |n: isize| {
-        let page = main().contentView().expect("contents");
-        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
-        let table = list.documentView().and_then(|v| v.downcast::<NSTableView>().ok()).expect("a table");
-        let on_screen = main().convertRectToScreen(table.convertRect_toView(table.rectOfRow(n), None));
-        up(on_screen.mid())
-    };
-    let side = || app().with_panel(|p| p.preview()).flatten();
-    let in_side = |x: f64, y: f64| {
-        side().map_or(away, |p| {
-            let f = p.window().frame();
-            up(NSPoint::new(f.origin.x + x, f.origin.y + y))
-        })
-    };
-    let picture = || side().and_then(|p| p.content()).map_or(away, |c| in_side(c.mid().x, c.mid().y));
-
-    REAL_MOUSE.store(true, std::sync::atomic::Ordering::Relaxed);
-    go("far away", vec![Do::Mouse(MOVED, away)]);
-    app().open_panel(false);
-    spin(mtm, 0.5);
-    state("open");
-    go("1. onto the first picture", path(row(1), MOVED));
-    go("2. onto the second one", path(row(2), MOVED));
-    let across = NSPoint::new(in_side(60.0, 0.0).x, row(2).y);
-    go("3. straight into the preview", path(across, MOVED));
-    go("4. onto its buttons", path(in_side(30.0, 20.0), MOVED));
-    go("5. down and out", path(NSPoint::new(here.get().x, away.y), MOVED));
-    path(below, MOVED);
-    go("6. onto the small picture", [vec![Do::Mouse(MOVED, below)], path(picture(), MOVED)].concat());
-    go("7. out again", path(below, MOVED));
-    path(away, MOVED);
-    go("8. back to the first row", [vec![Do::Mouse(MOVED, away)], path(row(1), MOVED)].concat());
-    let at = here.get();
-    let mut menu = vec![Do::Mouse(3, at), Do::Wait(60), Do::Mouse(4, at), Do::Wait(700)];
-    menu.extend(path(away, MOVED));
-    menu.extend([Do::Wait(500), Do::Key(53), Do::Wait(100)]);
-    go("9. its menu, left open while the mouse goes away", menu);
-    go("10. back again", path(row(1), MOVED));
-    let at = here.get();
-    let mut drag = vec![Do::Mouse(1, at), Do::Wait(120)];
-    drag.extend(path(away, DRAGGED));
-    drag.extend([Do::Wait(1200), Do::Mouse(2, away), Do::Wait(50)]);
-    go("11. dragged away", drag);
-    go("12. back once more", path(row(1), MOVED));
-    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
-    spin(mtm, 0.9);
-    state("13. an arrow, with the mouse still");
-    let near = NSPoint::new(here.get().x + 30.0, here.get().y);
-    go("14. the mouse moves a little", path(near, MOVED));
-    app().close_panel();
-    REAL_MOUSE.store(false, std::sync::atomic::Ordering::Relaxed);
-    println!("REAL MOUSE: done");
 }

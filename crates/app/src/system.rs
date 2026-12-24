@@ -1,7 +1,7 @@
 //! The few C interfaces AppKit does not cover: global hotkey, synthetic paste,
 //! accessibility permission and keyboard layout.
 
-use clipstack_core::{Hotkey, settings::modifier};
+use copylatch_core::{Hotkey, settings::modifier};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
 use std::ffi::c_void;

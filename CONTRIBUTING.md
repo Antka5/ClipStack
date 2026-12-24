@@ -34,11 +34,11 @@ cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 
-cargo build --release -p clipstack --features self-test
-target/release/clipstack --self-test screenshots   # behaviour, saves screenshots
-target/release/clipstack --self-test --languages screenshots   # texts that do not fit, in every language
-target/release/clipstack --self-test --memory      # memory limits
-target/release/clipstack --self-test --keys        # real key presses, needs Accessibility
+cargo build --release -p copylatch --features self-test
+target/release/copylatch --self-test screenshots   # behaviour, saves screenshots
+target/release/copylatch --self-test --languages screenshots   # texts that do not fit, in every language
+target/release/copylatch --self-test --memory      # memory limits
+target/release/copylatch --self-test --keys        # real key presses, needs Accessibility
 ```
 
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
@@ -60,7 +60,7 @@ To add a language, follow the steps at the top of `en.rs`, then run the self-tes
 ## Release
 
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
-2. Once that is on `main`, push a tag such as `v0.2.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `ClipStack-<version>.zip`, so keep that name.
+2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name.
 
 The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
 

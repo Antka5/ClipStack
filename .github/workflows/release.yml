@@ -26,7 +26,7 @@ jobs:
       - run: ./scripts/bundle.sh --universal
       - name: Check who signed it
         # Installed copies refuse updates signed by anyone else.
-        run: codesign -d -r- dist/ClipStack.app 2>&1 | grep -F 'certificate leaf = H"64e5f962f65368ca8f4170858cbef900c162fc85"'
+        run: codesign -d -r- dist/Copylatch.app 2>&1 | grep -F 'certificate leaf = H"64e5f962f65368ca8f4170858cbef900c162fc85"'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,8 +35,8 @@ jobs:
           awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
           cd dist
           # Installed copies look for the zip by name to update themselves.
-          for file in "ClipStack-$version.dmg" "ClipStack-$version.zip"; do
+          for file in "Copylatch-$version.dmg" "Copylatch-$version.zip"; do
             shasum -a 256 "$file" > "$file.sha256"
           done
-          gh release create "$GITHUB_REF_NAME" --title "ClipStack $version" --notes-file ../notes.md \
-            "ClipStack-$version".{dmg,zip}{,.sha256}
+          gh release create "$GITHUB_REF_NAME" --title "Copylatch $version" --notes-file ../notes.md \
+            "Copylatch-$version".{dmg,zip}{,.sha256}

@@ -4,7 +4,7 @@ use crate::{Kind, text};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
-/// Uniform type identifiers ClipStack knows about.
+/// Uniform type identifiers Copylatch knows about.
 pub mod uti {
     pub const TEXT: &str = "public.utf8-plain-text";
     pub const HTML: &str = "public.html";

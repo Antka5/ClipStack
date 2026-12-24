@@ -10,8 +10,8 @@ body:
       required: true
   - type: input
     attributes:
-      label: ClipStack and macOS versions
-      placeholder: ClipStack 0.1.0, macOS 27.3
+      label: Copylatch and macOS versions
+      placeholder: Copylatch 0.4.0, macOS 27.3
     validations:
       required: true
   - type: markdown

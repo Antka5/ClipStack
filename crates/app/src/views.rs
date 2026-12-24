@@ -4,7 +4,7 @@ use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
 use block2::{RcBlock, StackBlock};
-use clipstack_core::{Clip, Kind, Tint, text};
+use copylatch_core::{Clip, Kind, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -292,7 +292,7 @@ define_class!(
     // SAFETY: NSButtonCell may be subclassed and IconCell has no Drop.
     #[unsafe(super(NSButtonCell))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackIconCell"]
+    #[name = "CopylatchIconCell"]
     struct IconCell;
 
     impl IconCell {
@@ -319,7 +319,7 @@ define_class!(
     // SAFETY: NSButton may be subclassed and IconButton has no Drop.
     #[unsafe(super(NSButton))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackIconButton"]
+    #[name = "CopylatchIconButton"]
     #[ivars = IconIvars]
     pub struct IconButton;
 
@@ -462,7 +462,7 @@ define_class!(
     // SAFETY: NSTableCellView may be subclassed and ClipCell has no Drop.
     #[unsafe(super(NSTableCellView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackCell"]
+    #[name = "CopylatchCell"]
     #[ivars = CellIvars]
     pub struct ClipCell;
 
@@ -579,7 +579,7 @@ define_class!(
     // SAFETY: NSTableRowView may be subclassed and ClipRow has no Drop.
     #[unsafe(super(NSTableRowView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackRow"]
+    #[name = "CopylatchRow"]
     pub struct ClipRow;
 
     unsafe impl NSObjectProtocol for ClipRow {}
@@ -606,7 +606,7 @@ define_class!(
     // SAFETY: NSTableView may be subclassed and HoverTable has no Drop.
     #[unsafe(super(NSTableView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackTable"]
+    #[name = "CopylatchTable"]
     pub struct HoverTable;
 
     unsafe impl NSObjectProtocol for HoverTable {}
@@ -661,7 +661,7 @@ define_class!(
     // SAFETY: NSView may be subclassed and Flipped has no Drop.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackFlipped"]
+    #[name = "CopylatchFlipped"]
     pub struct Flipped;
 
     unsafe impl NSObjectProtocol for Flipped {}

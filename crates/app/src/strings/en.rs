@@ -71,10 +71,10 @@ pub const STRINGS: Strings = Strings {
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     open_history: "Open history",
     clear_history: "Clear history…",
-    about_clipstack: "About ClipStack",
+    about_copylatch: "About Copylatch",
     open_settings: "Settings…",
     look_for_updates: "Check for Updates…",
-    quit: "Quit ClipStack",
+    quit: "Quit Copylatch",
 
     clear_question: "Clear the history?",
     clear_detail: "Pinned clips are kept. This cannot be undone.",
@@ -110,7 +110,7 @@ pub const STRINGS: Strings = Strings {
     may_paste: "Allowed to paste",
     may_not_paste: "Needs your permission to paste",
     allow: "Allow…",
-    allow_note: "Opens System Settings. If ClipStack is not in the list, press + and choose it.",
+    allow_note: "Opens System Settings. If Copylatch is not in the list, press + and choose it.",
     on_copy: "On copy",
     blink: "Blink the menu bar icon",
     play_sound: "Play a sound",
@@ -192,23 +192,23 @@ pub const STRINGS: Strings = Strings {
 
     // The window with a new version. Its three buttons share one line.
     software_update: "Software Update",
-    new_version: "A new version of ClipStack is available",
+    new_version: "A new version of Copylatch is available",
     version_ready: |new, now| format!("Version {new} is ready to install. You have {now}."),
     install: "Install Update",
     later: "Remind Me Later",
     skip: "Skip This Version",
     download_page: "Open Download Page",
-    installing: "Downloading and installing. ClipStack will restart by itself.",
-    up_to_date: "ClipStack is up to date",
+    installing: "Downloading and installing. Copylatch will restart by itself.",
+    up_to_date: "Copylatch is up to date",
     latest_version: |version| format!("Version {version} is the latest one."),
     close: "Close",
 
     // Problems.
-    cannot_open_history: "ClipStack cannot open its history",
+    cannot_open_history: "Copylatch cannot open its history",
     image_not_saved: "The image was not saved",
     update_not_installed: "The update was not installed",
-    cannot_look: "ClipStack could not look for updates",
+    cannot_look: "Copylatch could not look for updates",
     bad_answer: "The answer from GitHub is not valid.",
-    not_genuine: "The downloaded file is not a genuine ClipStack update, so it was thrown away.",
-    cannot_replace: "macOS did not let ClipStack replace itself.",
+    not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
+    cannot_replace: "macOS did not let Copylatch replace itself.",
 };

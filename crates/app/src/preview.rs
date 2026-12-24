@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Sizes, rect};
-use clipstack_core::{Clip, Kind, text};
+use copylatch_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
@@ -247,8 +247,6 @@ impl Preview {
             time == 1.0
         };
         if arrived {
-            #[cfg(feature = "self-test")]
-            crate::selftest::trace("arrived", format!("{:?}, at once {at_once}", self.window.frame().size));
             self.growth.take();
         }
     }
@@ -389,7 +387,7 @@ fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize
 fn paths(id: i64) -> Vec<String> {
     let reps = app().store().representations(id).unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
-    let capture = clipstack_core::Capture { reps, ..Default::default() };
+    let capture = copylatch_core::Capture { reps, ..Default::default() };
     let short = |p: String| match p.strip_prefix(&home) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
         _ => p,

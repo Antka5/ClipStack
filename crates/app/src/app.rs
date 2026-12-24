@@ -8,9 +8,9 @@ use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
-use clipstack_core::classify::is_image;
-use clipstack_core::store::Thumbnail;
-use clipstack_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::classify::is_image;
+use copylatch_core::store::Thumbnail;
+use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
@@ -86,7 +86,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and App has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackApp"]
+    #[name = "CopylatchApp"]
     #[ivars = Ivars]
     pub struct App;
 
@@ -186,13 +186,29 @@ extern "C" fn pictures_ready(_: *mut c_void) {
 
 /// Logs a storage error. The app keeps working: one lost clip is not a crash.
 fn check<T>(what: &str, r: Result<T, impl std::fmt::Display>) -> Option<T> {
-    r.map_err(|e| eprintln!("clipstack: {what}: {e}")).ok()
+    r.map_err(|e| eprintln!("copylatch: {what}: {e}")).ok()
 }
 
 /// Where the history lives, readable only by this user.
 fn data_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/ClipStack")
+    history_folder(&home.join("Library/Application Support"))
+}
+
+/// The app was called ClipStack up to 0.3.0, and so was its folder: it gets the new
+/// name, with the history inside. If that fails, the history is used where it is.
+pub fn history_folder(support: &Path) -> PathBuf {
+    let (old, new) = (support.join("ClipStack"), support.join("Copylatch"));
+    if new.exists() || !old.exists() {
+        return new;
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => new,
+        Err(e) => {
+            eprintln!("copylatch: cannot rename the folder of the history: {e}");
+            old
+        }
+    }
 }
 
 pub fn run(mtm: MainThreadMarker) {
@@ -231,7 +247,7 @@ impl App {
         let (store, damaged) =
             Store::open_or_recover(&dir.join("history.sqlite"), system::now()).map_err(|e| e.to_string())?;
         if let Some(p) = damaged {
-            eprintln!("clipstack: damaged history moved to {}", p.display());
+            eprintln!("copylatch: damaged history moved to {}", p.display());
         }
         let settings = store.settings().map_err(|e| e.to_string())?;
         let seen = board.changeCount();
@@ -274,6 +290,7 @@ impl App {
         views::install_main_menu(mtm);
 
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        // The name of the app up to 0.3.0: macOS remembers the place of the icon by it.
         status.setAutosaveName(Some(ns_string!("ClipStack")));
         if let Some(b) = status.button(mtm) {
             // SAFETY: the target is this object, which is never freed.
@@ -282,7 +299,7 @@ impl App {
                 b.setAction(Some(sel!(statusClicked:)));
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
-            b.setToolTip(Some(ns_string!("ClipStack")));
+            b.setToolTip(Some(ns_string!("Copylatch")));
         }
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon(false);
@@ -757,7 +774,7 @@ impl App {
 
     /// Adds what every Mac app has under its name. Returns the item of the settings.
     fn add_app_items(&self, menu: &NSMenu) -> Retained<NSMenuItem> {
-        self.add_item(menu, tr().about_clipstack, "info.circle", sel!(openAbout:));
+        self.add_item(menu, tr().about_copylatch, "info.circle", sel!(openAbout:));
         self.add_item(menu, tr().look_for_updates, "arrow.triangle.2.circlepath", sel!(checkUpdates:));
         let settings = self.add_item(menu, tr().open_settings, "gear", sel!(openSettings:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));

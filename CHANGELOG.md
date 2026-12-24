@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - Choosing a clip from the panel now confirms that it was copied, just like a new copy: with the sound, the notification and the blink of the icon, whichever you turned on under **On copy** in the settings.
+
+## 0.4.0
+
+- ClipStack is now called **Copylatch**, because many other apps had the same name. Your history, settings and permissions stay as they are.
+- In Applications, the app keeps the name ClipStack after this update. To change it, quit the app and rename it in Finder.
+- Images in the preview are small, and grow when you point at them.
 
 ## 0.3.0
 
