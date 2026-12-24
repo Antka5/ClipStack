@@ -2053,7 +2053,9 @@ impl Panel {
         let now = event.timestamp();
         let goes_on = v.emptied.get().is_some_and(|last| event.isARepeat() || now - last < EMPTIED_PAUSE);
         let about_text = goes_on || !v.search.stringValue().is_empty();
-        v.emptied.set(about_text.then_some(now));
+        // Keys pressed before the search was emptied may arrive after.
+        let last = v.emptied.get().map_or(now, |last| last.max(now));
+        v.emptied.set(about_text.then_some(last));
         about_text
     }
 
