@@ -401,6 +401,9 @@ define_class!(
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().toggle_pin(id)) }
 
+        #[unsafe(method(copyText:))]
+        fn copy_text(&self, _: Option<&AnyObject>) { self.act(|id| app().copy_text(id)) }
+
         #[unsafe(method(editClip:))]
         fn edit_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().edit(id)) }
 
@@ -812,6 +815,13 @@ impl Panel {
         match id.and_then(|id| self.row_of(id).or_else(near)) {
             Some(r) => self.select(r),
             None => self.schedule_preview(0.0),
+        }
+    }
+
+    /// The text of one more picture is known: it may be what the user is looking for.
+    pub fn found_text(&self) {
+        if !self.ivars().search.stringValue().is_empty() {
+            self.reload();
         }
     }
 
@@ -1318,6 +1328,9 @@ impl Panel {
         }
         if app().can_edit(&clip) {
             add(tr().edit, sel!(editClip:));
+        }
+        if app().has_text(&clip) {
+            add(tr().copy_text, sel!(copyText:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));

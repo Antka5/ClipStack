@@ -61,6 +61,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Copiar",
     copy_plain: "Copiar sem formatação",
     save_image: "Salvar imagem…",
+    copy_text: "Copiar texto",
     never_save_from: |app| format!("Nunca salvar de {app}"),
     delete: "Apagar",
 
@@ -156,6 +157,8 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "Salvar também",
+    also_search: "Buscar também",
+    text_in_images: "Texto nas imagens",
     keep_text: "Manter texto",
     keep_images: "Manter imagens",
     keep_files: "Manter arquivos",

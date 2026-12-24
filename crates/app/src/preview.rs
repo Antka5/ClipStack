@@ -419,6 +419,9 @@ fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
     if app().can_edit(c) {
         out.push((tr().edit, sel!(editClip:)));
     }
+    if app().has_text(c) {
+        out.push((tr().copy_text, sel!(copyText:)));
+    }
     match c.kind {
         Kind::Image => out.push((tr().save, sel!(saveClip:))),
         Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {

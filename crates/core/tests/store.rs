@@ -209,6 +209,72 @@ fn a_picture_is_found_by_every_page_it_came_from() {
 }
 
 #[test]
+fn a_picture_is_found_by_its_text() {
+    let mut s = Store::in_memory().unwrap();
+    let mut picture = |name: &str, side: u32, at: i64| {
+        let mut data = b"\x89PNG".to_vec();
+        data.extend(name.as_bytes());
+        let (c, k) = clip(uti::PNG, &data, "Preview");
+        s.insert(&c, k, Some(&Thumbnail { png: b"small".into(), width: 400, height: side }), at).unwrap().id
+    };
+    let (old, new) = (picture("vecchia", 300, 1), picture("nuova", 300, 2));
+    picture("riga", 2, 3);
+    let words = text(&mut s, "una fattura", 4);
+    assert_eq!(s.unread_picture(&[]).unwrap(), Some(new));
+    assert_eq!(s.unread_picture(&[new]).unwrap(), Some(old));
+    s.keep_picture_text(new, "Fattura n° 12\nTotale: 40 €\nCittà di Torino").unwrap();
+    // Upper case, accents and lines do not count, and the app still does.
+    for q in ["fattura", "totale fattura", "citta", "fattura app:preview", "fattura type:image"] {
+        assert!(ids(&s, q).contains(&new), "{q}");
+    }
+    assert_eq!(ids(&s, "fattura"), [words, new]);
+    assert_eq!(ids(&s, "fattura domani"), [0; 0]);
+    assert_eq!(s.picture_text(new).unwrap().unwrap().lines().next(), Some("Fattura n° 12"));
+
+    // One without words is not looked at again, one that is gone does not come back.
+    s.keep_picture_text(old, "").unwrap();
+    assert_eq!((s.unread_picture(&[]).unwrap(), s.picture_text(old).unwrap()), (None, None));
+    s.delete(old).unwrap();
+    s.keep_picture_text(old, "tardi").unwrap();
+    assert_eq!((ids(&s, "tardi"), s.picture_text(old).unwrap()), (vec![], None));
+
+    s.forget_picture_texts().unwrap();
+    assert_eq!((ids(&s, "fattura"), s.unread_picture(&[]).unwrap()), (vec![words], Some(new)));
+}
+
+#[test]
+fn another_process_can_look_at_the_pictures() {
+    let dir = TempDir::new("pictures");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let id = add(&mut s, uti::PNG, b"\x89PNGuno", "Preview", 1);
+    let words = text(&mut s, "niente", 2);
+    assert_eq!(Store::pictures(&path, id).unwrap(), [b"\x89PNGuno"]);
+    assert!(Store::pictures(&path, words).unwrap().is_empty());
+    // The history is free for the app right after, also to give space back.
+    s.delete(id).unwrap();
+    assert!(Store::pictures(&path, id).unwrap().is_empty());
+    assert!(Store::pictures(&dir.0.join("nowhere.sqlite"), id).is_err());
+}
+
+#[test]
+fn the_history_of_an_older_version_learns_to_keep_the_texts() {
+    let dir = TempDir::new("older");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let id = add(&mut s, uti::PNG, b"\x89PNGuno", "Preview", 1);
+    drop(s);
+    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE picture_texts").unwrap();
+    let s = Store::open(&path).unwrap();
+    s.keep_picture_text(id, "Ciao").unwrap();
+    assert_eq!(ids(&s, "ciao"), [id]);
+    // Which can delete a clip with a text without knowing about it.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM clips").unwrap();
+    assert_eq!(s.picture_text(id).unwrap(), None);
+}
+
+#[test]
 fn several_texts_are_shown_together() {
     let mut s = Store::in_memory().unwrap();
     let reps = ["uno", "due"].iter().zip(0..);

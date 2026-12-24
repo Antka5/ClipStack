@@ -61,6 +61,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Kopieer",
     copy_plain: "Kopieer zonder opmaak",
     save_image: "Bewaar afbeelding…",
+    copy_text: "Kopieer tekst",
     never_save_from: |app| format!("Bewaar nooit uit {app}"),
     delete: "Verwijder",
 
@@ -156,6 +157,8 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "Bewaar ook",
+    also_search: "Zoek ook in",
+    text_in_images: "Tekst in afbeeldingen",
     keep_text: "Bewaar tekst",
     keep_images: "Bewaar afbeeldingen",
     keep_files: "Bewaar bestanden",

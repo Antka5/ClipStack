@@ -2,7 +2,7 @@
 //! asks for the rest when a row becomes visible.
 
 use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image, query::Days};
-use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, ToSql, params, params_from_iter};
 use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
@@ -39,6 +39,20 @@ CREATE TABLE search(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASC
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 PRAGMA user_version = 1;
 ";
+
+/// The texts found in the pictures, also those with none, so that nobody looks twice.
+/// Added after 0.4.0, which opens the same history and does not mind: that is why the
+/// version stays the same.
+const PICTURE_TEXTS: &str = "
+CREATE TABLE IF NOT EXISTS picture_texts(
+    clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    folded TEXT NOT NULL
+);
+";
+
+/// Pixels. Under this no letter can be told from another.
+const SMALLEST_TEXT: u32 = 12;
 
 pub struct Store {
     db: Connection,
@@ -149,6 +163,7 @@ impl Store {
         if version == 0 {
             db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
         }
+        db.execute_batch(PICTURE_TEXTS)?;
         db.set_prepared_statement_cache_capacity(12);
         Ok(Store { db })
     }
@@ -254,11 +269,12 @@ impl Store {
         let mut sql = String::from("SELECT c.id, c.last_at, c.pin IS NOT NULL FROM clips c");
         let mut args: Vec<Box<dyn ToSql>> = Vec::new();
         if !q.terms.is_empty() {
-            sql.push_str(" JOIN search s ON s.clip = c.id");
+            sql.push_str(" JOIN search s ON s.clip = c.id LEFT JOIN picture_texts t ON t.clip = c.id");
         }
         sql.push_str(" WHERE 1");
         for t in &q.terms {
-            sql.push_str(" AND instr(s.folded, ?) > 0");
+            sql.push_str(" AND (instr(s.folded, ?) > 0 OR instr(t.folded, ?) > 0)");
+            args.push(Box::new(t.clone()));
             args.push(Box::new(t.clone()));
         }
         if let Some(app) = &q.app {
@@ -338,6 +354,48 @@ impl Store {
     /// The original picture, in the format it was copied.
     pub fn image(&self, id: i64) -> Result<Option<Representation>> {
         Ok(self.representations(id)?.into_iter().find(|r| is_image(&r.uti)))
+    }
+
+    /// The pictures of a clip, for a process that only wants to look at them. It takes
+    /// them and closes the history: the app never waits for it.
+    pub fn pictures(path: &Path, id: i64) -> Result<Vec<Vec<u8>>> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let store = Store { db: Connection::open_with_flags(path, flags)? };
+        let all = store.representations(id)?;
+        Ok(all.into_iter().filter(|r| is_image(&r.uti)).map(|r| r.data).collect())
+    }
+
+    /// The newest picture in which nobody has looked for a text, apart from `but`.
+    pub fn unread_picture(&self, but: &[i64]) -> Result<Option<i64>> {
+        let mut pictures = self.db.prepare(
+            "SELECT id FROM clips WHERE kind = ?1 AND min(width, height) >= ?2
+             AND id NOT IN (SELECT clip FROM picture_texts) ORDER BY last_at DESC, id DESC",
+        )?;
+        let mut ids = pictures.query_map(params![Kind::Image as i64, SMALLEST_TEXT], |r| r.get(0))?;
+        ids.find(|id| !id.as_ref().is_ok_and(|id| but.contains(id))).transpose()
+    }
+
+    /// Keeps the text found in a picture, or that there is none.
+    pub fn keep_picture_text(&self, id: i64, text: &str) -> Result<()> {
+        // The clip may have been deleted in the meantime.
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO picture_texts SELECT id, ?2, ?3 FROM clips WHERE id = ?1",
+                params![id, text, crate::text::fold(text)],
+            )
+            .map(drop)
+    }
+
+    pub fn picture_text(&self, id: i64) -> Result<Option<String>> {
+        self.db
+            .prepare_cached("SELECT text FROM picture_texts WHERE clip = ?1 AND text <> ''")?
+            .query_row([id], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn forget_picture_texts(&self) -> Result<()> {
+        self.db.execute("DELETE FROM picture_texts", [])?;
+        self.reclaim()
     }
 
     /// The beginning of the text, so previews never load a whole book.

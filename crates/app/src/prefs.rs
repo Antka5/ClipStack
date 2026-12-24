@@ -80,11 +80,12 @@ enum Field {
     Space,
     Images,
     Files,
+    PictureTexts,
     Updates,
 }
 
 impl Field {
-    const ALL: [Field; 19] = [
+    const ALL: [Field; 20] = [
         Field::Language,
         Field::Position,
         Field::Paste,
@@ -103,6 +104,7 @@ impl Field {
         Field::Space,
         Field::Images,
         Field::Files,
+        Field::PictureTexts,
         Field::Updates,
     ];
 }
@@ -609,12 +611,14 @@ impl Prefs {
             self.popup(Field::Space, &spaces, SPACE.iter().position(|m| *m == s.max_mb).unwrap_or(SPACE.len() - 1));
         let images = self.checkbox(Field::Images, tr().images, s.save_images);
         let files = self.checkbox(Field::Files, tr().files, s.save_files);
+        let texts = self.checkbox(Field::PictureTexts, tr().text_in_images, s.read_images);
         let clear = self.button(tr().clear_button, sel!(clear:));
         let note = tr().limits_note;
         let note = self.note(note, 250.0);
         self.page(&[
             (tr().also_save, &images),
             ("", &files),
+            (tr().also_search, &texts),
             (tr().keep_text, &days(Field::TextDays, s.text_days)),
             (tr().keep_images, &days(Field::ImageDays, s.image_days)),
             (tr().keep_files, &days(Field::FileDays, s.file_days)),
@@ -844,6 +848,7 @@ impl Prefs {
             Field::Space => s.max_mb = SPACE[index.min(SPACE.len() - 1)],
             Field::Images => s.save_images = on,
             Field::Files => s.save_files = on,
+            Field::PictureTexts => s.read_images = on,
             Field::Updates => s.check_updates = on,
         }
         let heard = matches!(field, Field::Sound | Field::SoundName) && s.sound;
@@ -960,6 +965,13 @@ impl Prefs {
     #[cfg(feature = "self-test")]
     pub fn can_choose_sound(&self) -> bool {
         self.ivars().sounds.get().is_some_and(|m| m.isEnabled())
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn click_picture_texts(&self) {
+        let texts = self.checkbox(Field::PictureTexts, "", app().settings().read_images);
+        // SAFETY: a click with no sender is allowed.
+        unsafe { texts.performClick(None) };
     }
 
     #[cfg(feature = "self-test")]

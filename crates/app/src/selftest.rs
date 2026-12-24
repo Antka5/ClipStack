@@ -36,10 +36,10 @@ use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSSearchField, NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSGraphicsContext, NSImageView, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting,
+    NSScreen, NSScrollView, NSSearchField, NSStringDrawing, NSTabViewController, NSTableCellView, NSTextField,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -142,6 +142,7 @@ pub fn run(mtm: MainThreadMarker) {
         arranging(mtm, &board);
         selecting(mtm, &board);
         editing(mtm, &board);
+        reading(mtm, &board);
         dates(mtm, &dir);
         buttons(mtm);
         looks(mtm, &board);
@@ -257,17 +258,7 @@ fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars:
 
 /// A drawing that looks like a screenshot, as `kind` data.
 pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
-    autoreleasepool(|_| {
-        // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
-        let rep = unsafe {
-            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-                NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
-            )
-        }
-        .expect("bitmap");
-        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("context");
-        NSGraphicsContext::saveGraphicsState_class();
-        NSGraphicsContext::setCurrentContext(Some(&context));
+    drawn(width, height, kind, || {
         let (w, h) = (width as f64, height as f64);
         let fill = |x: f64, y: f64, fw: f64, fh: f64, r: f64, c: (f64, f64, f64)| {
             NSColor::colorWithSRGBRed_green_blue_alpha(c.0, c.1, c.2, 1.0).set();
@@ -286,6 +277,40 @@ pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileT
             let tall = 0.14 + f64::from((seed * 7 + i * 5) % 9) * 0.045;
             fill(0.54 + f64::from(i) * 0.075, 0.17, 0.05, tall, 0.006, (0.12, 0.62, 0.58));
         }
+    })
+}
+
+/// A picture with a few lines of text, as a PNG.
+fn written(lines: &[&str]) -> Vec<u8> {
+    let (width, height) = (900, 60 + 60 * lines.len() as isize);
+    drawn(width, height, NSBitmapImageFileType::PNG, || {
+        NSColor::whiteColor().set();
+        NSBezierPath::fillRect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width as f64, height as f64)));
+        let font = NSFont::systemFontOfSize(30.0);
+        // SAFETY: AppKit's own name for this attribute.
+        let look = NSDictionary::from_slices(&[unsafe { NSFontAttributeName }], &[&*font as &AnyObject]);
+        for (i, line) in lines.iter().enumerate() {
+            let at = NSPoint::new(40.0, height as f64 - 60.0 * (i + 1) as f64);
+            // SAFETY: a font is what goes with that name.
+            unsafe { NSString::from_str(line).drawAtPoint_withAttributes(at, Some(&look)) };
+        }
+    })
+}
+
+/// What `draw` leaves on a new bitmap.
+fn drawn(width: isize, height: isize, kind: NSBitmapImageFileType, draw: impl FnOnce()) -> Vec<u8> {
+    autoreleasepool(|_| {
+        // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), width, height, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .expect("bitmap");
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("context");
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        draw();
         NSGraphicsContext::restoreGraphicsState_class();
         let none: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
         // SAFETY: an empty dictionary is always a valid set of properties.
@@ -1720,6 +1745,105 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("in a pause it is only copied", pasted() == "  Cara Bea, segreto" && ids().len() == count);
     pause(false);
     check!("and pasted only by those who want it", closed(&e) && app().pastes() == pastes);
+    app().apply(Settings::default());
+}
+
+// MARK: Texts in pictures
+
+/// Finds pictures by what they say. The rest of the tests never look for texts: here
+/// nobody has a timer to begin.
+fn reading(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let png = |data: &[u8]| copy(mtm, board, "Safari", &[&[(uti::PNG, data)]]);
+    let newest = || app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    let said = |id: i64| app().store().picture_text(id).expect("an answer").unwrap_or_default();
+    // Every picture there is, however long the first one takes.
+    let read = || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        loop {
+            app().read_next();
+            if !app().reading().0 || std::time::Instant::now() > end {
+                return;
+            }
+            spin(mtm, 0.05);
+        }
+    };
+    png(&painting(600, 400, 4, NSBitmapImageFileType::PNG));
+    let drawing = newest();
+    png(&written(&["Fattura numero 2026", "Città di Torino, 24 dicembre", "Totale da pagare: 150 euro"]));
+    let bill = newest();
+    png(&written(&["請求書を送信しました"]));
+    copy(
+        mtm,
+        board,
+        "Preview",
+        &[&[(uti::PNG, &written(&["Prima metà"]))], &[(uti::PNG, &written(&["Seconda parte"]))]],
+    );
+    let both = newest();
+    check!("a picture is not found by what it says before it is read", titles("fattura").is_empty());
+
+    app().open_panel(false);
+    app().with_panel(|p| p.type_text("torino"));
+    let start = std::time::Instant::now();
+    read();
+    if app().reading() != (false, 0) {
+        app().close_panel();
+        // If something went wrong, it is a few lines above.
+        return println!("skip: this Mac cannot read pictures");
+    }
+    println!("     four clips read in {:.1} s", start.elapsed().as_secs_f64());
+    check!("an open search finds it as soon as it is", app().with_panel(|p| p.count()) == Some(1));
+    check!("with all of its lines", said(bill).lines().count() == 3 && said(bill).starts_with("Fattura numero 2026"));
+    check!("by any of its words, without accents", titles("euro CITTA fattura").len() == 1);
+    check!("whatever the language", titles("請求書").len() == 1);
+    check!(
+        "a clip with two pictures by both",
+        ["prima", "seconda"].iter().all(|w| titles(w).len() == 1) && both > bill
+    );
+    check!("a drawing says nothing", said(drawing).is_empty());
+    check!("and is not looked at again", app().store().unread_picture(&[]).expect("an answer").is_none());
+
+    // The search has left only that picture.
+    app().with_panel(|p| p.select_first());
+    preview(mtm);
+    let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+    let offered = |id: i64| app().has_text(&app().store().clip(id).expect("a clip").expect("exists"));
+    let button = find::<NSButton>(&side).into_iter().find(|b| b.title().to_string() == tr().copy_text);
+    check!("its text can be copied from the preview", button.is_some());
+    let row = app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+    check!("and from its menu", items(&row).iter().any(|i| i.0 == tr().copy_text));
+    check!("but not from the one of a drawing", offered(bill) && !offered(drawing));
+    let pastes = app().pastes();
+    if let Some(b) = button {
+        // SAFETY: a click with no sender is allowed.
+        unsafe { b.performClick(None) };
+    }
+    let copied = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("copying it gives the text", copied.is_some_and(|t| t == said(bill)) && app().pastes() == pastes);
+    check!("as a clip of its own", newest() > both && titles("fattura").len() == 2);
+    check!("and closes the panel", app().with_panel(|_| ()).is_none());
+
+    // Copied again, it is the same picture.
+    png(&written(&["請求書を送信しました"]));
+    check!("a picture is read only once", app().store().unread_picture(&[]).expect("an answer").is_none());
+    app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.click_picture_texts();
+        check!("the settings can turn it off, and forget the texts", {
+            !app().settings().read_images && said(bill).is_empty() && titles("fattura").len() == 1
+        });
+        read();
+        check!("then nobody looks", said(bill).is_empty());
+        p.click_picture_texts();
+        p.window().close();
+    }
+    spin(mtm, 0.6);
+    let held = in_use();
+    read();
+    check!("and on again, it starts over", said(bill).starts_with("Fattura"));
+    let more = in_use() - held;
+    check!(format!("reading pictures takes no memory here ({more:.2} MB)"), more < 0.5);
     app().apply(Settings::default());
 }
 

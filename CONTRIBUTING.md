@@ -17,6 +17,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
+| `crates/app/src/reader.rs` | Finds the text in images, in a process of its own |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 
 [docs/design.md](docs/design.md) explains why it is built this way.

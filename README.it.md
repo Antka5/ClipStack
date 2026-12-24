@@ -24,6 +24,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggior
 - **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.
 - **Cerca per giorno:** la lente ha un menu con oggi, ieri, gli ultimi 7 e gli ultimi 30 giorni. Puoi anche scrivere una data, come `data:24/12`, e aggiungere altre parole.
 - **Cerca** ignorando maiuscole e accenti.
+- **Testo nelle immagini:** trovi uno screenshot cercando una parola che contiene, e puoi copiarne il testo. Lo legge macOS, sul tuo Mac, un attimo dopo la copia.
 - **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Correggi prima di incollare:** ⌘E apre un testo o un link in una piccola finestra. Lo modifichi, poi lo incolli o lo salvi al posto di quello vecchio.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
@@ -54,7 +55,7 @@ Il pulsante apre la pagina giusta di Impostazioni di Sistema: **Ignora protezion
 
 ## Privacy
 
-Quello che copi non esce mai dal Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Quello che copi non esce mai dal Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. Anche il testo nelle immagini lo legge macOS, senza collegarsi a niente: se disattivi la funzione, quello che ha trovato viene cancellato. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
 
 ## Contribuire
 

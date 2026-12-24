@@ -8,7 +8,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
-use crate::{images, views};
+use crate::{images, reader, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
@@ -25,8 +25,8 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSProcessInfo,
+    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -58,6 +58,9 @@ struct Prepared {
     at: i64,
 }
 
+/// A clip and the text in its pictures. Nothing if it could not be read.
+type PictureText = (i64, Option<String>);
+
 pub struct Ivars {
     store: RefCell<Store>,
     settings: RefCell<Settings>,
@@ -80,6 +83,12 @@ pub struct Ivars {
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
+    texts: (Sender<PictureText>, Receiver<PictureText>),
+    /// Whether some pictures may still have to be read, and whether one is being.
+    to_read: Cell<bool>,
+    reading: Cell<bool>,
+    /// Left for the next launch.
+    unreadable: RefCell<Vec<i64>>,
     pending: Cell<u32>,
     purged: Cell<i64>,
     asked: Cell<bool>,
@@ -106,6 +115,7 @@ define_class!(
             if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
                 self.purge();
             }
+            self.read_next();
             self.ivars().updates.check_if_due();
         }
 
@@ -197,6 +207,10 @@ extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> 
 
 extern "C" fn pictures_ready(_: *mut c_void) {
     app().store_prepared();
+}
+
+extern "C" fn text_ready(_: *mut c_void) {
+    app().store_texts();
 }
 
 /// How long a pause can be, in the order of the menus: its name, and when it ends.
@@ -294,6 +308,10 @@ impl App {
             playing: RefCell::default(),
             updates: Updates::new(),
             prepared: channel(),
+            texts: channel(),
+            to_read: Cell::new(true),
+            reading: Cell::new(false),
+            unreadable: RefCell::default(),
             pending: Cell::new(0),
             purged: Cell::new(0),
             asked: Cell::new(false),
@@ -396,9 +414,51 @@ impl App {
         if check("cannot store a clip", stored).is_none() {
             return;
         }
+        if kind == Kind::Image {
+            self.ivars().to_read.set(true);
+        }
         self.signal(capture, kind);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
             p.reload();
+        }
+    }
+
+    /// Looks for the text of a picture, starting from the newest: one at a time, and only
+    /// while there is no hurry. Another process does the work.
+    pub fn read_next(&self) {
+        let v = self.ivars();
+        let wanted = v.to_read.get() && !v.reading.get() && v.settings.borrow().read_images;
+        if !wanted || NSProcessInfo::processInfo().isLowPowerModeEnabled() {
+            return;
+        }
+        let next = self.store().unread_picture(&v.unreadable.borrow());
+        let Some(id) = check("cannot look for pictures", next).flatten() else { return v.to_read.set(false) };
+        v.reading.set(true);
+        let (send, history) = (v.texts.0.clone(), v.dir.join("history.sqlite"));
+        std::thread::spawn(move || {
+            let _ = send.send((id, reader::read(&history, id)));
+            system::on_main(text_ready);
+        });
+    }
+
+    fn store_texts(&self) {
+        let v = self.ivars();
+        while let Ok((id, text)) = v.texts.1.try_recv() {
+            v.reading.set(false);
+            match text {
+                // Meanwhile the user may have said no.
+                Some(_) if !v.settings.borrow().read_images => {}
+                Some(text) => {
+                    check("cannot store a text", self.store().keep_picture_text(id, &text));
+                    self.with_panel(Panel::found_text);
+                }
+                None => {
+                    let mut unreadable = v.unreadable.borrow_mut();
+                    unreadable.push(id);
+                    // It is not the pictures: this Mac cannot read them, at least today.
+                    v.to_read.set(unreadable.len() < 4);
+                }
+            }
         }
     }
 
@@ -568,18 +628,35 @@ impl App {
         Capture { reps, app_id: from.0, app_name: from.1, source_url: from.2 }.normalize()
     }
 
-    /// Copies a changed text, and pastes it if that is what choosing a clip does. It
-    /// is a new clip: the other one stays as it was.
+    /// Whether a picture says something.
+    pub fn has_text(&self, clip: &Clip) -> bool {
+        let text = || check("cannot read a clip", self.store().picture_text(clip.id)).flatten();
+        clip.kind == Kind::Image && text().is_some()
+    }
+
+    /// Copies the text in a picture.
+    pub fn copy_text(&self, id: i64) {
+        let Some(text) = check("cannot read a clip", self.store().picture_text(id)).flatten() else { return };
+        self.close_panel();
+        self.put_text(id, &text);
+    }
+
+    /// Copies a changed text, and pastes it if that is what choosing a clip does.
     pub fn use_text(&self, id: i64, text: &str) {
+        if self.put_text(id, text) && self.ivars().settings.borrow().paste_directly {
+            self.paste();
+        }
+    }
+
+    /// Copies a text that comes from a clip. It is a new one: the other stays as it was.
+    fn put_text(&self, id: i64, text: &str) -> bool {
         let v = self.ivars();
-        let Some((capture, kind)) = self.changed(id, text) else { return };
+        let Some((capture, kind)) = self.changed(id, text) else { return false };
         v.seen.set(pasteboard::write(&v.board, &capture.reps, false));
         if !self.paused() {
             self.keep(&capture, kind, None, system::now());
         }
-        if v.settings.borrow().paste_directly {
-            self.paste();
-        }
+        true
     }
 
     /// Changes a text of the history for good.
@@ -723,6 +800,12 @@ impl App {
         }
         if old.look.theme != s.look.theme {
             self.dress();
+        }
+        if old.read_images != s.read_images {
+            if !s.read_images {
+                check("cannot forget the texts", self.store().forget_picture_texts());
+            }
+            self.ivars().to_read.set(s.read_images);
         }
         if Retention::from(&old) != Retention::from(&s) {
             // Not right away: a wrong click must not delete anything. The timer
@@ -979,6 +1062,12 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn editors(&self) -> Vec<Retained<Editor>> {
         self.ivars().editors.borrow().clone()
+    }
+
+    /// Whether a picture is being read, and those that could not be.
+    #[cfg(feature = "self-test")]
+    pub fn reading(&self) -> (bool, usize) {
+        (self.ivars().reading.get(), self.ivars().unreadable.borrow().len())
     }
 
     #[cfg(feature = "self-test")]

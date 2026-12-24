@@ -61,6 +61,7 @@ pub const STRINGS: Strings = Strings {
     copy: "コピー",
     copy_plain: "書式なしでコピー",
     save_image: "画像を保存…",
+    copy_text: "テキストをコピー",
     never_save_from: |app| format!("“{app}”からは保存しない"),
     delete: "削除",
 
@@ -156,6 +157,8 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "保存する項目",
+    also_search: "検索する項目",
+    text_in_images: "画像内のテキスト",
     keep_text: "テキストの保存期間",
     keep_images: "画像の保存期間",
     keep_files: "ファイルの保存期間",

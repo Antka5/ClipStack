@@ -61,6 +61,7 @@ pub const STRINGS: Strings = Strings {
     copy: "拷贝",
     copy_plain: "拷贝为纯文本",
     save_image: "存储图片…",
+    copy_text: "拷贝文本",
     never_save_from: |app| format!("不再存储来自“{app}”的内容"),
     delete: "删除",
 
@@ -156,6 +157,8 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "同时存储",
+    also_search: "同时搜索",
+    text_in_images: "图片中的文本",
     keep_text: "文本保留",
     keep_images: "图片保留",
     keep_files: "文件保留",

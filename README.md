@@ -38,6 +38,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
 - **Search by day.** The magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
 - **Search** that ignores case and accents.
+- **Text in images.** A screenshot is found by the words in it, which you can also copy. macOS reads them, on your Mac, a moment after you copy the image.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
@@ -87,6 +88,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 ## Privacy
 
 - Your clips never leave your Mac. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- The text in images is read by macOS itself, without a connection. If you turn it off in the settings, what was found is deleted.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.
