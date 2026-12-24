@@ -6116,6 +6116,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 spin(mtm, 0.1);
                 look(&[w.window()], "update");
                 w.set_busy(true);
+                spin(mtm, 0.1);
                 look(&[w.window()], "busy");
             }
             app().updates().close();
