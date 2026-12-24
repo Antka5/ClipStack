@@ -247,8 +247,6 @@ impl Preview {
             time == 1.0
         };
         if arrived {
-            #[cfg(feature = "self-test")]
-            crate::selftest::trace("arrived", format!("{:?}, at once {at_once}", self.window.frame().size));
             self.growth.take();
         }
     }

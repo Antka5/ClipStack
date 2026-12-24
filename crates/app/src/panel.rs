@@ -259,7 +259,6 @@ define_class!(
         /// A row can only give one thing. The other files of a clip join it here.
         #[unsafe(method(tableView:draggingSession:willBeginAtPoint:forRowIndexes:))]
         fn drag_begins(&self, _: &NSTableView, session: &NSDraggingSession, _: NSPoint, _: &NSIndexSet) {
-            trace("drag", "begins".into());
             self.drag_others(&session.draggingPasteboard());
             // The clip leaves with the mouse, maybe for a place behind a large preview.
             self.ignore_mouse();
@@ -325,17 +324,11 @@ define_class!(
 
     unsafe impl NSMenuDelegate for Panel {
         #[unsafe(method(menuNeedsUpdate:))]
-        fn menu_needs_update(&self, menu: &NSMenu) {
-            trace("menu", "opens".into());
-            self.fill_menu(menu)
-        }
+        fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu) }
 
         /// An open menu keeps the mouse for itself, so nobody tells that it has left.
         #[unsafe(method(menuDidClose:))]
-        fn menu_closed(&self, _: &NSMenu) {
-            trace("menu", "closed".into());
-            self.ignore_mouse()
-        }
+        fn menu_closed(&self, _: &NSMenu) { self.ignore_mouse() }
     }
 
     impl Panel {
@@ -1017,21 +1010,17 @@ impl Panel {
 
     fn mouse_counts(&self) -> bool {
         // Whoever runs the tests may move it over the panel.
-        (app().live() || real_mouse()) && NSEvent::mouseLocation() != self.ivars().resting.get()
+        app().live() && NSEvent::mouseLocation() != self.ivars().resting.get()
     }
 
     /// The mouse is on a row, or on none.
     pub fn hover(&self, row: NSInteger) {
-        trace("list", format!("row {row}, counts {}", self.mouse_counts()));
         if self.mouse_counts() {
             self.point_at_row(row);
         }
     }
 
     fn hover_preview(&self, event: Option<&NSEvent>) {
-        let on = event
-            .map(|e| self.ivars().preview.borrow().as_ref().is_some_and(|p| p.is_on_picture(e.locationInWindow())));
-        trace("preview", format!("on the picture {on:?}, counts {}", self.mouse_counts()));
         if self.mouse_counts() {
             self.point_at_preview(event.map(|e| e.locationInWindow()));
         }
@@ -1062,7 +1051,6 @@ impl Panel {
     /// The picture of a clip is large only while the mouse is on it.
     pub fn point_at(&self, clip: Option<i64>) {
         if self.ivars().pointed.replace(clip) != clip {
-            trace("pointed", format!("{clip:?}"));
             self.soon(sel!(resizePreview:), if clip.is_some() { REST } else { LINGER });
         }
     }
@@ -1311,7 +1299,6 @@ impl Panel {
             v.preview.replace(Some(p.clone()));
             p
         });
-        trace("show", format!("clip {}, large {}", clip.id, self.points_at(clip.id)));
         if preview.show(&clip, self, &v.window, v.preview_left.get(), self.points_at(clip.id)) {
             self.soon(sel!(growPreview:), GROWN_AFTER);
         }
@@ -1387,15 +1374,6 @@ impl Panel {
 pub fn picture(data: &[u8]) -> Option<Retained<NSImage>> {
     NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(data))
 }
-
-#[cfg(feature = "self-test")]
-use crate::selftest::{real_mouse, trace};
-#[cfg(not(feature = "self-test"))]
-fn real_mouse() -> bool {
-    false
-}
-#[cfg(not(feature = "self-test"))]
-fn trace(_: &'static str, _: String) {}
 
 #[cfg(test)]
 mod tests {
