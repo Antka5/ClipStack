@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "Versione",
     code: "Codice su GitHub",
     daily_check: "Cerca aggiornamenti in automatico",
+    uninstall: "Disinstalla Copylatch…",
+
+    uninstall_question: "Disinstallare Copylatch?",
+    uninstall_detail: "Copylatch va nel Cestino, non si apre più all'avvio del Mac e rinuncia al permesso di incollare. Quello che elimini non si può recuperare. Quello che tieni lo ritrovi se installi di nuovo Copylatch.",
+    delete_history: "Elimina la cronologia, anche gli elementi fissati",
+    delete_settings: "Elimina le impostazioni",
+    uninstall_now: "Disinstalla",
+    uninstall_by_hand: "Copylatch non può spostarsi nel Cestino da sola",
+    by_hand_detail: "Esci da Copylatch e spostala nel Cestino dal Finder. Cronologia e impostazioni sono in una cartella a parte: sposta nel Cestino anche quella, se non vuoi tenerle.",
+    show_folder: "Mostra la cartella",
+    not_all_deleted: "Copylatch è nel Cestino, ma non tutti i suoi dati sono stati eliminati",
 
     software_update: "Aggiornamento",
     new_version: "È disponibile una nuova versione di Copylatch",

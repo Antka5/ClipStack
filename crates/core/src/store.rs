@@ -105,6 +105,13 @@ impl From<&Settings> for Retention {
     }
 }
 
+/// What stays on the disk when the app is removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keep {
+    pub history: bool,
+    pub settings: bool,
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         Store::prepare(Connection::open(path)?)
@@ -407,6 +414,42 @@ impl Store {
             tx.execute("INSERT INTO settings VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", [k, &v])?;
         }
         tx.commit()
+    }
+
+    /// The last thing done with a history, when the app is removed: closes it and
+    /// deletes what is not to be kept. `dir` is its folder, where everything else
+    /// comes from clips too: damaged histories, files made for dragging.
+    pub fn remove(self, dir: &Path, keep: Keep) -> std::result::Result<(), String> {
+        let file = self.db.path().and_then(|p| Path::new(p).file_name()).map(|n| n.to_owned());
+        // Both are in one file, so when one stays the other is deleted from inside.
+        let unwanted = match (keep.history, keep.settings) {
+            (true, true) => return Ok(()),
+            (false, true) => Some("DELETE FROM clips"),
+            (true, false) => Some("DELETE FROM settings"),
+            (false, false) => None,
+        };
+        if let Some(sql) = unwanted {
+            self.db.execute(sql, []).and_then(|_| self.reclaim()).map_err(|e| e.to_string())?;
+        }
+        self.db.close().map_err(|(_, e)| e.to_string())?;
+        if keep.history {
+            return Ok(());
+        }
+        // One file that cannot be deleted must not save the others.
+        let mut failed = None;
+        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            if keep.settings && Some(entry.file_name()) == file {
+                continue;
+            }
+            let path = entry.path();
+            let folder = entry.file_type().is_ok_and(|t| t.is_dir());
+            let done = if folder { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            failed = failed.or(done.err());
+        }
+        if !keep.settings {
+            failed = failed.or(std::fs::remove_dir(dir).err());
+        }
+        failed.map_or(Ok(()), |e| Err(e.to_string()))
     }
 
     /// Hands SQLite's caches back. Called when the panel closes.

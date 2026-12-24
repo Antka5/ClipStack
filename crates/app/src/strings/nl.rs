@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "Versie",
     code: "Code op GitHub",
     daily_check: "Zoek automatisch naar updates",
+    uninstall: "Verwijder Copylatch…",
+
+    uninstall_question: "Copylatch verwijderen?",
+    uninstall_detail: "Copylatch gaat naar de prullenmand, opent niet meer bij het inloggen en mag niet meer plakken. Wat je wist, kun je niet terughalen. Wat je bewaart, is er weer als je Copylatch opnieuw installeert.",
+    delete_history: "Wis de geschiedenis, ook wat is vastgezet",
+    delete_settings: "Wis de instellingen",
+    uninstall_now: "Verwijder",
+    uninstall_by_hand: "Copylatch kan zichzelf niet naar de prullenmand verplaatsen",
+    by_hand_detail: "Stop Copylatch en verplaats de app in de Finder naar de prullenmand. De geschiedenis en de instellingen staan in een eigen map: verplaats die ook naar de prullenmand als je ze niet wilt bewaren.",
+    show_folder: "Toon map",
+    not_all_deleted: "Copylatch staat in de prullenmand, maar niet alle gegevens zijn gewist",
 
     software_update: "Software-update",
     new_version: "Er is een nieuwe versie van Copylatch",

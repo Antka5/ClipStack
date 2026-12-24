@@ -10,7 +10,9 @@ use crate::update::Updates;
 use crate::{images, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
-use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::{
+    Arrangement, Capture, Keep, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
@@ -742,6 +744,20 @@ impl App {
                 p.refresh();
             }
         }
+    }
+
+    /// Closes the history and deletes what is not to be kept, just before quitting
+    /// for good. From here on nothing is written to the disk.
+    pub fn erase(&self, keep: Keep) -> Result<(), String> {
+        // Closing is when the panel saves where it was just moved.
+        self.close_panel();
+        let nowhere = Store::in_memory().map_err(|e| e.to_string())?;
+        self.ivars().store.replace(nowhere).remove(&self.ivars().dir, keep)
+    }
+
+    /// The folder of the history and the settings.
+    pub fn dir(&self) -> &Path {
+        &self.ivars().dir
     }
 
     // MARK: Menu bar

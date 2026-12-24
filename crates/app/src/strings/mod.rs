@@ -157,6 +157,17 @@ pub struct Strings {
     pub version: &'static str,
     pub code: &'static str,
     pub daily_check: &'static str,
+    pub uninstall: &'static str,
+
+    pub uninstall_question: &'static str,
+    pub uninstall_detail: &'static str,
+    pub delete_history: &'static str,
+    pub delete_settings: &'static str,
+    pub uninstall_now: &'static str,
+    pub uninstall_by_hand: &'static str,
+    pub by_hand_detail: &'static str,
+    pub show_folder: &'static str,
+    pub not_all_deleted: &'static str,
 
     pub software_update: &'static str,
     pub new_version: &'static str,

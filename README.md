@@ -61,6 +61,12 @@ Copylatch can press ⌘V for you: turn on **Paste into the active app** in the s
 
 The button opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If Copylatch is not in the list, press **+** and choose it. macOS may then let you choose which apps it can control: pick the ones you paste into.
 
+### Uninstall
+
+Open the settings, go to **About** and press **Uninstall Copylatch…**. It moves to the Trash, no longer opens at login and gives up its permission to paste. You choose whether to delete the history and the settings too: what you keep is there if you install it again.
+
+If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application Support/Copylatch`.
+
 ## Shortcuts
 
 | Keys | Action |

@@ -5,6 +5,7 @@ use crate::panel::{MARGIN, RADIUS, WIDTH};
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
+use crate::uninstall;
 use crate::views::{self, ClipCell, Sizes, rect};
 use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
 use objc2::rc::Retained;
@@ -312,6 +313,9 @@ define_class!(
 
         #[unsafe(method(checkUpdates:))]
         fn check_updates(&self, _: Option<&AnyObject>) { app().updates().check(true) }
+
+        #[unsafe(method(uninstall:))]
+        fn uninstall(&self, _: Option<&AnyObject>) { uninstall::start() }
 
         #[unsafe(method(openRepository:))]
         fn open_repository(&self, _: Option<&AnyObject>) {
@@ -669,10 +673,11 @@ impl Prefs {
         let check = self.button(tr().look_for_updates, sel!(checkUpdates:));
         let daily = tr().daily_check;
         let daily = self.checkbox(Field::Updates, daily, app().settings().check_updates);
-        for v in [&**icon as &NSView, &name, &version, &check, &daily, &link] {
+        let uninstall = self.button(tr().uninstall, sel!(uninstall:));
+        for v in [&**icon as &NSView, &name, &version, &check, &daily, &link, &uninstall] {
             stack.addArrangedSubview(v);
         }
-        for v in [&*version as &NSView, &daily] {
+        for v in [&*version as &NSView, &daily, &link] {
             stack.setCustomSpacing_afterView(16.0, v);
         }
         self.wrap(&[&stack])

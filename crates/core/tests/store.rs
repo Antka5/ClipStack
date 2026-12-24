@@ -1,4 +1,4 @@
-use copylatch_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
+use copylatch_core::{Capture, Keep, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
 use std::path::PathBuf;
 
 const DAY: i64 = 86_400_000;
@@ -260,6 +260,53 @@ fn a_damaged_file_is_set_aside() {
     let (s, aside) = Store::open_or_recover(&path, 43).unwrap();
     assert!(aside.is_none());
     assert_eq!(ids(&s, "").len(), 1);
+}
+
+/// A folder as the app leaves it, to be removed with `keep`. Returns what is left.
+fn removed(name: &str, keep: Keep) -> (TempDir, Vec<String>) {
+    let dir = TempDir::new(name);
+    let mut s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    s.save_settings(&Settings { max_mb: 5, ..Default::default() }).unwrap();
+    let id = text(&mut s, "SEGRETO", 1);
+    s.set_pinned(id, true).unwrap();
+    std::fs::write(dir.0.join("history.damaged-42.sqlite"), "SEGRETO").unwrap();
+    std::fs::create_dir_all(dir.0.join("Drag/1")).unwrap();
+    std::fs::write(dir.0.join("Drag/1/a.png"), "SEGRETO").unwrap();
+    s.remove(&dir.0, keep).unwrap();
+    let files = std::fs::read_dir(&dir.0).into_iter().flatten().flatten();
+    let mut left: Vec<String> = files.map(|f| f.file_name().into_string().unwrap()).collect();
+    left.sort();
+    (dir, left)
+}
+
+#[test]
+fn removing_the_app_leaves_nothing() {
+    let (dir, _) = removed("remove-all", Keep::default());
+    assert!(!dir.0.exists());
+}
+
+#[test]
+fn removing_the_app_can_keep_only_the_settings() {
+    let (dir, left) = removed("remove-history", Keep { settings: true, history: false });
+    assert_eq!(left, ["history.sqlite"]);
+    let path = dir.0.join("history.sqlite");
+    assert!(!std::fs::read(&path).unwrap().windows(7).any(|w| w == b"SEGRETO"));
+    let s = Store::open(&path).unwrap();
+    assert!(ids(&s, "").is_empty());
+    assert_eq!(s.settings().unwrap().max_mb, 5);
+}
+
+#[test]
+fn removing_the_app_can_keep_the_history() {
+    let (dir, left) = removed("remove-settings", Keep { settings: false, history: true });
+    assert_eq!(left, ["Drag", "history.damaged-42.sqlite", "history.sqlite"]);
+    let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    assert_eq!(ids(&s, "segreto").len(), 1);
+    assert_eq!(s.settings().unwrap(), Settings::default());
+
+    let (dir, _) = removed("remove-nothing", Keep { settings: true, history: true });
+    let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    assert_eq!((ids(&s, "").len(), s.settings().unwrap().max_mb), (1, 5));
 }
 
 #[test]

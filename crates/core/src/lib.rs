@@ -11,7 +11,7 @@ pub mod version;
 pub use classify::{Capture, Representation, uti};
 pub use query::Query;
 pub use settings::{Arrangement, Hotkey, Look, PanelPosition, Settings, Theme, Tint};
-pub use store::{Clip, Inserted, Retention, Row, Store};
+pub use store::{Clip, Inserted, Keep, Retention, Row, Store};
 pub use version::Version;
 
 /// What a clip mainly is. Stored as an integer, so the values must not change.

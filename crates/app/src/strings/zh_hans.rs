@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "版本",
     code: "GitHub 上的代码",
     daily_check: "自动检查更新",
+    uninstall: "卸载 Copylatch…",
+
+    uninstall_question: "要卸载 Copylatch 吗？",
+    uninstall_detail: "Copylatch 将移到废纸篓，不再在登录时打开，粘贴许可也会被撤销。删除的内容无法恢复。保留的内容在重新安装 Copylatch 后仍可使用。",
+    delete_history: "删除历史记录，包括置顶的项目",
+    delete_settings: "删除设置",
+    uninstall_now: "卸载",
+    uninstall_by_hand: "Copylatch 无法将自己移到废纸篓",
+    by_hand_detail: "请退出 Copylatch，然后在访达中将它移到废纸篓。历史记录和设置存放在单独的文件夹中：如果不想保留，请将该文件夹也移到废纸篓。",
+    show_folder: "显示文件夹",
+    not_all_deleted: "Copylatch 已移到废纸篓，但部分数据未能删除",
 
     software_update: "软件更新",
     new_version: "Copylatch 有新版本可用",
