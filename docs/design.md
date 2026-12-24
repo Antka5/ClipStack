@@ -28,6 +28,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **The selected row is a colored layer, not a drawing.** macOS draws large views with the GPU, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37.
 
+**The buttons in the footer fade as a whole.** Under the mouse, the background is the color of a layer, as in the list, and the button goes from a little transparent to opaque. AppKit cannot fade the color of an icon, and this way icon and background arrive together. With **Reduce Motion** they change at once. A press is read from the cell of the button, because it is the only part that AppKit tells when the mouse slides off the button and back.
+
 **Checking twice a second.** macOS does not notify apps about new copies, so the change counter is read every half second, with some tolerance to save energy. It is also read when another app comes to the front: that way a copy made just before switching is credited to the right app. Apps empty the pasteboard and then fill it, and only the first step changes the counter: while it is empty, the copy counts as not finished and is looked at again.
 
 **The permission to paste is granted in System Settings.** Since macOS 27.3 `AXIsProcessTrustedWithOptions` shows no dialog for most apps and does not add them to the list, so the button opens the page itself. Apple [renamed that page](https://support.apple.com/en-us/149699), which is why the interface never names it. Launched from a terminal, ClipStack inherits the terminal's permission: to test this, open the bundle from Finder.

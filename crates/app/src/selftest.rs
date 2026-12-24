@@ -21,20 +21,20 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
-use crate::views::ClipCell;
+use crate::views::{ClipCell, IconButton};
 use clipstack_core::{
     Arrangement, Capture, Hotkey, Kind, PanelPosition, Query, Representation, Settings, Store, Version,
     settings::modifier, uti,
 };
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, available, define_class, msg_send};
+use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSApplication, NSApplicationActivationPolicy,
     NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor,
     NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu,
     NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen,
-    NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSScrollView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -132,6 +132,7 @@ pub fn run(mtm: MainThreadMarker) {
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
         selecting(mtm, &board);
+        buttons(mtm);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -967,9 +968,8 @@ fn arranged(mtm: MainThreadMarker) -> NSRect {
 
 /// Presses the mouse at a point of the panel, moves it and lets it go. Only the
 /// panel sees these events: the real pointer stays where it is.
-fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
+fn hold(mtm: MainThreadMarker, from: NSPoint, by: f64) {
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let before = window.frame();
     let event = |kind, by: f64| {
         NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind, NSPoint::new(from.x + by, from.y), NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
@@ -983,6 +983,12 @@ fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
     }
     ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, by), false);
     window.sendEvent(&event(NSEventType::LeftMouseDown, 0.0));
+}
+
+/// Pulls the panel by a point, and says where it ends up.
+fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
+    let before = frame();
+    hold(mtm, from, by);
     (0..20).map(|_| arranged(mtm)).find(|now| *now != before).unwrap_or(before)
 }
 
@@ -1292,6 +1298,134 @@ fn widths(view: &NSView, out: &mut Vec<f64>) {
         out.push(view.frame().size.width);
     }
     view.subviews().iter().for_each(|v| widths(&v, out));
+}
+
+// MARK: Buttons in the footer
+
+/// The mouse enters or leaves a button. The real pointer stays where it is.
+fn point(b: &IconButton, inside: bool) {
+    let kind = if inside { NSEventType::MouseEntered } else { NSEventType::MouseExited };
+    let number = b.window().map_or(0, |w| w.windowNumber());
+    // SAFETY: no data goes with the event.
+    let event = unsafe {
+        NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+            kind, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, number, None, 0, 0, std::ptr::null_mut(),
+        )
+    }
+    .expect("an event");
+    if inside { b.mouseEntered(&event) } else { b.mouseExited(&event) }
+}
+
+/// How opaque the background of a button and the whole of it are, in hundredths.
+fn look(b: &IconButton) -> (i64, i64) {
+    let layer = b.layer().expect("a layer");
+    // SAFETY: a property of CALayer, with its type. These buttons always have a color.
+    let back = unsafe { msg_send![&*layer, backgroundColor] };
+    let back = NSColor::colorWithCGColor(back).map_or(0.0, |c| c.alphaComponent());
+    let hundredths = |part: f64| (part * 100.0).round() as i64;
+    (hundredths(back), hundredths(b.alphaValue()))
+}
+
+/// Whether a button is on its way to that look. How the fade goes on is up to
+/// macOS, which is in no hurry with windows that no one sees.
+fn fading(b: &IconButton) -> bool {
+    let layer = b.layer().expect("a layer");
+    // SAFETY: a method of CALayer, with its type.
+    let fades: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![&*layer, animationKeys] };
+    fades.is_some_and(|f| !f.is_empty())
+}
+
+/// Answers for the setting of macOS, which is the same for the whole Mac and not
+/// ours to change. Gives back the answer it replaces.
+fn answer_reduce_motion(answer: Imp) -> Imp {
+    let asked = NSWorkspace::class().instance_method(sel!(accessibilityDisplayShouldReduceMotion)).expect("a method");
+    // SAFETY: every answer passed here takes nothing and returns a boolean.
+    unsafe { asked.set_implementation(answer) }
+}
+
+fn reduce_motion(on: bool) -> Imp {
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+    let answer: extern "C-unwind" fn(&AnyObject, Sel) -> Bool = if on { yes } else { no };
+    // SAFETY: `Imp` stands for a function of any type.
+    answer_reduce_motion(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer) })
+}
+
+fn buttons(mtm: MainThreadMarker) {
+    let real = reduce_motion(false);
+    // Somewhere else than usual, so that all three are there.
+    let panel = Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() };
+    app().apply(Settings { panel, ..Settings::default() });
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+    let [gear, pause, reset] = &all[..] else { panic!("three buttons") };
+    let rest = look(gear);
+    let frames: Vec<NSRect> = all.iter().map(|b| b.frame()).collect();
+    check!("three buttons in the footer, in a row", {
+        let alike = |f: &NSRect| f.size == frames[0].size && f.origin.y == frames[0].origin.y;
+        frames.iter().all(alike) && frames[0].origin.x - frames[1].origin.x == frames[1].origin.x - frames[2].origin.x
+    });
+    check!("all quiet at rest", rest.0 == 0 && all.iter().all(|b| look(b) == rest));
+    let listens = |b: &IconButton| {
+        let wanted = NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::MouseEnteredAndExited;
+        b.trackingAreas().iter().any(|a| {
+            let mine = a.owner().is_some_and(|o| std::ptr::eq(&raw const *o, (&raw const *b).cast()));
+            mine && a.options().contains(wanted)
+        })
+    };
+    check!("they hear the mouse while another app is active", all.iter().all(|b| listens(b)));
+
+    for (b, name) in [(gear, "settings"), (pause, "pause"), (reset, "reset")] {
+        point(b, true);
+        let lit = look(b);
+        check!(format!("{name} fades in under the mouse"), lit.0 > rest.0 && lit.1 > rest.1 && fading(b));
+        check!("and only that one", all.iter().filter(|o| look(o) != rest).count() == 1);
+        b.highlight(true);
+        check!("more when pressed, and at once", look(b).0 > lit.0 && !fading(b));
+        b.highlight(false);
+        check!("then as before", look(b) == lit && fading(b));
+        point(b, false);
+        check!("and it fades out with the mouse", look(b) == rest && fading(b));
+    }
+
+    // Real clicks, and one that changes its mind.
+    let click = |b: &IconButton, slip: f64| {
+        hold(mtm, b.frame().mid(), slip);
+        spin(mtm, 0.2);
+    };
+    click(pause, 0.0);
+    let on = look(pause);
+    check!("a click pauses", app().paused());
+    check!("which shows without the mouse", on.1 > rest.1 && pause.contentTintColor() != gear.contentTintColor());
+    point(pause, true);
+    check!("and still lights up under it", look(pause).0 > on.0);
+    point(pause, false);
+    click(pause, -200.0);
+    check!("letting go elsewhere does nothing", app().paused() && look(pause) == on);
+    click(pause, 0.0);
+    check!("another click resumes", !app().paused() && look(pause) == rest);
+
+    reduce_motion(true);
+    point(gear, true);
+    let still = look(gear);
+    check!("with Reduce Motion it lights up at once", still.0 > rest.0 && still.1 > rest.1 && !fading(gear));
+    point(gear, false);
+    check!("and goes out at once", look(gear) == rest && !fading(gear));
+
+    // It goes away under the mouse, which will not be there when it comes back.
+    point(reset, true);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { reset.performClick(None) };
+    spin(mtm, 0.1);
+    check!("the reset button goes away unlit", reset.isHidden() && look(reset) == rest);
+    app().close_panel();
+    app().apply(Settings::default());
+    answer_reduce_motion(real);
 }
 
 // MARK: Real keys
@@ -1701,6 +1835,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().close_panel();
         spin(mtm, 0.2);
     }
+    footers(mtm, dir);
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
     let before = app().settings();
     let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
@@ -1746,6 +1881,32 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().updates().close();
         spin(mtm, 0.2);
     }
+}
+
+/// The buttons in the footer, all three of them, in every state.
+fn footers(mtm: MainThreadMarker, dir: &Path) {
+    let before = app().settings();
+    let panel = Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() };
+    app().apply(Settings { panel, ..before.clone() });
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        let look = NSAppearance::appearanceNamed(&NSString::from_str(look));
+        NSApplication::sharedApplication(mtm).setAppearance(look.as_deref());
+        app().open_panel(false);
+        let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        for state in ["rest", "hover", "pressed", "paused"] {
+            point(&all[0], state == "hover" || state == "pressed");
+            all[0].highlight(state == "pressed");
+            app().set_paused(state == "paused");
+            spin(mtm, 0.5);
+            let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+            let path = dir.join(format!("buttons-{name}-{state}.png"));
+            check!(format!("screenshot: buttons, {state}, {name}"), shoot(&[window], &path));
+        }
+        app().set_paused(false);
+        app().close_panel();
+        spin(mtm, 0.2);
+    }
+    app().apply(before);
 }
 
 /// Saves our own windows, shadows and translucency included.
