@@ -47,8 +47,12 @@ define_class!(
         /// Gives everything at once, and not only what was asked: one question for each
         /// paste is enough to follow.
         #[unsafe(method(pasteboard:item:provideDataForType:))]
-        fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, _: &NSPasteboardType) {
+        fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSPasteboardType) {
             let v = self.ivars();
+            #[cfg(feature = "self-test")]
+            crate::probe::asked(v.clip, kind);
+            #[cfg(not(feature = "self-test"))]
+            let _ = kind;
             let (clip, rest) = app().queue().asked(self).unwrap_or((v.clip, REST));
             pasteboard::fill(item, &app().contents(clip), v.plain, v.item);
             app().go_on_in(rest);
@@ -164,6 +168,8 @@ impl Queue {
         });
         turn.asked = Some((when, pastes));
         let last = past.clip.filter(|_| pastes == 0 && past.since.ago() < LATE);
+        #[cfg(feature = "self-test")]
+        println!("PROBE      pastes {pastes}, more of the last one {}", last.is_some());
         Some((last.unwrap_or(turn.clip), if pastes > 1 { SHORT_REST } else { REST }))
     }
 

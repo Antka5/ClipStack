@@ -8,6 +8,8 @@ mod panel;
 mod pasteboard;
 mod prefs;
 mod preview;
+#[cfg(feature = "self-test")]
+mod probe;
 mod queue;
 #[cfg(feature = "self-test")]
 mod selftest;

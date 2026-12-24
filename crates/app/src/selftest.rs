@@ -110,6 +110,23 @@ pub fn run(mtm: MainThreadMarker) {
     });
     ns.finishLaunching();
 
+    if has("--probe-reader") {
+        crate::probe::read_all();
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let dir = std::env::temp_dir().join(format!("copylatch-probe-{}", std::process::id()));
+        if !args.iter().any(|a| a == "--memory" || a == "--languages") {
+            let app = App::start(mtm, dir.clone(), NSPasteboard::generalPasteboard(), true).expect("the app starts");
+            app.go_live();
+            let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
+            if let Some(shots) = &shots {
+                std::fs::create_dir_all(shots).expect("screenshot folder");
+            }
+            crate::probe::run(mtm, &dir, shots.as_deref());
+        }
+        std::process::exit(0);
+    }
+
     let dir = std::env::temp_dir().join(format!("copylatch-self-test-{}", std::process::id()));
     // Named after the process: "unique" names collide when tests run in parallel.
     let board =
