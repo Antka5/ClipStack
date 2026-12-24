@@ -1,4 +1,4 @@
-//! The sounds of a new copy. Ours are made by `scripts/make-sounds.py` and live in the
+//! The sounds of a copy. Ours are made by `scripts/make-sounds.py` and live in the
 //! binary, so they also work outside the bundle and cost no memory until one plays.
 
 use crate::strings::{SoundNames, tr};

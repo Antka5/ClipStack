@@ -27,7 +27,7 @@ Measured on 23 December 2026 with Copylatch 0.1.2, then called ClipStack, and Ma
 
 "Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while Copylatch never went over 41 MB. Copylatch's numbers are a little higher than in the [README](../README.md#memory), which comes from a different test.
 
-Memory varies by a few MB from one run to the next, and with other Macs, screens and histories. If you get different results, please [open an issue](https://github.com/Antka5/ClipStack/issues).
+Memory varies by a few MB from one run to the next, and with other Macs, screens and histories. If you get different results, please [open an issue](https://github.com/Antka5/Copylatch/issues).
 
 ### Why they differ
 

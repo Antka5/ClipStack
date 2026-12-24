@@ -130,6 +130,7 @@ pub fn run(mtm: MainThreadMarker) {
         languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        confirming(mtm, &board);
         odd_copies(mtm, &board);
         pausing(mtm, &board);
         other_keyboards(mtm, &board);
@@ -706,6 +707,32 @@ fn sounds(prefs: &Prefs) {
     check!("turning them off keeps the choice", !prefs.can_choose_sound() && app().settings().sound_name == id);
 }
 
+/// Copies are confirmed, new ones and those taken from the panel.
+fn confirming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let set = |sound, name: &str| app().apply(Settings { sound, sound_name: name.into(), ..app().settings() });
+    let choose = |flags| {
+        app().open_panel(false);
+        spin(mtm, 0.1);
+        press(mtm, 36, "\r", flags);
+    };
+    let before = app().last_sound();
+    set(false, "drop");
+    choose(NSEventModifierFlags::empty());
+    check!("with sounds off, choosing a clip is silent", before != Some("drop") && app().last_sound() == before);
+    set(true, "drop");
+    choose(NSEventModifierFlags::empty());
+    check!("choosing a clip plays the sound", app().last_sound() == Some("drop"));
+    set(true, "glass");
+    choose(NSEventModifierFlags::Shift);
+    check!("and so does its plain text", app().last_sound() == Some("glass"));
+    set(true, "paper");
+    app().use_clip(-1, false, false);
+    check!("a clip that is gone plays nothing", app().last_sound() == Some("glass"));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"con un suono")]]);
+    check!("a new copy plays the sound", app().last_sound() == Some("paper"));
+    set(false, "pop");
+}
+
 // MARK: Updates
 
 /// GitHub's description of a release, reduced to what we read.
@@ -719,7 +746,7 @@ fn release_json(version: &str, asset: &str, url: &str) -> String {
 
 fn release(version: &str) -> Release {
     let asset = format!("Copylatch-{version}.zip");
-    let url = format!("https://github.com/Antka5/ClipStack/releases/download/v{version}/{asset}");
+    let url = format!("https://github.com/Antka5/Copylatch/releases/download/v{version}/{asset}");
     update::parse(release_json(version, &asset, &url).as_bytes()).expect("a valid release")
 }
 
@@ -730,8 +757,6 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     let zip = "Copylatch-99.0.0.zip";
     check!("a file from elsewhere is refused", refused(release_json("99.0.0", zip, "https://example.com/a.zip")));
     check!("a release without the app is refused", refused(release_json("99.0.0", "a.zip", "https://x.y/a.zip")));
-    let renamed = "https://github.com/Antka5/Copylatch/releases/download/v99.0.0/Copylatch-99.0.0.zip";
-    check!("the repository can take the new name", !refused(release_json("99.0.0", zip, renamed)));
     check!("an answer that is not a release is refused", refused("[]".into()) && refused("oops".into()));
 
     let u = app().updates();
@@ -1617,8 +1642,11 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     let note = |e: &Editor| e.window().contentView().is_some_and(|v| self::says(&v, tr().edit_note));
     check!("it says that the formatting would go", note(&e));
     write(&e, ", ciao");
+    let silent = app().last_sound() != Some("glass");
+    app().apply(Settings { sound: true, sound_name: "glass".into(), ..app().settings() });
     press_in(mtm, e.window(), 36, "\r", command);
     check!("command-return pastes the new text", app().pastes() == pastes + 1 && pasted() == "Cara Anna, ciao");
+    check!("and confirms it like any other copy", silent && app().last_sound() == Some("glass"));
     check!("without the old formatting", !rich());
     check!("and closes the window", closed(&e));
     let now = ids();

@@ -14,7 +14,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
-| `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
+| `crates/app/src/sounds.rs` | The sounds of a copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
@@ -61,7 +61,7 @@ To add a language, follow the steps at the top of `en.rs`, then run the self-tes
 ## Release
 
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
-2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, and those up to 0.3.0 for `ClipStack-<version>.zip`, so keep both names.
+2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name.
 
 The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
 

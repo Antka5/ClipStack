@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds dist/Copylatch.app, a disk image to install it from and the zips for updates.
+# Builds dist/Copylatch.app, a disk image to install it from and a zip for updates.
 #
 #   ./scripts/bundle.sh              for this Mac
 #   ./scripts/bundle.sh --universal  for Apple Silicon and Intel
@@ -38,16 +38,6 @@ zip="dist/Copylatch-$version.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 
-# Up to 0.3.0 the app was called ClipStack, and those copies only accept an update
-# with that name, outside and inside. The signature does not cover the name.
-old_zip="dist/ClipStack-$version.zip"
-old=dist/old
-rm -rf "$old_zip" "$old"
-mkdir "$old"
-ditto "$app" "$old/ClipStack.app"
-ditto -c -k --keepParent "$old/ClipStack.app" "$old_zip"
-rm -rf "$old"
-
 # The link to Applications lets people install by dragging the app onto it.
 dmg="dist/Copylatch-$version.dmg"
 image=dist/image
@@ -60,5 +50,4 @@ rm -rf "$image"
 
 echo "$app"
 echo "$zip"
-echo "$old_zip"
 echo "$dmg"

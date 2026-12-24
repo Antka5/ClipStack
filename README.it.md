@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="112" alt="">
   <h1>Copylatch</h1>
   <p>Un gestore di appunti leggero e nativo per la barra dei menu del Mac.</p>
-  <p><a href="README.md">English</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Scarica</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+  <p><a href="README.md">English</a> · <a href="https://github.com/Antka5/Copylatch/releases/latest">Scarica</a> · <a href="docs/roadmap.md">Roadmap</a></p>
 </div>
 
 <p align="center">
@@ -11,7 +11,7 @@
 
 Copylatch ricorda quello che copi e te lo ridà con una scorciatoia. È scritto in Rust con l'interfaccia nativa del Mac e segue una regola: **la cronologia sta sul disco, non in memoria**. Con 1.000 elementi salvati occupa circa 15 MB di RAM; [Maccy](https://github.com/p0deje/Maccy), con la stessa cronologia, 61 MB. Qui trovi [come sono stati confrontati e quando conviene Maccy](docs/comparison.md), in inglese.
 
-Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggiornano da sole a Copylatch e tengono la cronologia.
+Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, esci da ClipStack, eliminala da Applicazioni e [installa Copylatch](#installazione): cronologia e impostazioni restano.
 
 ## Cosa fa
 
@@ -31,7 +31,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggior
 - **Pausa** per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Quando il tempo scade, ricomincia a salvare da sola.
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
-- **Non disturba:** l'icona lampeggia a ogni copia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.
+- **Non disturba:** l'icona lampeggia a ogni copia, anche quando ne riprendi una vecchia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.
 - **Dieci lingue:** italiano, inglese, tedesco, spagnolo, francese, portoghese brasiliano, olandese, polacco, giapponese e cinese semplificato. Copylatch segue quella del Mac, oppure la scegli nelle impostazioni.
 - **Come piace a te:** chiara, scura o come il Mac, con il colore, le righe per elemento e la dimensione del testo che preferisci. Mentre scegli, le impostazioni mostrano un esempio.
 
@@ -39,7 +39,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggior
 
 Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
-1. Scarica il `.dmg` dall'[ultima versione](https://github.com/Antka5/ClipStack/releases/latest), aprilo e trascina Copylatch su Applicazioni.
+1. Scarica il `.dmg` dall'[ultima versione](https://github.com/Antka5/Copylatch/releases/latest), aprilo e trascina Copylatch su Applicazioni.
 2. Apri Copylatch da Applicazioni. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
 
 Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.

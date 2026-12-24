@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="112" alt="">
   <h1>Copylatch</h1>
   <p>A light, native clipboard manager for the macOS menu bar.</p>
-  <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/ClipStack/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+  <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/Copylatch/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
 </div>
 
 <p align="center">
@@ -11,7 +11,7 @@
 
 Copylatch remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
 
-Up to version 0.3.0 it was called ClipStack. Copies with that name update to Copylatch by themselves and keep their history.
+Up to version 0.3.0 it was called ClipStack. To move from one of those, quit ClipStack, delete it from Applications and [install Copylatch](#install): your history and settings stay.
 
 ## Memory
 
@@ -44,7 +44,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **Pause.** For 15 minutes, for an hour, until tomorrow morning or until you resume. When the time is up, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
-- **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
+- **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.
 - **Your look.** Light, dark or like the Mac, with the color, the lines per clip and the text size you prefer. The settings show a sample while you choose.
@@ -53,7 +53,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 
 Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
-1. Download the `.dmg` from the [latest release](https://github.com/Antka5/ClipStack/releases/latest), open it and drag Copylatch onto Applications.
+1. Download the `.dmg` from the [latest release](https://github.com/Antka5/Copylatch/releases/latest), open it and drag Copylatch onto Applications.
 2. Open Copylatch from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
@@ -96,8 +96,8 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 You need [Rust](https://rustup.rs) and the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone https://github.com/Antka5/ClipStack.git
-cd ClipStack
+git clone https://github.com/Antka5/Copylatch.git
+cd Copylatch
 ./scripts/bundle.sh
 open dist/Copylatch.app
 ```

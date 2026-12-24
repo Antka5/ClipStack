@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Choosing a clip from the panel now confirms that it was copied, just like a new copy: with the sound, the notification and the blink of the icon, whichever you turned on under **On copy** in the settings.
+
 ## 0.4.0
 
 - ClipStack is now called **Copylatch**, because many other apps had the same name. Your history, settings and permissions stay as they are.
