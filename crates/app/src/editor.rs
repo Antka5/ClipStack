@@ -1,6 +1,8 @@
 //! A small window to change a text before pasting it, or for good. It takes the
 //! place of the panel, and like the panel it leaves the app in use where it is.
 
+#![allow(unused, dead_code, clippy::all)]
+
 use crate::app::app;
 use crate::panel::fit;
 use crate::strings::tr;
@@ -115,6 +117,27 @@ define_class!(
     }
 );
 
+fn probe_text(mtm: MainThreadMarker, width: f64, height: f64) -> Retained<objc2_app_kit::NSScrollView> {
+    use objc2_app_kit::NSScrollView;
+    let variant = std::env::var("PROBE_TEXT").unwrap_or_default();
+    if !variant.contains("old") {
+        return NSTextView::scrollableTextView(mtm);
+    }
+    let scroll = NSScrollView::new(mtm);
+    scroll.setHasVerticalScroller(true);
+    let text = NSTextView::initWithFrame(NSTextView::alloc(mtm), rect(0.0, 0.0, width, height));
+    // Asking for the layout manager is enough to go back to the old engine.
+    // SAFETY: a plain getter.
+    let _ = unsafe { text.layoutManager() };
+    text.setMinSize(NSSize::new(0.0, height));
+    text.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
+    text.setVerticallyResizable(true);
+    text.setHorizontallyResizable(false);
+    text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    scroll.setDocumentView(Some(&text));
+    scroll
+}
+
 impl Editor {
     /// Opens where the panel is, given its frame, inside `area`. `formatted` texts
     /// stay so only as long as nobody changes them.
@@ -196,7 +219,7 @@ impl Editor {
         let page = NSView::new(mtm);
         w.setContentView(Some(&page));
 
-        let scroll = NSTextView::scrollableTextView(mtm);
+        let scroll = probe_text(mtm, width, height);
         scroll.setFrame(rect(0.0, below, width, height));
         scroll.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewHeightSizable);
         scroll.setAutohidesScrollers(true);

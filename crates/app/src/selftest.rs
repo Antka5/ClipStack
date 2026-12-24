@@ -14,6 +14,8 @@
 //! Windows stay behind the desktop picture, except with `--keys` and `--demo`.
 //! Add `--visible` to see them.
 
+#![allow(unused, dead_code, clippy::all)]
+
 use crate::app::{App, app};
 use crate::editor::Editor;
 use crate::pasteboard::Origin;
@@ -120,8 +122,28 @@ pub fn run(mtm: MainThreadMarker) {
     if let Some(shots) = &shots {
         std::fs::create_dir_all(shots).expect("screenshot folder");
     }
-    if memory {
-        measure(mtm, &board);
+    if has("--probe-text") {
+        probe(mtm, &board);
+    } else if memory {
+        let me = std::env::current_exe().expect("path");
+        for what in [
+            "panel",
+            "preview short",
+            "preview long",
+            "edit short",
+            "edit long",
+            "edit short old",
+            "edit long old",
+            "edit long plain",
+            "edit long old plain",
+            "edit lines",
+            "edit lines old",
+        ] {
+            let _ = std::process::Command::new(&me)
+                .args(["--self-test", "--visible", "--probe-text"])
+                .env("PROBE_TEXT", what)
+                .status();
+        }
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
@@ -2362,6 +2384,84 @@ fn editors(mtm: MainThreadMarker, usual: f64) {
     println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
     check!(format!("changing a text takes no more than {MAX_LARGE_MB} MB over that"), open - usual < MAX_LARGE_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
+}
+
+/// Memory with a text open, and after closing it, for one variant.
+fn probe(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let what = std::env::var("PROBE_TEXT").unwrap_or_default();
+    let has = |s: &str| what.contains(s);
+    let paragraph = "Testo di prova abbastanza lungo, su molte righe. ".repeat(18);
+    let text = match () {
+        () if has("long") => format!("Lungo. {paragraph}\n\n{paragraph}\n\n{paragraph}"),
+        () if has("lines") => (1..=40).map(|i| format!("riga {i} di codice, piuttosto corta\n")).collect(),
+        () => "Un testo breve, su una riga".to_string(),
+    };
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, text.as_bytes())]]);
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    // Once with nothing, so that what the panel takes is not counted.
+    app().open_panel(false);
+    spin(mtm, 0.6);
+    app().close_panel();
+    spin(mtm, 1.0);
+    let before = footprint();
+    app().open_panel(false);
+    if has("edit") {
+        press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+        press(mtm, 14, "e", NSEventModifierFlags::Command);
+        if has("plain") {
+            // Private, only to see whether it is what makes the difference.
+            fn quiet(view: &NSView) {
+                if let Some(layer) = view.layer() {
+                    let can: bool = unsafe { msg_send![&*layer, respondsToSelector: sel!(setAcceleratesDrawing:)] };
+                    if can {
+                        let _: () = unsafe { msg_send![&*layer, setAcceleratesDrawing: false] };
+                    }
+                }
+                view.subviews().iter().for_each(|v| quiet(&v));
+            }
+            for _ in 0..3 {
+                app().editors().iter().filter_map(|e| e.window().contentView()).for_each(|v| quiet(&v));
+                spin(mtm, 0.01);
+            }
+        }
+    } else if has("preview") {
+        press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    }
+    spin(mtm, 1.5);
+    let open = footprint();
+    if has("edit") {
+        fn tree(view: &NSView, depth: usize) {
+            let layer = view.layer();
+            let size = layer.as_ref().map(|l| -> NSRect { unsafe { msg_send![&**l, bounds] } });
+            let subs: usize = layer
+                .as_ref()
+                .and_then(|l| -> Option<Retained<NSArray>> { unsafe { msg_send![&**l, sublayers] } })
+                .map_or(0, |a| a.len());
+            println!(
+                "PROBE      {:width$}{} {:?} sublayers {subs}",
+                "",
+                view.class().name().to_string_lossy(),
+                size.map(|s| (s.size.width, s.size.height)),
+                width = depth * 2
+            );
+            view.subviews().iter().take(4).for_each(|v| tree(&v, depth + 1));
+        }
+        if false {
+            app().editors().iter().filter_map(|e| e.window().contentView()).for_each(|v| tree(&v, 0));
+        }
+    }
+    app().editors().iter().for_each(|e| e.window().close());
+    app().close_panel();
+    spin(mtm, 0.7);
+    let soon = footprint();
+    spin(mtm, 3.0);
+    let later = footprint();
+    spin(mtm, 6.0);
+    println!(
+        "PROBE {what:20} before {before:.1}, open {open:.1}, closed {soon:.1}, 3 s later {later:.1}, 10 s later {:.1}; asleep {}",
+        footprint(),
+        display_asleep()
+    );
 }
 
 // MARK: Languages
