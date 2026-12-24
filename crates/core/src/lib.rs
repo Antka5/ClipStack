@@ -15,7 +15,7 @@ pub use store::{Clip, Inserted, Retention, Row, Store};
 pub use version::Version;
 
 /// What a clip mainly is. Stored as an integer, so the values must not change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
 pub enum Kind {
     Text = 0,
@@ -25,8 +25,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Text, Kind::Link, Kind::Image, Kind::File];
-
     pub fn from_i64(v: i64) -> Kind {
         match v {
             1 => Kind::Link,
