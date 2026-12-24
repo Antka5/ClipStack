@@ -510,6 +510,20 @@ impl Store {
         self.each(ids, |id| self.set_pinned(*id, pinned))
     }
 
+    /// Puts a pinned clip in the place of another one. The ones in between make room
+    /// and keep their order, so only this clip moves, also past those that the caller
+    /// does not know about. Nothing happens unless both are pinned.
+    pub fn move_pinned(&self, id: i64, to: i64) -> Result<()> {
+        let pin = |id: i64| -> Result<Option<i64>> {
+            let found = self.db.query_row("SELECT pin FROM clips WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+            Ok(found.flatten())
+        };
+        let (Some(from), Some(to)) = (pin(id)?, pin(to)?) else { return Ok(()) };
+        let sql = "UPDATE clips SET pin = CASE WHEN id = ?1 THEN ?3 WHEN ?2 < ?3 THEN pin - 1 ELSE pin + 1 END
+                   WHERE pin BETWEEN min(?2, ?3) AND max(?2, ?3)";
+        self.db.execute(sql, [id, from, to]).map(drop)
+    }
+
     pub fn delete(&self, id: i64) -> Result<()> {
         self.delete_all(&[id])
     }

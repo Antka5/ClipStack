@@ -272,6 +272,59 @@ fn several_clips_add_up() {
 }
 
 #[test]
+fn pins_can_be_put_in_another_order() {
+    let dir = TempDir::new("pins");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let v: Vec<i64> = (0..7).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
+    // Pinned from 0 to 5, with a gap where one was unpinned.
+    v[..6].iter().for_each(|id| s.set_pinned(*id, true).unwrap());
+    s.set_pinned(v[2], false).unwrap();
+    let is = |s: &Store, order: [usize; 7]| assert_eq!(ids(s, ""), order.map(|i| v[i]));
+    is(&s, [0, 1, 3, 4, 5, 6, 2]);
+
+    s.move_pinned(v[1], v[4]).unwrap();
+    is(&s, [0, 3, 4, 1, 5, 6, 2]);
+    s.move_pinned(v[5], v[0]).unwrap();
+    is(&s, [5, 0, 3, 4, 1, 6, 2]);
+    s.move_pinned(v[3], v[0]).unwrap();
+    is(&s, [5, 3, 0, 4, 1, 6, 2]);
+
+    // On itself, with one that is not pinned, or with one that is gone.
+    for (id, to) in [(v[0], v[0]), (v[0], v[6]), (v[6], v[0]), (v[0], 999), (999, v[0])] {
+        s.move_pinned(id, to).unwrap();
+        is(&s, [5, 3, 0, 4, 1, 6, 2]);
+    }
+
+    // A new pin still goes last, and all of it is there the next time.
+    s.set_pinned(v[6], true).unwrap();
+    s.touch(v[1], 50).unwrap();
+    drop(s);
+    is(&Store::open(&path).unwrap(), [5, 3, 0, 4, 1, 6, 2]);
+}
+
+/// Every pinned clip in every place, seen whole or through a search that hides half
+/// of them: the others never change order.
+#[test]
+fn moving_a_pin_leaves_the_others_in_order() {
+    let mut s = Store::in_memory().unwrap();
+    let v: Vec<i64> =
+        (0..6).map(|i| text(&mut s, &format!("{} {i}", if i % 2 == 0 { "seen" } else { "hidden" }), i)).collect();
+    v.iter().for_each(|id| s.set_pinned(*id, true).unwrap());
+    for q in ["", "seen"] {
+        let shown = ids(&s, q).len();
+        for (from, to) in (0..shown).flat_map(|a| (0..shown).map(move |b| (a, b))) {
+            let (all, seen) = (ids(&s, ""), ids(&s, q));
+            let id = seen[from];
+            s.move_pinned(id, seen[to]).unwrap();
+            assert_eq!(ids(&s, q)[to], id, "it goes where it was put");
+            let others = |list: Vec<i64>| list.into_iter().filter(|i| *i != id).collect::<Vec<_>>();
+            assert_eq!(others(ids(&s, "")), others(all), "{q:?}: from {from} to {to}");
+        }
+    }
+}
+
+#[test]
 fn search_by_words_app_and_kind() {
     let mut s = Store::in_memory().unwrap();
     let a = add(&mut s, uti::TEXT, "Perché no?\nFattura marzo".as_bytes(), "Mail", 1);

@@ -790,6 +790,12 @@ impl App {
         check("cannot name a clip", self.ivars().store.borrow().set_name(id, name));
     }
 
+    /// Puts a pinned clip in the place of another one.
+    pub fn move_pinned(&self, id: i64, to: i64) {
+        check("cannot move a clip", self.ivars().store.borrow().move_pinned(id, to));
+        self.with_panel(Panel::reload);
+    }
+
     pub fn ignore_app(&self, bundle_id: &str) {
         let mut s = self.settings();
         if !s.ignored_apps.iter().any(|a| a == bundle_id) {

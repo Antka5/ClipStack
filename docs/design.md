@@ -61,6 +61,10 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Deleting several clips takes two presses.** There is no undo, and with ⇧↓ held down it is easy to choose more than one can see. The first ⌘⌫ asks in the preview, the second deletes. A key that repeats does not count, and anything else is a no. One clip still goes at once.
 
+**Moving a pinned clip moves only that one.** It takes the place of another pinned clip, and the ones in between make room. With a search or a filter some of them may be hidden: the clip goes past those too, and all the others, hidden or not, keep their order. So it always lands next to the clip it was put next to, and nothing changes behind the user's back.
+
+**A pinned clip is dragged in the same way inside the panel and out of it.** The panel remembers which clip is in hand, instead of writing it on the pasteboard, so other apps receive exactly what they did before. The only exception is formatted text that comes with no plain one: there is nothing to give, so it carries a type of our own and can only change place.
+
 **The selected row is a colored layer, not a drawing.** macOS draws a view with the GPU when it has more than 384 × 384 pixels, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37. Texts count too, with the room macOS leaves around them, so in a very wide panel they stop before the end of the row.
 
 **A name is written where it will be read.** The field is in the list, over the title, as in the Finder. In place of the search it looked like a search, far from its clip. In the preview it would need the keyboard, and the panel closes when another window takes it. Here the keyboard never leaves the panel, so the app in use stays active and input methods work as they do in the search. Meanwhile the list stands still, and what is copied shows up right after. Every way out keeps the name, also closing the panel, except Escape. A name does not keep a clip from expiring: that is what pins are for.

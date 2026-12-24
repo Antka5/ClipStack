@@ -48,6 +48,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
 - **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
+- **Pinned clips** stay at the top, in the order you like: drag them up or down.
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
@@ -95,6 +96,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
 | ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
+| ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
 | ⌘⌫ | Delete. With several clips, press it again to confirm |
