@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "ペースト",
     key_plain: "書式なし",
     key_pin: "固定",
+    undo: "取り消す",
     paused: "一時停止中: コピーは保存されません",
     still_to_paste: |n| format!("残り{n}個をペースト"),
     pause: "一時停止",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "テキストやリンクは、画像やファイルと一緒にはコピーできません。",
     too_large: |size| format!("合計が{size}を超えるため、一度にコピーできません。"),
     delete_clips: |n| format!("{n}項目を削除"),
-    delete_again: "削除するには、もう一度⌘⌫を押してください。この操作は取り消せません。",
     one_by_one: "順番にペースト",
 
     paste: "ペースト",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "固定しました",
     did_unpin: "固定を解除しました",
     did_delete: "削除しました",
+    did_restore: "復元しました",
+    undo_hint: "⌘Zで取り消せます",
 
     general: "一般",
     appearance: "外観",
@@ -122,6 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "ショートカット",
     shortcut_tip: "クリックしてから、新しいショートカットを押してください",
     press_keys: "キーを押してください…",
+    needs_modifier: "⌘、⌥、⌃を加えてください",
     shortcut_taken: "このショートカットはすでに使われています",
     open: "開く場所",
     at_pointer: "マウスポインタの位置",
@@ -143,6 +146,7 @@ pub const STRINGS: Strings = Strings {
     startup: "起動",
     open_at_login: "ログイン時に開く",
     change_refused: "macOSが変更を拒否しました",
+    settings_file: "設定ファイル",
     settings: "設定",
     export: "書き出す…",
     import: "読み込む…",
@@ -199,7 +203,6 @@ pub const STRINGS: Strings = Strings {
     limits_note: "新しい上限は数分後に適用されます。固定した項目は常に残ります。",
     in_use: "使用中",
     clips: |n, size| format!("{n}項目、{size}"),
-    clear_button: "消去…",
     one_day: "1日",
     one_week: "1週間",
     one_month: "1か月",
@@ -215,7 +218,7 @@ pub const STRINGS: Strings = Strings {
     confidential_note: "パスワードマネージャが機密と指定した内容は、どのアプリからでも保存されません。",
 
     version: "バージョン",
-    code: "GitHubでコードを見る",
+    code: "GitHubで見る",
     daily_check: "アップデートを自動的に確認",
     uninstall: "Copylatchをアンインストール…",
 

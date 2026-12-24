@@ -37,6 +37,9 @@ pub const STRINGS: Strings = Strings {
     key_paste: "paste",
     key_plain: "plain text",
     key_pin: "pin",
+    // The button after "Deleted" or "Never save from Safari", which take the place of the
+    // keys. The word of the Edit menu.
+    undo: "Undo",
     paused: "Paused: copies are not saved",
     // In its place, while clips are being pasted one by one. Also over the menu bar icon.
     still_to_paste: |n| format!("Still to paste: {n}"),
@@ -62,11 +65,11 @@ pub const STRINGS: Strings = Strings {
     formatted_text: "Formatted text",
     another_device: "Another device",
 
-    // The preview. "From" is a website. Three buttons fit on a line if short.
+    // The preview. "Website" is where the clip comes from. Three buttons fit on a line if short.
     app: "App",
-    from: "From",
+    from: "Website",
     copied: "Copied",
-    first_time: "First time",
+    first_time: "First copied",
     copies: "Copies",
     dimensions: "Dimensions",
     size: "Size",
@@ -77,14 +80,13 @@ pub const STRINGS: Strings = Strings {
     open_page: "Open page",
 
     // The same with several clips, always two or more. The first ones are listed, and
-    // "and 5 more" follows. Then one of the next two when they cannot be copied, or
-    // the last one after pressing ⌘⌫, over a button that says "Delete 7 clips".
+    // "and 5 more" follows. Then one of the next two when they cannot be copied.
+    // The last one is in their menu.
     selected: |n| format!("{n} clips selected"),
     and_more: |n| format!("and {n} more"),
     not_together: "Text and links cannot be copied together with images and files.",
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
     delete_clips: |n| format!("Delete {n} clips"),
-    delete_again: "Press ⌘⌫ again to delete them. This cannot be undone.",
     // A button for them, also in their menu: from then on each ⌘V gives the next one.
     one_by_one: "Paste one by one",
 
@@ -128,7 +130,8 @@ pub const STRINGS: Strings = Strings {
 
     // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
     // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
-    // of the panel and how many clips there are.
+    // of the panel and how many clips there are. "Deleted" is also at the bottom of the
+    // panel. It is heard as "Deleted. ⌘Z to undo.", and then "Restored" with the clip.
     preview: "Preview",
     filter: "Filter",
     found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
@@ -140,6 +143,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Pinned",
     did_unpin: "Unpinned",
     did_delete: "Deleted",
+    did_restore: "Restored",
+    undo_hint: "⌘Z to undo",
 
     // Settings: the pages.
     general: "General",
@@ -148,16 +153,18 @@ pub const STRINGS: Strings = Strings {
     privacy: "Privacy",
     about: "About",
 
-    // Settings, General. "Open", "On selection" and "On copy" are followed by a
-    // colon and by where, or what happens. "Where you left it" is there only after
+    // Settings, General. "Open panel", "When you choose" and "When you copy" are followed
+    // by a colon and by where, or what happens. "Where you left it" is there only after
     // dragging the panel, and "it" is the panel.
     language: "Language",
     automatic: "Automatic (same as the Mac)",
     shortcut: "Shortcut",
     shortcut_tip: "Click, then press the new shortcut",
     press_keys: "Press the keys…",
+    // After a key that is not enough for a shortcut, in place of "Press the keys…".
+    needs_modifier: "Add ⌘, ⌥ or ⌃",
     shortcut_taken: "This shortcut is already in use",
-    open: "Open",
+    open: "Open panel",
     at_pointer: "At the mouse pointer",
     under_icon: "Under the menu bar icon",
     in_the_middle: "In the middle of the screen",
@@ -165,21 +172,22 @@ pub const STRINGS: Strings = Strings {
     move_note: "Drag an empty spot of the panel to move it, or an edge to resize it.",
     // A button here and one in the panel, where this is its tip.
     reset_panel: "Reset position and size",
-    on_selection: "On selection",
+    on_selection: "When you choose",
     paste_directly: "Paste into the active app",
     may_paste: "Allowed to paste",
     may_not_paste: "Needs your permission to paste",
     allow: "Allow…",
     allow_note: "Opens System Settings. If Copylatch is not in the list, press + and choose it.",
-    on_copy: "On copy",
+    on_copy: "When you copy",
     blink: "Blink the menu bar icon",
     play_sound: "Play a sound",
     notify: "Show a notification",
     startup: "Startup",
     open_at_login: "Open at login",
     change_refused: "macOS refused the change",
-    // Two buttons on one line, after "Settings:", which is also in the name of the file.
+    // Two buttons on one line, after "Settings file:". "Settings" is in the name of the file.
     // The long text is in the window that asks which file to import.
+    settings_file: "Settings file",
     settings: "Settings",
     export: "Export…",
     import: "Import…",
@@ -228,19 +236,18 @@ pub const STRINGS: Strings = Strings {
         graphite: "Graphite",
     },
 
-    // Settings, History. "Read it" is the text inside images.
+    // Settings, History. "Recognize text" is about the text inside images.
     also_save: "Also save",
     text_in_images: "Text in images",
-    read_images: "Read it, to search and copy it",
+    read_images: "Recognize text to search and copy it",
     read_images_note: "This happens on your Mac, and nothing is sent anywhere.",
     keep_text: "Keep text for",
     keep_images: "Keep images for",
     keep_files: "Keep files for",
-    use_at_most: "Use at most",
+    use_at_most: "Maximum space",
     limits_note: "New limits apply after a few minutes. Pinned clips are always kept.",
     in_use: "In use",
     clips: |n, size| if n == 1 { format!("1 clip, {size}") } else { format!("{n} clips, {size}") },
-    clear_button: "Clear…",
     one_day: "1 day",
     one_week: "1 week",
     one_month: "1 month",
@@ -258,7 +265,7 @@ pub const STRINGS: Strings = Strings {
 
     // Settings, About.
     version: "Version",
-    code: "Code on GitHub",
+    code: "View on GitHub",
     daily_check: "Check for updates automatically",
     uninstall: "Uninstall Copylatch…",
 

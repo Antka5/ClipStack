@@ -69,6 +69,8 @@ Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
+From version 0.6.0 you can check that a download was made by GitHub from this code, with the [GitHub CLI](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
+
 ### Pasting without ⌘V
 
 Copylatch can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. Copylatch only uses it to press ⌘V.
@@ -102,7 +104,8 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete. With several clips, press it again to confirm |
+| ⌘⌫ | Delete, also several clips. While you type a search, it deletes the text |
+| ⌘Z | Undo the last deletion, also several times, until the panel closes |
 | ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |
 
@@ -113,7 +116,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 - Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
-- Deleted clips are overwritten in the history file, not just marked as deleted.
+- Deleted clips are overwritten in the history file, not just marked as deleted, as soon as the panel closes.
 
 ## Build
 
@@ -126,7 +129,7 @@ cd Copylatch
 open dist/Copylatch.app
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested, and [SECURITY.md](SECURITY.md) to report a security problem in private.
 
 ## Thanks
 
@@ -134,4 +137,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The licenses of the code of others inside the app are in `Copylatch.app/Contents/Resources/Licenses.txt`.

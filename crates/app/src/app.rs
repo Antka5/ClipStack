@@ -43,13 +43,16 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const CHECK_EVERY: f64 = 0.5;
 /// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
 /// two copies are two signs.
 const SHOW_COPIED: f64 = 0.45;
+/// Seconds. By then the app behind has got what we pasted.
+const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
+const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
@@ -70,6 +73,20 @@ struct Prepared {
     at: i64,
     /// The change count of the pasteboard it was read from.
     count: isize,
+}
+
+/// Whether to apply the limits, this long after the last time. A clock moved back makes
+/// it negative.
+fn purge_due(elapsed: i64) -> bool {
+    !(0..=PURGE_EVERY_MS).contains(&elapsed)
+}
+
+/// What ⌘Z can take back while the panel is open.
+enum Undo {
+    /// Clips left out of the list and still in the history, until the panel has closed.
+    Deleted(Vec<i64>),
+    /// An app whose copies are no longer saved.
+    Ignored { id: String, name: String },
 }
 
 pub struct Ivars {
@@ -96,6 +113,8 @@ pub struct Ivars {
     /// One for each text being changed. The closed ones are freed later too.
     editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The page the settings open on: the last one seen, until the app quits.
+    settings_page: Cell<isize>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
@@ -104,6 +123,12 @@ pub struct Ivars {
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
     queue: Queue,
+    /// The last thing done comes last. Emptied right after the panel closes.
+    undo: RefCell<Vec<Undo>>,
+    /// Deleted for good, and still on the disk if erasing them did not work.
+    to_erase: RefCell<HashSet<i64>>,
+    /// When to try again, if nothing closes before.
+    erase_after: Cell<Instant>,
     /// Since when the app in front is there.
     in_front: Cell<Moment>,
     /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
@@ -130,10 +155,13 @@ define_class!(
             self.resume_if_due();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
-            // The oldest clips may be waiting to be pasted one by one.
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && self.ivars().queue.left() == 0 {
+            // The oldest clips may be waiting to be pasted one by one. Those just deleted
+            // may come back, and until then they should not take the room of others.
+            let waiting = self.ivars().queue.left() > 0 || self.can_undo();
+            if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
+            self.erase_if_due(Instant::now());
             self.ivars().updates.check_if_due();
             self.ivars().reader.read_others_if_idle();
         }
@@ -212,9 +240,14 @@ define_class!(
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise.
+        /// Nobody will be there to keep a promise, to erase what was deleted, or to
+        /// finish an update.
         #[unsafe(method(leaving:))]
-        fn leaving(&self, _: &NSNotification) { self.ivars().queue.stop() }
+        fn leaving(&self, _: &NSNotification) {
+            self.finish_deleting();
+            self.ivars().queue.stop();
+            self.ivars().updates.cancel();
+        }
 
         #[unsafe(method(reap:))]
         fn reap(&self, _: Option<&AnyObject>) {
@@ -222,6 +255,10 @@ define_class!(
             self.ivars().closing_prefs.borrow_mut().take();
             self.ivars().editors.borrow_mut().retain(|e| !e.is_closed());
             self.ivars().updates.reap();
+            // Something else may have closed, with the panel still open.
+            if self.ivars().panel.borrow().is_none() {
+                self.finish_deleting();
+            }
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
         }
@@ -340,6 +377,7 @@ impl App {
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
             prefs: RefCell::default(),
+            settings_page: Cell::new(0),
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
@@ -347,6 +385,9 @@ impl App {
             prepared: channel(),
             pending: Cell::new(0),
             queue: Queue::default(),
+            undo: RefCell::default(),
+            to_erase: RefCell::default(),
+            erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
             purged: Cell::new(0),
@@ -465,6 +506,8 @@ impl App {
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
         let Some(stored) = check("cannot store a clip", stored) else { return };
+        // The same thing may have just been deleted. It is this very clip.
+        self.not_deleted(stored.id);
         // Pictures take a while: something else may be on the pasteboard by now.
         if self.ivars().seen.get() == count {
             self.ivars().current.set(Some((count, stored.id)));
@@ -588,6 +631,11 @@ impl App {
     pub fn open_panel(&self, from_icon: bool) {
         if self.ivars().panel.borrow().is_some() {
             return;
+        }
+        // Closing the panel is the end of what could be undone, also when it opens again
+        // at once. What could not be erased before does not keep the panel waiting.
+        if self.can_undo() {
+            self.finish_deleting();
         }
         let front = self.ivars().front.borrow().clone();
         self.check_pasteboard(front);
@@ -735,9 +783,17 @@ impl App {
     pub fn rewrite(&self, id: i64, text: &str) {
         let Some((capture, kind)) = self.changed(id, text) else { return };
         let there = check("cannot change a clip", self.ivars().store.borrow_mut().rewrite(id, &capture, kind));
+        // What was written is not lost, not even with its clip. If it was not written, the
+        // old text is still to be erased.
+        if there == Some(true) {
+            self.not_deleted(id);
+        }
         if there == Some(false) {
-            // It was deleted in the meantime. What was written is not lost.
-            check("cannot store a clip", self.ivars().store.borrow_mut().insert(&capture, kind, None, system::now()));
+            // It was erased in the meantime.
+            let new = self.ivars().store.borrow_mut().insert(&capture, kind, None, system::now());
+            if let Some(new) = check("cannot store a clip", new) {
+                self.not_deleted(new.id);
+            }
         }
         self.with_panel(Panel::reload);
     }
@@ -824,6 +880,8 @@ impl App {
     fn paste(&self) {
         let v = self.ivars();
         v.pastes.set(v.pastes.get() + 1);
+        // The paste comes first.
+        v.erase_after.set(v.erase_after.get().max(Instant::now() + Duration::from_secs_f64(PASTED_AFTER)));
         if !v.live {
             return;
         }
@@ -832,6 +890,14 @@ impl App {
             // The app behind needs a moment to get the keyboard back.
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(pressPaste:), None, 0.06) };
+            if !self.deleted().is_empty() {
+                // Erasing many clips takes longer than that, and the paste comes first.
+                // SAFETY: as above, and it cancels only a request made by this object.
+                unsafe {
+                    NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(reap:), None);
+                    self.performSelector_withObject_afterDelay(sel!(reap:), None, PASTED_AFTER);
+                }
+            }
         }
     }
 
@@ -844,22 +910,118 @@ impl App {
         }
     }
 
+    /// Takes clips out of the list. They are erased once the panel has closed, and until
+    /// then they can come back.
     pub fn delete(&self, ids: &[i64]) {
-        self.ivars().queue.forget(ids);
-        let deleted = check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
+        if self.with_panel(|_| ()).is_none() {
+            // Nowhere to undo it from.
+            self.ivars().to_erase.borrow_mut().extend(ids);
+            return self.erase_deleted();
+        }
+        self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
+        self.with_panel(|p| {
+            p.reload();
+            p.show_notice(tr().did_delete, Some((tr().undo, sel!(undoLast:))));
+        });
+        voice::say(|| {
+            let what = several_clips(tr().did_delete, ids.len());
+            let next = self.with_panel(Panel::after_delete);
+            [Some(what), Some(tr().undo_hint.into()), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+        });
+    }
+
+    /// Those that cannot be erased stay out of the list, and it tries again later: with
+    /// the next panel that closes, or after a while.
+    fn erase_deleted(&self) {
+        let ids: Vec<i64> = self.ivars().to_erase.borrow().iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.ivars().queue.forget(&ids);
+        if check("cannot delete a clip", self.ivars().store.borrow().delete_all(&ids)).is_some() {
+            self.ivars().to_erase.borrow_mut().clear();
+        } else {
+            self.ivars().erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
+        }
         let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
         self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
-        self.with_panel(Panel::reload);
-        if deleted.is_some() {
-            voice::say(|| {
-                let next = self.with_panel(Panel::after_delete);
-                [Some(tr().did_delete.to_string()), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
-            });
+    }
+
+    /// Not every time: with a locked file each try can take seconds.
+    pub fn erase_if_due(&self, now: Instant) {
+        if now >= self.ivars().erase_after.get() {
+            self.erase_deleted();
         }
+    }
+
+    // MARK: Undo
+
+    pub fn can_undo(&self) -> bool {
+        !self.ivars().undo.borrow().is_empty()
+    }
+
+    /// The clips that are out of the list and not erased yet.
+    pub fn deleted(&self) -> HashSet<i64> {
+        let undo = self.ivars().undo.borrow();
+        let deleted = undo.iter().filter_map(|u| if let Undo::Deleted(ids) = u { Some(ids) } else { None });
+        deleted.flatten().chain(self.ivars().to_erase.borrow().iter()).copied().collect()
+    }
+
+    /// Takes back the last thing done since the panel is open.
+    pub fn undo(&self) {
+        let last = self.ivars().undo.borrow_mut().pop();
+        match last {
+            Some(Undo::Deleted(ids)) => {
+                self.with_panel(|p| p.bring_back(&ids));
+                voice::say(|| match ids[..] {
+                    [id] => [Some(tr().did_restore.into()), voice::describe(id)]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<String>>()
+                        .join(". "),
+                    _ => several_clips(tr().did_restore, ids.len()),
+                });
+            }
+            Some(Undo::Ignored { id, name }) => {
+                let mut s = self.settings();
+                s.ignored_apps.retain(|a| *a != id);
+                self.apply(s);
+                voice::say(|| format!("{}, {name}", tr().did_restore));
+            }
+            None => {}
+        }
+    }
+
+    /// Copied again or changed, a clip is not to be erased any more.
+    fn not_deleted(&self, id: i64) {
+        self.ivars().to_erase.borrow_mut().remove(&id);
+        let mut undo = self.ivars().undo.borrow_mut();
+        // The notice is about the last thing done.
+        let last = matches!(undo.last(), Some(Undo::Deleted(ids)) if ids[..] == [id]);
+        undo.retain_mut(|u| {
+            let Undo::Deleted(ids) = u else { return true };
+            ids.retain(|i| *i != id);
+            !ids.is_empty()
+        });
+        drop(undo);
+        if last {
+            self.with_panel(Panel::end_notice);
+        }
+    }
+
+    /// Erases what was deleted while the panel was open. From here on there is no way
+    /// back. Whatever stops the app for a while, such as a question, has to call it first.
+    pub fn finish_deleting(&self) {
+        let deleted = self.deleted();
+        self.ivars().undo.borrow_mut().clear();
+        self.ivars().to_erase.replace(deleted);
+        self.erase_deleted();
     }
 
     /// Empties the history, keeping what is pinned.
     pub fn clear(&self) {
+        // Those that were pinned would stay.
+        self.finish_deleting();
         self.ivars().queue.stop();
         check("cannot clear the history", self.ivars().store.borrow().clear());
         self.remove_dragged(|_| true);
@@ -886,12 +1048,28 @@ impl App {
         self.with_panel(Panel::reload);
     }
 
-    pub fn ignore_app(&self, bundle_id: &str) {
-        let mut s = self.settings();
-        if !s.ignored_apps.iter().any(|a| a == bundle_id) {
-            s.ignored_apps.push(bundle_id.into());
+    pub fn ignore_app(&self, id: &str) {
+        if !self.ignores(id) {
+            let mut s = self.settings();
+            s.ignored_apps.push(id.into());
             self.apply(s);
         }
+    }
+
+    /// The same from the panel, where nothing else would show it and it can be undone.
+    pub fn never_save_from(&self, id: &str, name: &str) {
+        if self.ignores(id) {
+            return;
+        }
+        self.ignore_app(id);
+        self.ivars().undo.borrow_mut().push(Undo::Ignored { id: id.into(), name: name.into() });
+        let done = (tr().never_save_from)(name);
+        self.with_panel(|p| p.show_notice(&done, Some((tr().undo, sel!(undoLast:)))));
+        voice::say(|| format!("{done}. {}", tr().undo_hint));
+    }
+
+    pub fn ignores(&self, id: &str) -> bool {
+        self.ivars().settings.borrow().ignored_apps.iter().any(|a| a == id)
     }
 
     /// Opens the page a clip came from, or the link itself.
@@ -915,6 +1093,7 @@ impl App {
     pub fn save_image(&self, id: i64) {
         let Some(image) = check("cannot read a clip", self.ivars().store.borrow().image(id)).flatten() else { return };
         self.close_panel();
+        self.finish_deleting();
         let mtm = self.mtm();
         in_front_while(mtm, || {
             let save = NSSavePanel::savePanel(mtm);
@@ -970,6 +1149,7 @@ impl App {
         if !self.ivars().live {
             return;
         }
+        self.finish_deleting();
         let clip = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten();
         let (title, detail) = match clip {
             // Its file could not be written: the disk may be full.
@@ -1147,6 +1327,8 @@ impl App {
 
     fn show_settings(&self, about: bool) {
         self.close_panel();
+        // They say how many clips there are.
+        self.finish_deleting();
         let mtm = self.mtm();
         if self.ivars().prefs.borrow().is_none() {
             let prefs = Prefs::new(mtm);
@@ -1171,6 +1353,7 @@ impl App {
         strings::speak(choice);
         self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        old.leave();
         let new = Prefs::new(self.mtm());
         new.replace(&old);
         *self.ivars().prefs.borrow_mut() = Some(new);
@@ -1179,6 +1362,10 @@ impl App {
         self.set_hotkey_enabled(true);
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    pub fn settings_page(&self) -> &Cell<isize> {
+        &self.ivars().settings_page
     }
 
     pub fn settings_closed(&self) {
@@ -1241,6 +1428,7 @@ impl App {
 
     pub fn confirm_clear(&self) {
         self.close_panel();
+        self.finish_deleting();
         let mtm = self.mtm();
         if in_front_while(mtm, || clear_question(mtm).runModal()) == NSAlertFirstButtonReturn {
             self.clear();
@@ -1255,6 +1443,7 @@ impl App {
     pub fn erase(&self, keep: Keep) -> Result<(), String> {
         // Closing is when the panel saves where it was just moved.
         self.close_panel();
+        self.finish_deleting();
         let nowhere = Store::in_memory().map_err(|e| e.to_string())?;
         self.ivars().store.replace(nowhere).remove(&self.ivars().dir, keep)
     }
@@ -1413,6 +1602,12 @@ impl App {
         self.ivars().pressed.set((times > 0).then(|| (times, Instant::now())));
     }
 
+    /// As if the time to try again to erase had come.
+    #[cfg(feature = "self-test")]
+    pub fn set_erase_due(&self) {
+        self.ivars().erase_after.set(Instant::now());
+    }
+
     #[cfg(feature = "self-test")]
     pub fn editors(&self) -> Vec<Retained<Editor>> {
         self.ivars().editors.borrow().clone()
@@ -1422,6 +1617,11 @@ impl App {
     pub fn pending(&self) -> u32 {
         self.ivars().pending.get()
     }
+}
+
+/// "Deleted", or "Deleted, 3 clips".
+fn several_clips(done: &str, count: usize) -> String {
+    if count == 1 { done.into() } else { format!("{done}, {}", (tr().found)(count as u64)) }
 }
 
 /// Shows a window. The self-tests keep theirs out of the way, unless asked not to.
@@ -1542,4 +1742,15 @@ pub fn ask_for_notifications() {
     let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
     UNUserNotificationCenter::currentNotificationCenter()
         .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_do_not_wait_for_a_clock_moved_back() {
+        assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
+        assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
 }
