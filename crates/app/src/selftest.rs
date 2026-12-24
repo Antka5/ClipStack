@@ -62,7 +62,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSRange, NSRect, NSRunLoop, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -1371,6 +1371,16 @@ fn menu_bar(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
     let ended = rests();
     let seconds = second.elapsed().as_secs_f64();
     check!(format!("a second copy is shown as long as the first: {seconds:.2} s"), ended && seconds > 0.4);
+    // As while a menu is open.
+    text("con un menu");
+    let start = Instant::now();
+    while app().icon() == MenuIcon::Copied && start.elapsed().as_secs_f64() < 2.0 {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        // SAFETY: a constant of AppKit.
+        NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSEventTrackingRunLoopMode }, &soon);
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    check!(format!("an open menu does not hold it: {seconds:.2} s"), (0.4..1.5).contains(&seconds));
     pause(true);
     check!("a pause has an icon of its own", app().icon() == MenuIcon::Paused);
     let clip = app().store().rows(&Query::default(), None).expect("rows")[0].id;
@@ -3571,7 +3581,6 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     open();
     check!("the panel says how many are left", footer() == (tr().still_to_paste)(3));
     app().close_panel();
-    check!("the number next to the icon keeps its room", app().queue().begun() == 3);
     check!("each paste gives the next one", paste_all(3) == ["uno", "due", "tre"] && left() == 0);
     check!("the last one can be pasted again", paste_all(1) == ["tre"]);
     app().check_pasteboard(origin("Notes"));
@@ -3604,6 +3613,7 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
         })
     };
     check!("a look is not a paste", looks(3) && paste_all(1) == ["uno"] && left() == 1);
+    check!("the number next to the icon keeps its room", app().queue().begun() == 2 && left() == 1);
     app().set_pressing(0);
     [0; 4].iter().for_each(|_| {
         read(uti::TEXT);

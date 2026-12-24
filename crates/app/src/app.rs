@@ -32,8 +32,8 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol,
-    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -499,7 +499,9 @@ impl App {
             unsafe {
                 // The end of the one before would cut this one short.
                 NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(unflash:), None);
-                self.performSelector_withObject_afterDelay(sel!(unflash:), None, SHOW_COPIED);
+                // Also while a menu is open.
+                let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+                self.performSelector_withObject_afterDelay_inModes(sel!(unflash:), None, SHOW_COPIED, &modes);
             }
         }
         if !self.ivars().live {
