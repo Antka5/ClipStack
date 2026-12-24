@@ -35,7 +35,7 @@ use crate::voice::{self, heard};
 use block2::RcBlock;
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
-    Version, settings::modifier, uti,
+    Version, settings::modifier, text, uti,
 };
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
@@ -52,13 +52,13 @@ use objc2_app_kit::{
     NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageView,
     NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
     NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight, NSStringDrawing,
-    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextSelectionDataSource, NSTextView,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
-    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
-    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
-    NSProgressIndicator, NSRunningApplication,
+    NSAccessibilityImageRole, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole,
+    NSApplicationActivationOptions, NSControlStateValueOn, NSEventTrackingRunLoopMode,
+    NSMenuDidBeginTrackingNotification, NSPopUpButton, NSProgressIndicator, NSRunningApplication,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
@@ -189,6 +189,7 @@ pub fn run(mtm: MainThreadMarker) {
         old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
+        previewing(mtm, &board);
         reading(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
@@ -2247,6 +2248,209 @@ fn pointing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// How high the text of a view comes out, as its own layout has it.
+fn laid_out(view: &NSTextView) -> f64 {
+    let layout = view.textLayoutManager().expect("the layout of a text");
+    layout.ensureLayoutForRange(&layout.documentRange());
+    layout.usageBoundsForTextContainer().size.height
+}
+
+/// The corners of a view, and how thick its edge is.
+fn corners(view: &NSView) -> Option<(f64, f64)> {
+    view.displayIfNeeded();
+    let layer = view.layer()?;
+    // SAFETY: properties of CALayer, with their types.
+    unsafe {
+        let whole: bool = msg_send![&*layer, masksToBounds];
+        whole.then(|| (msg_send![&*layer, cornerRadius], msg_send![&*layer, borderWidth]))
+    }
+}
+
+/// The preview shows all of a clip, with its parts in line and at the same distance.
+fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const MESSAGE: &str = "Hi Marta, I moved the meeting to Thursday at ten. Please bring the signed copy with you. \
+                           Talk to you tomorrow, Anna";
+    const WORDS: [&str; 16] = [
+        "a",
+        "di",
+        "the",
+        "come",
+        "Anna",
+        "copia",
+        "firmata",
+        "meeting",
+        "Thursday",
+        "però",
+        "12:30",
+        "appuntamento",
+        "I",
+        "straightforward",
+        "e-mail,",
+        "casa.",
+    ];
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    // Texts whose words fall everywhere on the line, and what other alphabets and code do.
+    let mut seed = 7u32;
+    let mut random = |below: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % below
+    };
+    let mut texts: Vec<String> = (0..150)
+        .map(|i| (0..6 + i % 60).map(|_| WORDS[random(WORDS.len() as u32) as usize]).collect::<Vec<_>>().join(" "))
+        .collect();
+    texts.extend([
+        MESSAGE.into(),
+        "Ciao".into(),
+        String::new(),
+        "Una riga\n\n\ne un'altra".into(),
+        "fn main() {\n\tif true {\n\t\tprintln!(\"una riga di codice piuttosto lunga\");\n\t}\n}".into(),
+        "https://example.com/articles/2026/12/a-very-long-address-without-spaces?with=many&parts=of&every=kind".into(),
+        "~/Documents/Progetti/Una cartella/Relazione trimestrale definitiva (copia 2).pdf\n~/Desktop/foto.png".into(),
+        "来週の木曜日の会議は十時に変更しました。署名した書類を持ってきてください。よろしくお願いします。".into(),
+        "تم نقل الاجتماع إلى يوم الخميس في الساعة العاشرة، يرجى إحضار النسخة الموقعة معك".into(),
+        "Ci vediamo 🎉👩‍👩‍👧 alle dieci 🇮🇹 davanti alla stazione, porta 📎📎📎 e anche il caffè ☕️ per tutti".into(),
+        "l".repeat(3000),
+        "l ".repeat(3000),
+        "W".repeat(40),
+    ]);
+    let (mut cut, mut loose, mut tall, mut stuck) = (Vec::new(), 0, 0, 0);
+    for text_size in Look::TEXT_SIZES {
+        app().apply(Settings { look: Look { text_size, ..Look::default() }, ..usual.clone() });
+        for text in &texts {
+            autoreleasepool(|_| {
+                let (view, size) = crate::preview::text_view(mtm, text).expect("a text");
+                view.setFrameSize(size);
+                view.layoutSubtreeIfNeeded();
+                let needed = laid_out(&find::<NSTextView>(&view)[0]);
+                // A longer one scrolls.
+                if size.height < needed.min(crate::preview::MAX_CONTENT) {
+                    cut.push(format!("{text_size}%, {needed} in {}: {}", size.height, text::prefix(text, 60)));
+                }
+                loose += usize::from(size.height >= needed + 1.0);
+                let scrolls = view.downcast_ref::<NSScrollView>().is_some_and(|v| v.hasVerticalScroller());
+                let longer = needed > crate::preview::MAX_CONTENT;
+                tall += usize::from(longer);
+                stuck += usize::from(scrolls != longer);
+            });
+        }
+    }
+    check!(format!("{} of {} texts are cut", cut.len(), texts.len() * Look::TEXT_SIZES.len()), cut.is_empty());
+    cut.iter().take(5).for_each(|c| println!("     {c}"));
+    check!(format!("and {loose} have empty room under them"), loose == 0);
+    check!(format!("only the {tall} longer ones scroll, but for {stuck}"), tall > 0 && stuck == 0);
+
+    // In the panel.
+    app().store().clear().expect("cleared");
+    app().apply(usual.clone());
+    let page = || app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a page");
+    let show = |items: &[Item]| {
+        app().close_panel();
+        copy(mtm, board, "Notes", items);
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        preview(mtm).expect("the preview is open");
+        page()
+    };
+    let place = |view: &NSView| view.convertRect_toView(view.bounds(), None);
+    let side = show(&[&[(uti::TEXT, MESSAGE.as_bytes())]]);
+    let text = &find::<NSTextView>(&side)[0];
+    let room = place(&text.enclosingScrollView().expect("its room"));
+    check!("the end of a message is there", laid_out(text) <= room.size.height);
+    // SAFETY: a text view always has its container.
+    let padding = unsafe { text.textContainer() }.expect("a container").lineFragmentPadding();
+    let facts = find::<NSTextField>(&side);
+    let name = facts.iter().find(|f| f.stringValue().to_string() == tr().app).expect("the name of a fact");
+    // Labels keep two points free on each side.
+    check!("it begins over the facts", place(text).origin.x + padding == place(name).origin.x + 2.0);
+    let gap = |views: &[Retained<NSButton>]| place(&views[1]).origin.x - place(&views[0]).max().x;
+    check!("the buttons are as far apart as the filters", gap(&find::<NSButton>(&side)) == 6.0);
+
+    let white = drawing(1200, 800, NSBitmapImageFileType::PNG, || {
+        NSColor::whiteColor().set();
+        NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(1200.0, 800.0)));
+    });
+    let black = drawing(1200, 800, NSBitmapImageFileType::PNG, || {
+        NSColor::blackColor().set();
+        NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(1200.0, 800.0)));
+    });
+    for (theme, png, own) in [(Theme::Light, &white, [255; 3]), (Theme::Dark, &black, [0; 3])] {
+        app().apply(Settings { look: Look { theme, ..Look::default() }, ..usual.clone() });
+        let side = show(&[&[(uti::PNG, png)]]);
+        let picture = picture_of(&side);
+        let pixel = picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
+        check!(format!("a picture has round corners, {theme:?}"), corners(&picture) == Some((8.0, pixel)));
+        // SAFETY: the constant is AppKit's own.
+        let image = unsafe { NSAccessibilityImageRole };
+        check!("VoiceOver has its name, and knows what it is", {
+            picture.isAccessibilityElement()
+                && picture.accessibilityRole().is_some_and(|r| &*r == image)
+                && picture.accessibilityLabel().is_some_and(|l| !l.is_empty())
+        });
+        check!("and an edge that stands out from it", edge(&picture, own).is_some_and(|e| contrast(e, own) >= 1.2));
+    }
+    app().apply(usual);
+    // An eighth of the short side, as it is right now, up to 8 points.
+    let round = |picture: &NSView| {
+        let (size, pixel) = (picture.frame().size, picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width);
+        let radius = (size.width.min(size.height) / 8.0).min(8.0);
+        corners(picture).is_some_and(|c| (c.0 - radius).abs() < 0.01 && c.1 == pixel)
+    };
+    for (width, height, radius) in [(16, 16, 2.0), (1240, 60, 1.5)] {
+        let side = show(&[&[(uti::PNG, &painting(width, height, 1, NSBitmapImageFileType::PNG))]]);
+        let picture = picture_of(&side);
+        check!(format!("less round when it is small, {width} × {height}"), {
+            corners(&picture).is_some_and(|c| c.0 == radius) && round(&picture)
+        });
+    }
+    let before = picture_of(&page()).frame().size;
+    app().with_panel(|p| p.point_at(p.selected()));
+    resized(mtm, true).expect("it gets large");
+    let large = picture_of(&page());
+    check!("a strip gets rounder as it grows", large.frame().size.height > before.height && round(&large));
+
+    // From a large picture to another one of a very different shape.
+    let tall = painting(400, 2000, 2, NSBitmapImageFileType::PNG);
+    let wide = painting(2000, 400, 3, NSBitmapImageFileType::PNG);
+    show(&[&[(uti::PNG, &tall)]]);
+    show(&[&[(uti::PNG, &wide)]]);
+    app().with_panel(|p| p.point_at_row(2));
+    resized(mtm, true).expect("the tall one gets large");
+    app().with_panel(|p| p.point_at_row(1));
+    app().with_panel(|p| p.update_preview());
+    let moves = app().with_panel(|p| p.preview()).flatten().expect("the preview is open").halfway();
+    let picture = picture_of(&page());
+    let NSSize { width, height } = picture.frame().size;
+    check!(format!("halfway a picture is not stretched, {width:.0} × {height:.0}"), {
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        (moves || still) && (width / height - 5.0).abs() < 0.05
+    });
+    check!("and has the corners of that size", round(&picture));
+    resized(mtm, true).expect("the wide one is there");
+    let NSSize { width, height } = picture_of(&page()).frame().size;
+    check!(format!("then it is whole, {width} × {height}"), width.fract() == 0.0 && height == (width / 5.0).round());
+
+    // From the end of what is on show to the buttons.
+    app().with_panel(|p| p.extend(true));
+    app().with_panel(|p| p.update_preview());
+    let side = page();
+    let last = |side: &NSView| {
+        find::<NSTextField>(side).iter().map(|f| place(f).origin.y).fold(f64::INFINITY, f64::min)
+            - place(&find::<NSButton>(side)[0]).max().y
+    };
+    let several = last(&side);
+    let one = last(&show(&[&[(uti::TEXT, b"nota")]]));
+    check!(format!("the buttons are as close to several clips ({several}) as to one ({one})"), {
+        (several - one).abs() <= 2.0
+    });
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+fn picture_of(side: &NSView) -> Retained<Tile> {
+    find::<Tile>(side).pop().expect("a picture")
 }
 
 /// Where the panel is.
