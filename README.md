@@ -102,7 +102,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete, also several clips. While you type a search, it deletes the text |
+| ⌫ or ⌘⌫ | Delete the selected clip or clips. With text in the search, ⌫ always deletes the text, and so does ⌘⌫ while you type |
 | ⌘Z | Undo the last deletion, also several times, until the panel closes |
 | ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |

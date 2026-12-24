@@ -63,7 +63,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSProcessInfo, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -198,6 +198,7 @@ pub fn run(mtm: MainThreadMarker) {
         naming(mtm, &board);
         choosing(mtm, &board, &dir);
         undoing(mtm, &board, &dir);
+        deleting(mtm, &board);
         steering(mtm, &board);
         in_turn(mtm, &board);
         holding(mtm, &board);
@@ -3548,9 +3549,10 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // come back.
     let refuse = |on: bool| {
         let sql = if on {
-            "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END"
+            "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END;
+             CREATE TRIGGER refuse_too BEFORE UPDATE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END"
         } else {
-            "DROP TRIGGER refuse"
+            "DROP TRIGGER refuse; DROP TRIGGER refuse_too"
         };
         let done = std::process::Command::new("/usr/bin/sqlite3").arg(dir.join("history.sqlite")).arg(sql).status();
         assert!(done.is_ok_and(|s| s.success()), "the history can be changed from outside");
@@ -3576,8 +3578,11 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     open();
     down(none);
     delete();
-    app().purge();
-    check!("so does the timer, and only that one", on_disk() == ["due", "tre", "quattro"]);
+    let later = || std::time::Instant::now() + std::time::Duration::from_secs(11 * 60);
+    app().erase_if_due(std::time::Instant::now());
+    check!("the timer does not try every time", there("uno"));
+    app().erase_if_due(later());
+    check!("then it erases that one, and only that one", on_disk() == ["due", "tre", "quattro"]);
     undo();
     check!("what was deleted later can still come back", shown() == ["due", "tre", "quattro"]);
     start();
@@ -3586,8 +3591,37 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     text("uno");
     check!("copied again, it is back in the list", shown() == ["uno", "due", "tre", "quattro"]);
     close();
-    app().purge();
+    app().erase_if_due(later());
     check!("and nothing erases it any more", on_disk() == ["uno", "due", "tre", "quattro"]);
+    let find_id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
+    start();
+    fail();
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    app().set_erase_due();
+    app().use_clips(&[find_id("due")], false, true);
+    app().erase_if_due(std::time::Instant::now());
+    check!("it does not try while a paste is on its way", there("uno"));
+    app().erase_if_due(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    check!("but right after", !there("uno"));
+    // Changed in its own window, which stays open when the panel closes.
+    for written in [false, true] {
+        start();
+        let uno = find_id("uno");
+        fail();
+        if !written {
+            refuse(true);
+        }
+        app().rewrite(uno, "uno, cambiato");
+        if !written {
+            refuse(false);
+        }
+        open();
+        let (seen, title) = (shown().len(), if written { "uno, cambiato" } else { "uno" });
+        close();
+        check!(format!("a deleted clip comes back changed only if that is written: {written}"), {
+            seen == if written { 4 } else { 3 } && there(title) == written
+        });
+    }
 
     // 3. Everything is as it was.
     start();
@@ -3882,6 +3916,214 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().apply(Settings::default());
 }
 
+/// ⌫ alone deletes clips too, but never while it may still be about the search.
+fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const BACK: u16 = 51;
+    const FORWARD: u16 = 117;
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let shift = NSEventModifierFlags::Shift;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let field = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        find::<NSSearchField>(&page).remove(0)
+    };
+    let typed = || field().stringValue().to_string();
+    let writing = || field().currentEditor().expect("the search has the keyboard");
+    let write = |s: &str| {
+        let range = NSRange::new(NSNotFound as usize, 0);
+        // SAFETY: a method of every text view. No range means where the caret is.
+        let _: () = unsafe { msg_send![&*writing(), insertText: &*NSString::from_str(s), replacementRange: range] };
+        spin(mtm, 0.03);
+    };
+    let chosen = || app().with_panel(|p| p.chosen()).unwrap_or_default();
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    let point = |row: isize| _ = app().with_panel(|p| p.point_at_row(row));
+    let down = |flags| press(mtm, 125, "\u{F701}", flags);
+    let undo = || press(mtm, 6, "z", command);
+    // The time is that of the event: the tests need not wait.
+    let clock = Cell::new(0.0);
+    let hit = |code: u16, flags: NSEventModifierFlags, after: f64, repeated: bool| {
+        clock.set(clock.get() + after);
+        let s = NSString::from_str(if code == BACK { "\u{7f}" } else { "\u{F728}" });
+        // As a real keyboard does.
+        let flags = if code == FORWARD { flags | NSEventModifierFlags::Function } else { flags };
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, flags, clock.get(), window.windowNumber(), None, &s, &s, repeated, code,
+        );
+        send(mtm, window, event);
+    };
+    // Long after anything else, and one right after the other.
+    let delete = |code| hit(code, none, 10.0, false);
+    let tap = |code| hit(code, none, 0.2, false);
+    let keep = |code| (0..5).for_each(|_| hit(code, none, 0.05, true));
+    let all = ["uno", "due", "tre", "quattro"];
+    let start = || {
+        app().close_panel();
+        spin(mtm, 0.02);
+        app().store().clear().expect("cleared");
+        app().apply(Settings::default());
+        all.iter().rev().for_each(|s| text(s));
+        app().open_panel(false);
+        spin(mtm, 0.05);
+        clock.set(NSProcessInfo::processInfo().systemUptime());
+    };
+
+    for (key, code) in [("delete", BACK), ("forward delete", FORWARD)] {
+        // What it deletes, and how it comes back.
+        start();
+        delete(code);
+        check!(format!("{key} with nothing selected deletes nothing"), titles("") == all && selected().is_none());
+        point(2);
+        delete(code);
+        check!(format!("{key} deletes the clip under the mouse"), titles("") == ["uno", "tre", "quattro"]);
+        check!("and the footer says it", { app().with_panel(|p| p.notice_button()).flatten().is_some() && is("tre") });
+        keep(code);
+        check!(format!("{key} kept down deletes one"), {
+            titles("").len() == 3 && app().with_panel(|p| p.notice_button()).flatten().is_some()
+        });
+        tap(code);
+        check!("pressed again, it deletes the next one", titles("") == ["uno", "quattro"] && is("quattro"));
+        undo();
+        check!("command-Z brings back the last one", titles("") == ["uno", "tre", "quattro"] && is("tre"));
+        undo();
+        check!("and then the first", titles("") == all && is("due"));
+        app().with_panel(|p| p.select_first());
+        down(none);
+        delete(code);
+        check!(format!("{key} deletes the clip chosen with the arrows"), titles("") == ["uno", "tre", "quattro"]);
+        undo();
+        app().with_panel(|p| p.select_first());
+        down(shift);
+        delete(code);
+        check!(format!("{key} deletes several clips"), titles("") == ["tre", "quattro"] && chosen().is_empty());
+        keep(code);
+        check!("also when kept down, the button to undo stays", {
+            app().with_panel(|p| p.notice_button()).flatten().is_some()
+        });
+        tap(code);
+        check!("and then nothing else", titles("") == ["tre", "quattro"]);
+        undo();
+        check!("they come back together", titles("") == all && chosen().len() == 2);
+
+        // With a text it is about the text, wherever the mouse is.
+        start();
+        write("tre");
+        if code == FORWARD {
+            writing().setSelectedRange(NSRange::new(0, 0));
+        }
+        let left = if code == BACK { ["tr", "t", ""] } else { ["re", "e", ""] };
+        for left in left {
+            point(1);
+            tap(code);
+            check!(format!("{key} edits the search: “{left}”"), typed() == left && titles("") == all);
+        }
+        check!("once it is empty nothing is selected", selected().is_none());
+        // The mouse is bumped, and the row under it is selected.
+        point(1);
+        check!("the mouse selects a clip", is("uno"));
+        (0..6).for_each(|_| tap(code));
+        check!(format!("{key} pressed many times to empty the search deletes no clip"), titles("") == all);
+        delete(code);
+        check!("but it does after a pause", titles("") == all[1..]);
+        undo();
+
+        // The same with one long press, also when the first repeat takes its time.
+        write("t");
+        if code == FORWARD {
+            writing().setSelectedRange(NSRange::new(0, 0));
+        }
+        delete(code);
+        check!("one press empties a short search", typed().is_empty());
+        point(1);
+        hit(code, none, 2.0, true);
+        keep(code);
+        check!(format!("{key} kept down to empty the search deletes no clip"), titles("") == all && is("uno"));
+        tap(code);
+        check!("nor does letting go and pressing again", titles("") == all);
+
+        // Whatever emptied the search, the taps that were meant for it may still come.
+        let escape = || press(mtm, 53, "\u{1b}", none);
+        // As the clear button and Cut do, without the pasteboard.
+        let cut = || {
+            writing().setSelectedRange(NSRange::new(0, 3));
+            write("");
+        };
+        // The clip that comes back is not among the results, so the search goes away.
+        let bring_back = || {
+            point(1);
+            press(mtm, 51, "\u{7f}", command);
+            app().with_panel(|p| p.set_filter(2));
+            undo();
+        };
+        for (how, empty) in [("escape", &escape as &dyn Fn()), ("cutting", &cut), ("undoing", &bring_back)] {
+            start();
+            write("tre");
+            empty();
+            check!(format!("{how} empties the search"), typed().is_empty() && titles("") == all);
+            point(1);
+            // One pressed before, that arrives late, does not make the pause shorter.
+            hit(code, none, -0.8, false);
+            hit(code, none, 0.9, false);
+            (0..6).for_each(|_| tap(code));
+            keep(code);
+            check!(format!("{key} right after {how} deletes no clip"), titles("") == all && is("uno"));
+            delete(code);
+            check!("but it does after a pause", titles("") == all[1..]);
+        }
+
+        // While an input method is composing, the key is its own.
+        start();
+        let (nowhere, caret) = (NSRange::new(NSNotFound as usize, 0), NSRange::new(1, 0));
+        // SAFETY: a method of every text view.
+        let _: () = unsafe {
+            msg_send![&*writing(), setMarkedText: ns_string!("か"), selectedRange: caret, replacementRange: nowhere]
+        };
+        point(1);
+        delete(code);
+        check!(format!("{key} leaves clips alone while composing"), titles("") == all);
+        app().with_panel(|p| p.type_text(""));
+        point(1);
+        tap(code);
+        check!("also right after", titles("") == all);
+
+        // While a name is being written, too.
+        start();
+        point(1);
+        press(mtm, 15, "r", command);
+        check!("a name is being written", name_field().is_some());
+        (0..3).for_each(|_| delete(code));
+        check!(format!("{key} in an empty name deletes no clip"), titles("").len() == 4 && name_field().is_some());
+        press(mtm, 53, "\u{1b}", none);
+
+        // Other modifiers make it another key, unless they are down for the shortcut.
+        let control = NSEventModifierFlags::Control;
+        for flags in [shift, control, NSEventModifierFlags::Option] {
+            point(2);
+            hit(code, flags, 10.0, false);
+        }
+        check!(format!("{key} with other modifiers deletes no clip"), titles("") == all);
+        app().close_panel();
+        app().open_panel(false);
+        for held in [command | shift, control | NSEventModifierFlags::Option] {
+            app().with_panel(|p| p.hold(8, held));
+            point(1);
+            hit(code, held, 10.0, false);
+            check!(format!("{key} works with the shortcut still down"), titles("") == all[1..]);
+            app().with_panel(|p| p.modifiers(none));
+            undo();
+        }
+    }
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
 /// A wheel that turns by this many points, as macOS tells it to a view.
 fn wheel(points: i32) -> Retained<NSEvent> {
     #[repr(C)]
@@ -4066,10 +4308,11 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         let near = part(from, button, (on_row(6, x).y - from.y) / (button.y - from.y));
         check!("over two other clips", glide(from, near) == ["nota 8"]);
         check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
+        press(mtm, 51, "\u{7f}", none);
         press(mtm, 51, "\u{7f}", command);
         check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
         pause();
-        press(mtm, 51, "\u{7f}", command);
+        press(mtm, 51, "\u{7f}", none);
         check!("only after", titles("").len() == 29);
         press(mtm, 6, "z", command);
 
@@ -4122,6 +4365,7 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the wheel selects what comes under the mouse", is(&under()) && !is("nota 1"));
     roll(120.0);
     check!("and goes on", is(&under()));
+    press(mtm, 51, "\u{7f}", none);
     press(mtm, 51, "\u{7f}", command);
     check!("a clip that has just come there is not deleted", titles("").len() == 30);
     roll(120.0);
@@ -4130,7 +4374,7 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     roll(60.0);
     check!("a new one does", is(&under()));
     pause();
-    press(mtm, 51, "\u{7f}", command);
+    press(mtm, 51, "\u{7f}", none);
     check!("after a while it is deleted", titles("").len() == 29);
     press(mtm, 6, "z", command);
 

@@ -30,8 +30,8 @@ use objc2_app_kit::{
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
     NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification,
-    NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
-    NSString, NSURL, ns_string,
+    NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
+    NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -206,6 +206,8 @@ const STRIDE: f64 = 10.0;
 const SAME_TURN: f64 = 0.15;
 /// Seconds that it takes to see which clip has come under a mouse that stands still.
 const SEEN_AFTER: f64 = 0.25;
+/// Seconds without a ⌫ before the next one can delete a clip, once the search is empty.
+const EMPTIED_PAUSE: f64 = 0.7;
 /// Seconds that a picture stays large without the mouse, which may only be on its
 /// way from the list to the preview.
 const LINGER: f64 = 0.25;
@@ -450,6 +452,11 @@ pub struct Ivars {
     /// The user is still writing a search: the selected clip, if any, is there because the
     /// search found it, and not because they went to it.
     found: Cell<bool>,
+    /// The list is for a search with some text.
+    searching: Cell<bool>,
+    /// When the search was emptied, or ⌫ was last pressed on after that. None once it has
+    /// been about clips.
+    emptied: Cell<Option<f64>>,
     /// What was in the search at the last thing that can be undone, or undone.
     typed: RefCell<String>,
     /// What is being dragged and no row has given yet, until the drag begins.
@@ -835,6 +842,8 @@ impl Panel {
             mouse: Cell::default(),
             chosen: RefCell::default(),
             found: Cell::new(false),
+            searching: Cell::new(false),
+            emptied: Cell::new(None),
             typed: RefCell::default(),
             held: Cell::new(None),
             also_dragged: RefCell::default(),
@@ -1174,6 +1183,12 @@ impl Panel {
     fn load(&self) {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
+        // Every change of the text comes here, whatever made it.
+        if v.searching.replace(!typed.is_empty()) && typed.is_empty() {
+            // The clock of the events. A pause that has begun only gets longer.
+            let now = NSProcessInfo::processInfo().systemUptime();
+            v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
+        }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
@@ -2187,6 +2202,9 @@ impl Panel {
         self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
         let editor = editor(name.as_deref().unwrap_or(&v.search));
+        // ⌫ and the forward delete of full keyboards. What is being composed is text too.
+        let erases = matches!(code, 51 | 117);
+        let about_text = erases && self.still_erasing_text(event);
         // Never interfere with accents and Asian input methods while composing.
         if editor.as_ref().is_some_and(|e| {
             let marked: bool = unsafe { msg_send![&**e, hasMarkedText] };
@@ -2207,8 +2225,12 @@ impl Panel {
         let control = flags.contains(NSEventModifierFlags::Control);
         let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
+        // ⌫ alone, also when the modifiers of the shortcut are still down, is for clips
+        // once there is no text left.
+        let for_clips =
+            erases && v.search.stringValue().is_empty() && system::to_carbon(self.not_held(event.modifierFlags())) == 0;
         // One press is one clip deleted or pinned, however long it is.
-        if command && event.isARepeat() && (code == 51 || letter(event) == "p") {
+        if event.isARepeat() && (for_clips || command && (code == 51 || letter(event) == "p")) {
             return true;
         }
         let undo = command && !shift && letter(event) == "z";
@@ -2245,6 +2267,11 @@ impl Panel {
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
+            51 | 117 if for_clips => {
+                if !about_text {
+                    self.delete();
+                }
+            }
             // Whoever is still writing means the text, as everywhere else on the Mac.
             51 if command && v.found.get() => {
                 if let Some(e) = editor {
@@ -2268,6 +2295,20 @@ impl Panel {
             v.held.set(held);
         }
         true
+    }
+
+    /// Whether this ⌫ is still about the text of the search. Whoever empties it with many
+    /// presses, or a long one, does not stop at the last letter, and a mouse that is only
+    /// bumped selects a clip meanwhile. So the ones that follow do nothing, until a pause.
+    fn still_erasing_text(&self, event: &NSEvent) -> bool {
+        let v = self.ivars();
+        let now = event.timestamp();
+        let goes_on = v.emptied.get().is_some_and(|last| event.isARepeat() || now - last < EMPTIED_PAUSE);
+        let about_text = goes_on || !v.search.stringValue().is_empty();
+        // Keys pressed before the search was emptied may arrive after.
+        let last = v.emptied.get().map_or(now, |last| last.max(now));
+        v.emptied.set(about_text.then_some(last));
+        about_text
     }
 
     /// `key` was pressed with Command, or else with Control.
