@@ -39,6 +39,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Search by day.** The magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
 - **Search** that ignores case and accents.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
+- **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **Pause.** For 15 minutes, for an hour, until tomorrow morning or until you resume. When the time is up, it starts saving again by itself.
@@ -74,6 +75,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | ⌘↩ or ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
+| ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
 | ⌘P | Pin or unpin |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |

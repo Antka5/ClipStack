@@ -13,12 +13,12 @@ use objc2_app_kit::{
     NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
     NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
     NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
-    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTextView,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -218,6 +218,33 @@ pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Reta
     l.setTextColor(Some(color));
     l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     l
+}
+
+/// How high a text comes out in a given width. Of a long one, only the beginning.
+pub fn text_height(mtm: MainThreadMarker, s: &str, font: &NSFont, width: f64) -> f64 {
+    let sample = NSString::from_str(text::prefix(s, 1500));
+    let measure = NSTextField::wrappingLabelWithString(&sample, mtm);
+    measure.setFont(Some(font));
+    measure.sizeThatFits(NSSize::new(width, 10_000.0)).height + 4.0
+}
+
+/// What the usual keys do to a text, with Command. There is no Edit menu to do it
+/// while another app is active. False for all the others.
+pub fn edit_key(text: &NSTextView, key: &str, shift: bool) -> bool {
+    let undo = || text.undoManager();
+    // SAFETY: standard editing actions of NSText.
+    unsafe {
+        match (key, shift) {
+            ("a", false) => text.setSelectedRange(NSRange::new(0, text.string().length())),
+            ("c", false) => text.copy(None),
+            ("v", _) => text.pasteAsPlainText(None),
+            ("x", false) => text.cut(None),
+            ("z", false) => undo().filter(|u| u.canUndo()).map_or((), |u| u.undo()),
+            ("z", true) => undo().filter(|u| u.canRedo()).map_or((), |u| u.redo()),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) -> String {

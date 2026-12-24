@@ -81,6 +81,16 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",
 
+    // Edit, in the menu above and in the preview, and the window it opens. The note is
+    // there for formatted texts. The question comes before closing it with changes.
+    edit: "Edit…",
+    edit_text: "Edit Text",
+    edit_note: "If you change it, the text loses its formatting.",
+    save_text: "Save",
+    discard_question: "Discard your changes?",
+    discard: "Discard",
+    keep_editing: "Keep Editing",
+
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     open_history: "Open history",
     clear_history: "Clear history…",

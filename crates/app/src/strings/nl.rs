@@ -64,6 +64,14 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Bewaar nooit uit {app}"),
     delete: "Verwijder",
 
+    edit: "Wijzig…",
+    edit_text: "Wijzig tekst",
+    edit_note: "Als je de tekst wijzigt, gaat de opmaak verloren.",
+    save_text: "Bewaar",
+    discard_question: "Wijzigingen niet bewaren?",
+    discard: "Niet bewaren",
+    keep_editing: "Ga door",
+
     open_history: "Open geschiedenis",
     clear_history: "Wis geschiedenis…",
     about_copylatch: "Over Copylatch",
