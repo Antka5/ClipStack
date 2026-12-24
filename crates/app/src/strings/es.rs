@@ -1,4 +1,4 @@
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 pub const STRINGS: Strings = Strings {
     decimal_comma: true,
@@ -68,6 +68,7 @@ pub const STRINGS: Strings = Strings {
     cancel: "Cancelar",
 
     general: "General",
+    appearance: "Aspecto",
     history: "Historial",
     privacy: "Privacidad",
     about: "Información",
@@ -117,6 +118,24 @@ pub const STRINGS: Strings = Strings {
         glass: "Cristal",
         bubble: "Burbuja",
         duet: "Dueto",
+    },
+
+    theme: "Tema",
+    as_mac: "Como el Mac",
+    light: "Claro",
+    dark: "Oscuro",
+    color: "Color",
+    lines: "Líneas por elemento",
+    text_size: "Tamaño del texto",
+    tints: TintNames {
+        blue: "Azul",
+        purple: "Morado",
+        pink: "Rosa",
+        red: "Rojo",
+        orange: "Naranja",
+        yellow: "Amarillo",
+        green: "Verde",
+        graphite: "Grafito",
     },
 
     also_save: "Guardar también",

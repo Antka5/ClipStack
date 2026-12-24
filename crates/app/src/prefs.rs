@@ -1,22 +1,23 @@
 //! The settings window. Like the panel, it exists only while it is open.
 
 use crate::app::{app, ask_for_notifications};
+use crate::panel::{MARGIN, RADIUS, WIDTH};
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
-use crate::views::{self, rect};
-use clipstack_core::{Arrangement, Hotkey, PanelPosition, Settings, settings::modifier};
+use crate::views::{self, ClipCell, Sizes, rect};
+use clipstack_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont, NSGridCellPlacement,
-    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
-    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle,
-    NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWorkspace,
+    NSAlert, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont,
+    NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
+    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController,
+    NSTabViewControllerTabStyle, NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
@@ -69,6 +70,10 @@ enum Field {
     SoundName,
     Notify,
     Login,
+    Theme,
+    Tint,
+    Lines,
+    TextSize,
     TextDays,
     ImageDays,
     FileDays,
@@ -79,7 +84,7 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 15] = [
+    const ALL: [Field; 19] = [
         Field::Language,
         Field::Position,
         Field::Paste,
@@ -88,6 +93,10 @@ impl Field {
         Field::SoundName,
         Field::Notify,
         Field::Login,
+        Field::Theme,
+        Field::Tint,
+        Field::Lines,
+        Field::TextSize,
         Field::TextDays,
         Field::ImageDays,
         Field::FileDays,
@@ -225,6 +234,9 @@ pub struct Ivars {
     paste_status: Retained<NSStackView>,
     /// Which sound to play, enabled only when there is one to play.
     sounds: OnceCell<Retained<NSPopUpButton>>,
+    /// A piece of the panel, to see how it will look.
+    sample: Retained<NSVisualEffectView>,
+    sample_height: Retained<NSLayoutConstraint>,
     apps: RefCell<Vec<String>>,
     _tabs: OnceCell<Retained<NSTabViewController>>,
 }
@@ -324,8 +336,12 @@ impl Prefs {
             w.setReleasedWhenClosed(false);
             w
         };
+        let sample = NSVisualEffectView::new(mtm);
+        let sample_height = sample.heightAnchor().constraintEqualToConstant(0.0);
         let this = Self::alloc(mtm).set_ivars(Ivars {
             window,
+            sample,
+            sample_height,
             ignored: NSTableView::new(mtm),
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
             places: OnceCell::new(),
@@ -398,28 +414,73 @@ impl Prefs {
         if let Some(sounds) = v.sounds.get() {
             sounds.setEnabled(s.sound);
         }
-        self.fit_general();
+        self.show_sample();
+        self.fit(0);
+        self.fit(1);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
     }
 
-    /// The first page grows when it has a permission to explain.
-    fn fit_general(&self) {
+    /// Some pages change height: the first one when it has a permission to
+    /// explain, the second one with the lines of its sample.
+    fn fit(&self, page: usize) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let general = tabs.tabViewItems().firstObject().and_then(|i| i.viewController(self.mtm()));
-        let Some(controller) = general else { return };
+        let item = tabs.tabViewItems().iter().nth(page);
+        let Some(controller) = item.and_then(|i| i.viewController(self.mtm())) else { return };
         // The page itself would answer with the height the window has now.
-        let Some(content) = controller.view().subviews().firstObject() else { return };
-        content.layoutSubtreeIfNeeded();
-        let size = NSSize::new(PAGE_WIDTH, content.fittingSize().height + 2.0 * PAGE_MARGIN);
+        let contents = controller.view().subviews();
+        let heights = contents.iter().map(|c| {
+            c.layoutSubtreeIfNeeded();
+            c.fittingSize().height + PAGE_MARGIN
+        });
+        let size = NSSize::new(PAGE_WIDTH, heights.sum::<f64>() + PAGE_MARGIN);
         if size.height == controller.preferredContentSize().height {
             return;
         }
         controller.setPreferredContentSize(size);
         // The tabs follow this size only when switching page.
-        if tabs.selectedTabViewItemIndex() == 0 {
+        if tabs.selectedTabViewItemIndex() == page as NSInteger {
             self.ivars().window.setContentSize(size);
         }
+    }
+
+    /// Two made-up clips, as the panel would show them now.
+    fn show_sample(&self) {
+        let mtm = self.mtm();
+        let v = self.ivars();
+        let (sizes, now) = (Sizes::chosen(), system::now());
+        let clip = |kind, title: &str, app: &str| Clip {
+            id: 0,
+            kind,
+            title: title.into(),
+            app_id: None,
+            app_name: Some(app.into()),
+            source_url: None,
+            first_at: now,
+            last_at: now,
+            copies: 1,
+            pinned: false,
+            bytes: 0,
+            size: None,
+        };
+        let ours = NSApplication::sharedApplication(mtm).applicationIconImage().and_then(|i| views::shrink(&i, 24.0));
+        for old in v.sample.subviews().iter() {
+            old.removeFromSuperview();
+        }
+        // From the bottom, where the coordinates begin.
+        let clips = [
+            (clip(Kind::Link, REPOSITORY, "Safari"), views::app_icon("com.apple.Safari", 24.0)),
+            (clip(Kind::Text, tr().move_note, "ClipStack"), ours),
+        ];
+        for (i, (clip, icon)) in clips.iter().enumerate() {
+            let cell = ClipCell::new(mtm, sizes);
+            cell.show(WIDTH - 2.0 * MARGIN, clip, icon.as_deref(), false, Some(clips.len() - i), now);
+            cell.setFrameOrigin(NSPoint::new(MARGIN, MARGIN + i as f64 * sizes.row));
+            let selected = i + 1 == clips.len();
+            cell.setBackgroundStyle(if selected { NSBackgroundStyle::Emphasized } else { NSBackgroundStyle::Normal });
+            v.sample.addSubview(&cell);
+        }
+        v.sample_height.setConstant(clips.len() as f64 * sizes.row + 2.0 * MARGIN);
     }
 
     fn build(&self) {
@@ -428,6 +489,7 @@ impl Prefs {
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
         for (name, icon, page) in [
             (tr().general, "gearshape", self.general()),
+            (tr().appearance, "paintpalette", self.appearance()),
             (tr().history, "clock.arrow.circlepath", self.history()),
             (tr().privacy, "hand.raised", self.privacy()),
             (tr().about, "info.circle", self.about()),
@@ -509,6 +571,33 @@ impl Prefs {
         ])
     }
 
+    fn appearance(&self) -> Retained<NSView> {
+        let (t, v, look) = (tr(), self.ivars(), app().look());
+        let theme = self.popup(Field::Theme, &[t.as_mac, t.light, t.dark].map(String::from), look.theme as usize);
+        let c = &t.tints;
+        let names = [t.as_mac, c.blue, c.purple, c.pink, c.red, c.orange, c.yellow, c.green, c.graphite];
+        let color = self.popup(Field::Tint, &names.map(String::from), look.tint as usize);
+        for (i, tint) in Tint::ALL.into_iter().enumerate() {
+            if let Some(item) = color.itemAtIndex(i as NSInteger) {
+                item.setImage(Some(&views::dot(tint)));
+            }
+        }
+        let numbers = |field, all: &[u32], unit: &str, current: u32| {
+            let names: Vec<String> = all.iter().map(|n| format!("{n}{unit}")).collect();
+            self.popup(field, &names, all.iter().position(|n| *n == current).unwrap_or(0))
+        };
+        let lines = numbers(Field::Lines, &Look::LINES, "", look.lines);
+        let size = numbers(Field::TextSize, &Look::TEXT_SIZES, "%", look.text_size);
+        let form = self.form(&[(t.theme, &theme), (t.color, &color), (t.lines, &lines), (t.text_size, &size)]);
+
+        v.sample.setMaterial(NSVisualEffectMaterial::Popover);
+        v.sample.setState(NSVisualEffectState::Active);
+        v.sample.setMaskImage(Some(&views::corner_mask(RADIUS)));
+        v.sample.widthAnchor().constraintEqualToConstant(WIDTH).setActive(true);
+        v.sample_height.setActive(true);
+        self.wrap(&[&form, &v.sample])
+    }
+
     fn history(&self) -> Retained<NSView> {
         let s = app().settings();
         let days = |field, current: u32| {
@@ -586,13 +675,17 @@ impl Prefs {
         for v in [&*version as &NSView, &daily] {
             stack.setCustomSpacing_afterView(16.0, v);
         }
-        self.wrap(&stack)
+        self.wrap(&[&stack])
     }
 
     // MARK: Controls
 
-    /// A two-column form: names on the left, controls on the right.
     fn page(&self, rows: &[(&str, &NSView)]) -> Retained<NSView> {
+        self.wrap(&[&self.form(rows)])
+    }
+
+    /// Two columns: names on the left, controls on the right.
+    fn form(&self, rows: &[(&str, &NSView)]) -> Retained<NSGridView> {
         let mtm = self.mtm();
         let cells: Vec<Retained<NSArray<NSView>>> = rows
             .iter()
@@ -613,20 +706,22 @@ impl Prefs {
                 grid.rowAtIndex(i as NSInteger).setRowAlignment(NSGridRowAlignment::None);
             }
         }
-        self.wrap(&grid)
+        grid
     }
 
-    /// Centers the content on a page of fixed width.
-    fn wrap(&self, content: &NSView) -> Retained<NSView> {
+    /// Centers the contents, one under the other, on a page of fixed width.
+    fn wrap(&self, contents: &[&NSView]) -> Retained<NSView> {
         let page = NSView::new(self.mtm());
-        page.addSubview(content);
-        content.setTranslatesAutoresizingMaskIntoConstraints(false);
-        let constraints = [
-            page.widthAnchor().constraintEqualToConstant(PAGE_WIDTH),
-            content.centerXAnchor().constraintEqualToAnchor(&page.centerXAnchor()),
-            content.topAnchor().constraintEqualToAnchor_constant(&page.topAnchor(), PAGE_MARGIN),
-            page.bottomAnchor().constraintEqualToAnchor_constant(&content.bottomAnchor(), PAGE_MARGIN),
-        ];
+        let mut constraints = vec![page.widthAnchor().constraintEqualToConstant(PAGE_WIDTH)];
+        let mut above = page.topAnchor();
+        for c in contents {
+            page.addSubview(c);
+            c.setTranslatesAutoresizingMaskIntoConstraints(false);
+            constraints.push(c.centerXAnchor().constraintEqualToAnchor(&page.centerXAnchor()));
+            constraints.push(c.topAnchor().constraintEqualToAnchor_constant(&above, PAGE_MARGIN));
+            above = c.bottomAnchor();
+        }
+        constraints.push(page.bottomAnchor().constraintEqualToAnchor_constant(&above, PAGE_MARGIN));
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints));
         page
     }
@@ -739,6 +834,10 @@ impl Prefs {
                 }
             }
             Field::Login => return self.set_login(on, control),
+            Field::Theme => s.look.theme = Theme::ALL[index.min(Theme::ALL.len() - 1)],
+            Field::Tint => s.look.tint = Tint::ALL[index.min(Tint::ALL.len() - 1)],
+            Field::Lines => s.look.lines = Look::LINES[index.min(Look::LINES.len() - 1)],
+            Field::TextSize => s.look.text_size = Look::TEXT_SIZES[index.min(Look::TEXT_SIZES.len() - 1)],
             Field::TextDays => s.text_days = DAYS[index.min(DAYS.len() - 1)],
             Field::ImageDays => s.image_days = DAYS[index.min(DAYS.len() - 1)],
             Field::FileDays => s.file_days = DAYS[index.min(DAYS.len() - 1)],
@@ -877,7 +976,22 @@ impl Prefs {
         v.permission.setStringValue(&NSString::from_str(tr().may_not_paste));
         v.allow.setHidden(false);
         v.hint.setHidden(false);
-        self.fit_general();
+        self.fit(0);
+    }
+
+    /// Chooses from the menus of the page with the look.
+    #[cfg(feature = "self-test")]
+    pub fn choose_look(&self, theme: usize, tint: usize, lines: usize, text_size: usize) {
+        for (field, index) in
+            [(Field::Theme, theme), (Field::Tint, tint), (Field::Lines, lines), (Field::TextSize, text_size)]
+        {
+            self.change(&self.popup(field, &vec![String::new(); index + 1], index));
+        }
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn sample(&self) -> Retained<NSView> {
+        Retained::into_super(self.ivars().sample.clone())
     }
 
     /// 0 is "automatic".

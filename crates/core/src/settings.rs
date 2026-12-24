@@ -35,6 +35,72 @@ pub struct Arrangement {
     pub height: Option<u32>,
 }
 
+/// Light or dark, for every window. Saved as a number, so the order must not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    /// Whatever the Mac does.
+    #[default]
+    Mac,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Mac, Theme::Light, Theme::Dark];
+}
+
+/// The color of what is selected in the panel, saved in the same way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tint {
+    #[default]
+    Mac,
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Graphite,
+}
+
+impl Tint {
+    pub const ALL: [Tint; 9] = [
+        Tint::Mac,
+        Tint::Blue,
+        Tint::Purple,
+        Tint::Pink,
+        Tint::Red,
+        Tint::Orange,
+        Tint::Yellow,
+        Tint::Green,
+        Tint::Graphite,
+    ];
+}
+
+/// How the user wants the panel to look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub theme: Theme,
+    pub tint: Tint,
+    /// For each clip: 1 is only its text, 2 adds where it comes from and 3 gives
+    /// the text one more.
+    pub lines: u32,
+    /// Percent of the usual size.
+    pub text_size: u32,
+}
+
+impl Look {
+    pub const LINES: [u32; 3] = [1, 2, 3];
+    pub const TEXT_SIZES: [u32; 5] = [90, 100, 115, 130, 150];
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { theme: Theme::Mac, tint: Tint::Mac, lines: 2, text_size: 100 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub hotkey: Hotkey,
@@ -43,6 +109,7 @@ pub struct Settings {
     pub position: PanelPosition,
     /// Wins over `position`.
     pub panel: Arrangement,
+    pub look: Look,
     pub sound: bool,
     /// Which one: the app knows the names.
     pub sound_name: String,
@@ -74,6 +141,7 @@ impl Default for Settings {
             paste_directly: false,
             position: PanelPosition::Cursor,
             panel: Arrangement::default(),
+            look: Look::default(),
             sound: false,
             sound_name: "pop".into(),
             notify: false,
@@ -112,6 +180,10 @@ impl Settings {
             ("panel_spot", self.panel.spot.map(|(x, y)| format!("{x},{y}")).unwrap_or_default()),
             ("panel_width", maybe(self.panel.width)),
             ("panel_height", maybe(self.panel.height)),
+            ("theme", (self.look.theme as u32).to_string()),
+            ("tint", (self.look.tint as u32).to_string()),
+            ("lines", self.look.lines.to_string()),
+            ("text_size", self.look.text_size.to_string()),
             ("sound", b(self.sound)),
             ("sound_name", self.sound_name.clone()),
             ("notify", b(self.notify)),
@@ -139,6 +211,7 @@ impl Settings {
         };
         let maybe = |k: &str| map.get(k).and_then(|v| v.parse().ok());
         let number = |k: &str, or: u32| maybe(k).unwrap_or(or);
+        let among = |k: &str, all: &[u32], or: u32| maybe(k).filter(|n| all.contains(n)).unwrap_or(or);
         let pair = |k: &str| {
             let (a, b) = map.get(k)?.split_once(',')?;
             Some((a.parse().ok()?, b.parse().ok()?))
@@ -152,6 +225,12 @@ impl Settings {
                 _ => PanelPosition::Cursor,
             },
             panel: Arrangement { spot: pair("panel_spot"), width: maybe("panel_width"), height: maybe("panel_height") },
+            look: Look {
+                theme: Theme::ALL.get(number("theme", 0) as usize).copied().unwrap_or_default(),
+                tint: Tint::ALL.get(number("tint", 0) as usize).copied().unwrap_or_default(),
+                lines: among("lines", &Look::LINES, d.look.lines),
+                text_size: among("text_size", &Look::TEXT_SIZES, d.look.text_size),
+            },
             sound: flag("sound", d.sound),
             sound_name: map.get("sound_name").cloned().unwrap_or(d.sound_name),
             notify: flag("notify", d.notify),
@@ -187,6 +266,7 @@ mod tests {
             hotkey: Hotkey { key_code: 9, modifiers: modifier::CONTROL },
             position: PanelPosition::Center,
             panel: Arrangement { spot: Some((250_000, 1_000)), width: Some(640), height: None },
+            look: Look { theme: Theme::Dark, tint: Tint::Graphite, lines: 3, text_size: 130 },
             sound: true,
             sound_name: "drop".into(),
             paste_directly: true,
@@ -216,9 +296,22 @@ mod tests {
             ("panel_spot", "12,"),
             ("panel_width", "wide"),
             ("panel_height", "-1"),
+            ("theme", "3"),
+            ("tint", "pink"),
+            ("lines", "0"),
+            ("text_size", "1000"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
         assert_eq!(Settings::from_pairs(&bad.into()), Settings::default());
+    }
+
+    #[test]
+    fn every_look_is_kept() {
+        for (i, tint) in Tint::ALL.into_iter().enumerate() {
+            let theme = Theme::ALL[i % Theme::ALL.len()];
+            let s = Settings { look: Look { theme, tint, ..Look::default() }, ..Default::default() };
+            assert_eq!(Settings::from_pairs(&map(&s)).look, s.look);
+        }
     }
 
     #[test]

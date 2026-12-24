@@ -89,6 +89,7 @@ pub struct Strings {
     pub cancel: &'static str,
 
     pub general: &'static str,
+    pub appearance: &'static str,
     pub history: &'static str,
     pub privacy: &'static str,
     pub about: &'static str,
@@ -120,6 +121,15 @@ pub struct Strings {
     pub open_at_login: &'static str,
     pub change_refused: &'static str,
     pub sounds: SoundNames,
+
+    pub theme: &'static str,
+    pub as_mac: &'static str,
+    pub light: &'static str,
+    pub dark: &'static str,
+    pub color: &'static str,
+    pub lines: &'static str,
+    pub text_size: &'static str,
+    pub tints: TintNames,
 
     pub also_save: &'static str,
     pub keep_text: &'static str,
@@ -188,6 +198,17 @@ pub struct SoundNames {
     pub glass: &'static str,
     pub bubble: &'static str,
     pub duet: &'static str,
+}
+
+pub struct TintNames {
+    pub blue: &'static str,
+    pub purple: &'static str,
+    pub pink: &'static str,
+    pub red: &'static str,
+    pub orange: &'static str,
+    pub yellow: &'static str,
+    pub green: &'static str,
+    pub graphite: &'static str,
 }
 
 /// In the order of the menu, which is alphabetical.

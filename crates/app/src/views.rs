@@ -4,17 +4,17 @@ use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
 use block2::{RcBlock, StackBlock};
-use clipstack_core::{Clip, Kind, text};
+use clipstack_core::{Clip, Kind, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
-    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont,
-    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
-    NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView,
-    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
+    NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
+    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
+    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
@@ -23,11 +23,60 @@ use objc2_foundation::{
 use std::cell::Cell;
 use std::ptr::NonNull;
 
-pub const ROW_HEIGHT: f64 = 44.0;
-pub const HEADER_HEIGHT: f64 = 26.0;
-
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+// MARK: Look
+
+/// The room that things take in the list, as the user chose. With two lines for
+/// each clip and the usual text, a row is 44 points high.
+#[derive(Clone, Copy)]
+pub struct Sizes {
+    pub row: f64,
+    pub header: f64,
+    /// Compared with the usual text.
+    pub scale: f64,
+    lines: u32,
+    /// The text of a clip, on one line and on all that it can have.
+    title: f64,
+    tallest: f64,
+    /// Where it comes from.
+    detail: f64,
+}
+
+impl Sizes {
+    pub fn chosen() -> Sizes {
+        let look = app().look();
+        let scale = f64::from(look.text_size) / 100.0;
+        let of = |usual: f64| (usual * scale).ceil();
+        let (title, detail) = (of(17.0), of(15.0));
+        let tallest = if look.lines > 2 { title + of(16.0) } else { title };
+        let row = if look.lines == 1 { title + 11.0 } else { tallest + detail + 12.0 };
+        Sizes { row, header: detail + 11.0, scale, lines: look.lines, title, tallest, detail }
+    }
+}
+
+/// The color of what is selected. White is readable on all of them but yellow.
+pub fn color(tint: Tint) -> Retained<NSColor> {
+    let [r, g, b] = match tint {
+        Tint::Mac => return NSColor::controlAccentColor(),
+        Tint::Blue => [0x00, 0x7A, 0xFF],
+        Tint::Purple => [0x95, 0x3D, 0x96],
+        Tint::Pink => [0xD9, 0x3B, 0x86],
+        Tint::Red => [0xE0, 0x38, 0x3E],
+        Tint::Orange => [0xD9, 0x6B, 0x0A],
+        Tint::Yellow => [0xFF, 0xC7, 0x26],
+        Tint::Green => [0x43, 0x93, 0x2A],
+        Tint::Graphite => [0x70, 0x70, 0x75],
+    }
+    .map(|c| f64::from(c) / 255.0);
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+}
+
+/// The color of the text over it.
+pub fn color_over(tint: Tint) -> Retained<NSColor> {
+    if tint == Tint::Yellow { NSColor::blackColor() } else { NSColor::alternateSelectedControlTextColor() }
 }
 
 // MARK: Drawing
@@ -82,6 +131,15 @@ pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
     }
 }
 
+/// A sample of a color, for the menus.
+pub fn dot(tint: Tint) -> Retained<NSImage> {
+    // Wider than the dot, or it would touch the name.
+    drawn(NSSize::new(17.0, 12.0), move |_| {
+        color(tint).set();
+        NSBezierPath::bezierPathWithOvalInRect(rect(0.0, 0.0, 12.0, 12.0)).fill();
+    })
+}
+
 /// Stretchable mask giving a translucent window round corners.
 pub fn corner_mask(radius: f64) -> Retained<NSImage> {
     let side = radius * 2.0 + 1.0;
@@ -111,6 +169,13 @@ pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
     let small = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
     small.addRepresentation(&bitmap);
     Some(small)
+}
+
+/// The icon of an app, if it is installed.
+pub fn app_icon(id: &str, side: f64) -> Option<Retained<NSImage>> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let path = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?.path()?;
+    shrink(&workspace.iconForFile(&path), side)
 }
 
 pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
@@ -301,7 +366,7 @@ impl IconButton {
     pub fn set_active(&self, on: bool) {
         self.ivars().active.set(on);
         // On glass, white has to be stronger than black to stand out as much.
-        let color = if on { NSColor::controlAccentColor() } else { ink(0.9, 1.0) };
+        let color = if on { self::color(app().look().tint) } else { ink(0.9, 1.0) };
         self.setContentTintColor(Some(&color));
         self.restyle(0.0);
     }
@@ -383,7 +448,14 @@ pub fn icon_button(
 
 // MARK: List
 
+/// The most that one part of a row can draw, in square points. Beyond 384 × 384
+/// pixels macOS turns to the GPU: 70 MB more while the panel is open.
+const MAX_DRAWN: f64 = 36_000.0;
+
 pub struct CellIvars {
+    sizes: Sizes,
+    /// A picture takes more room than an icon.
+    wide: Cell<bool>,
     icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
     subtitle: Retained<NSTextField>,
@@ -407,7 +479,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
             let v = self.ivars();
             if style == NSBackgroundStyle::Emphasized {
-                let on = NSColor::alternateSelectedControlTextColor();
+                let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
                 v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
                 v.key.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
@@ -420,67 +492,90 @@ define_class!(
         }
 
         /// The selection is the color of a layer. Drawing it would take a bitmap as
-        /// large as the row, and macOS makes the wide ones with the GPU: 70 MB more
-        /// while the panel is open.
+        /// large as the row, and in a wide panel that is more than `MAX_DRAWN`.
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            let Some(layer) = self.layer() else { return };
             let paint = StackBlock::new(|| {
                 let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
-                let color = selected.then(|| NSColor::controlAccentColor().CGColor());
-                // SAFETY: two properties of CALayer, with their types.
-                unsafe {
-                    let _: () = msg_send![&*layer, setBackgroundColor: color.as_deref()];
-                    let _: () = msg_send![&*layer, setCornerRadius: 8.0f64];
-                }
+                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 8.0);
             });
             // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _: NSSize) { self.arrange() }
     }
 );
 
 impl ClipCell {
-    pub fn new(mtm: MainThreadMarker) -> Retained<ClipCell> {
+    pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-        let title = label(mtm, "", 13.0, &NSColor::labelColor());
+        let title = label(mtm, "", 0.0, &NSColor::labelColor());
         // SAFETY: AppKit font weight constant.
-        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium })));
-        let subtitle = label(mtm, "", 11.0, &NSColor::secondaryLabelColor());
-        let key = label(mtm, "", 11.0, &NSColor::tertiaryLabelColor());
-        key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { icon, title, subtitle, key });
-        // SAFETY: NSView's designated initializer.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, ROW_HEIGHT)] };
-        let v = this.ivars();
-        this.addSubview(&v.icon);
-        for l in [&v.title, &v.subtitle, &v.key] {
-            l.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-            this.addSubview(l);
+        let medium = unsafe { NSFontWeightMedium };
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0 * sizes.scale, medium)));
+        if sizes.lines > 2 {
+            title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+            title.setMaximumNumberOfLines(2);
+            if let Some(cell) = title.cell() {
+                cell.setTruncatesLastVisibleLine(true);
+            }
         }
-        v.key.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+        let subtitle = label(mtm, "", 11.0 * sizes.scale, &NSColor::secondaryLabelColor());
+        subtitle.setHidden(sizes.lines == 1);
+        let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
+        key.setAlignment(NSTextAlignment::Right);
+        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
+        let v = this.ivars();
+        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.key] {
+            this.addSubview(part);
+        }
         this
     }
 
     pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
         let v = self.ivars();
-        // Before its contents, which follow the width from here on.
-        self.setFrameSize(NSSize::new(width, ROW_HEIGHT));
+        v.wide.set(wide);
         v.icon.setImage(picture);
-        let icon = if wide { rect(10.0, 4.0, 64.0, 36.0) } else { rect(10.0, 7.0, 24.0, 30.0) };
-        v.icon.setFrame(icon);
-        let x = 10.0 + icon.size.width + 10.0;
-        let title = clip_title(clip);
-        v.title.setStringValue(&NSString::from_str(&title));
+        v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
-        v.title.setFrame(rect(x, 22.0, width - x - 44.0, 17.0));
-        v.subtitle.setFrame(rect(x, 6.0, width - x - 44.0, 15.0));
         v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
-        v.key.setFrame(rect(width - 42.0, 14.0, 32.0, 15.0));
+        self.setFrameSize(NSSize::new(width, v.sizes.row));
+        self.arrange();
+    }
+
+    /// Puts every part in its place, whatever the width.
+    fn arrange(&self) {
+        let v = self.ivars();
+        let (s, width) = (&v.sizes, self.frame().size.width);
+        let centered = |height: f64| ((s.row - height) / 2.0).floor();
+        let tall = s.row - 8.0;
+        let icon = match (v.wide.get(), s.lines) {
+            (true, _) => NSSize::new((tall * 16.0 / 9.0).min(64.0), tall),
+            (false, 1) => NSSize::new(18.0, 18.0),
+            (false, _) => NSSize::new(24.0, 30.0),
+        };
+        v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
+
+        let x = 10.0 + icon.width + 10.0;
+        // In a very wide panel a text stops before the end of the row. macOS draws it
+        // with some room around: 10 points in height, three times the font in width.
+        let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
+        let room = (width - x - 44.0).clamp(0.0, widest);
+        // A text that fits on one line stays close to what is under it.
+        let title = v.title.sizeThatFits(NSSize::new(room, 1000.0)).height.ceil().clamp(s.title, s.tallest);
+        let below = if s.lines == 1 { 0.0 } else { s.detail };
+        let bottom = centered(title + below);
+        v.subtitle.setFrame(rect(x, bottom, room, s.detail));
+        v.title.setFrame(rect(x, bottom + if s.lines == 1 { 0.0 } else { s.detail + 1.0 }, room, title));
+        v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
     }
 }
 

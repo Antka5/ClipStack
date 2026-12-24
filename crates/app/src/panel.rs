@@ -5,8 +5,8 @@ use crate::app::app;
 use crate::preview::{MAX_ROOM, Preview};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, HEADER_HEIGHT, HoverTable, IconButton, ROW_HEIGHT, rect};
-use clipstack_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings};
+use crate::views::{self, ClipCell, ClipRow, HoverTable, IconButton, Sizes, rect};
+use clipstack_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -29,7 +29,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 
 pub const WIDTH: f64 = 420.0;
-const MARGIN: f64 = 8.0;
+pub const MARGIN: f64 = 8.0;
 const MAX_LIST: f64 = 480.0;
 const MIN_LIST: f64 = 180.0;
 const TOP: f64 = 76.0;
@@ -38,8 +38,6 @@ const FOOTER: f64 = 32.0;
 const GAP: f64 = 6.0;
 /// At the right of the text in the footer.
 const BUTTONS: f64 = 112.0;
-/// The shortest list one can make by hand: a title and two clips.
-const SHORTEST: f64 = HEADER_HEIGHT + 2.0 * ROW_HEIGHT;
 pub const RADIUS: f64 = 14.0;
 
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
@@ -191,6 +189,7 @@ struct Opening {
 }
 
 pub struct Ivars {
+    sizes: Sizes,
     window: Retained<KeyPanel>,
     table: Retained<HoverTable>,
     search: Retained<NSSearchField>,
@@ -253,8 +252,8 @@ define_class!(
         #[unsafe(method(tableView:heightOfRow:))]
         fn height(&self, _: &NSTableView, row: NSInteger) -> f64 {
             match self.entry(row) {
-                Some(Entry::Header(_)) => HEADER_HEIGHT,
-                _ => ROW_HEIGHT,
+                Some(Entry::Header(_)) => self.ivars().sizes.header,
+                _ => self.ivars().sizes.row,
             }
         }
 
@@ -404,6 +403,7 @@ impl Panel {
         window.setMovableByWindowBackground(true);
         let soft = views::soft_text();
         let this = Self::alloc(mtm).set_ivars(Ivars {
+            sizes: Sizes::chosen(),
             window,
             table: HoverTable::new(mtm),
             search: NSSearchField::new(mtm),
@@ -442,7 +442,7 @@ impl Panel {
             .entries
             .borrow()
             .iter()
-            .map(|e| if matches!(e, Entry::Header(_)) { HEADER_HEIGHT } else { ROW_HEIGHT })
+            .map(|e| if matches!(e, Entry::Header(_)) { v.sizes.header } else { v.sizes.row })
             .sum();
         let list = content.clamp(MIN_LIST, MAX_LIST);
         let size = NSSize::new(WIDTH, TOP + list + FOOTER + MARGIN);
@@ -477,7 +477,6 @@ impl Panel {
             b.setButtonType(NSButtonType::PushOnPushOff);
             b.setBezelStyle(NSBezelStyle::AccessoryBar);
             b.setTag(i as NSInteger);
-            b.setState(if i == 0 { NSControlStateValueOn } else { NSControlStateValueOff });
             b.setRefusesFirstResponder(true);
             b.sizeToFit();
             let w = b.frame().size.width;
@@ -489,6 +488,7 @@ impl Panel {
             group.addSubview(&b);
             v.chips.borrow_mut().push(b);
         }
+        self.mark_filter();
 
         group.setFrame(rect((WIDTH - wide) / 2.0, size.height - 69.0, wide, 22.0));
         group.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin | Follow::ViewMinYMargin);
@@ -526,6 +526,8 @@ impl Panel {
         unsafe { t.setMenu(Some(&menu)) };
         scroll.setDocumentView(Some(t));
         page.addSubview(&scroll);
+        // Scroll bars that always show, as with a mouse, take some of the width.
+        t.sizeLastColumnToFit();
 
         v.empty.setAlignment(NSTextAlignment::Center);
         v.empty.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 10.0, WIDTH - 40.0, 20.0));
@@ -558,7 +560,9 @@ impl Panel {
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
         let least = footer.into_iter().fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
-        v.window.setMinSize(NSSize::new(least, TOP + SHORTEST + FOOTER + MARGIN));
+        // The shortest one can make by hand has a title and two clips.
+        let shortest = v.sizes.header + 2.0 * v.sizes.row;
+        v.window.setMinSize(NSSize::new(least, TOP + shortest + FOOTER + MARGIN));
         self.update_footer();
         self.update_empty();
         self.arrange();
@@ -650,6 +654,11 @@ impl Panel {
         self.start_over();
         crate::app::present(&v.window, true);
         v.window.makeFirstResponder(Some(&v.search));
+        let tint = app().look().tint;
+        let editor = v.search.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok());
+        if let Some(e) = editor.filter(|_| tint != Tint::Mac) {
+            e.setInsertionPointColor(Some(&views::color(tint)));
+        }
         v.known.set(v.window.frame());
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
@@ -768,11 +777,11 @@ impl Panel {
         let width = v.table.frame().size.width;
         match self.entry(row)? {
             Entry::Header(s) => {
-                let cell =
-                    NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, HEADER_HEIGHT));
-                let l = views::label(mtm, s.title(), 11.0, &NSColor::secondaryLabelColor());
-                l.setFrame(rect(10.0, 4.0, width - 20.0, 15.0));
-                l.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                let (height, scale) = (v.sizes.header, v.sizes.scale);
+                let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, height));
+                let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
+                // Short enough to never need all the width.
+                l.setFrame(rect(10.0, 4.0, width.min(WIDTH) - 20.0, height - 11.0));
                 cell.addSubview(&l);
                 Some(Retained::into_super(cell))
             }
@@ -781,7 +790,7 @@ impl Panel {
                 // SAFETY: only ClipCells are created with this identifier.
                 let reused = unsafe { v.table.makeViewWithIdentifier_owner(ns_string!("clip"), None) };
                 let cell = reused.and_then(|c| c.downcast::<ClipCell>().ok()).unwrap_or_else(|| {
-                    let c = ClipCell::new(mtm);
+                    let c = ClipCell::new(mtm, v.sizes);
                     c.setIdentifier(Some(ns_string!("clip")));
                     c
                 });
@@ -801,25 +810,20 @@ impl Panel {
 
     /// Icon of the source app, or of the file type for files.
     fn icon(&self, clip: &clipstack_core::Clip) -> Option<Retained<NSImage>> {
-        let workspace = NSWorkspace::sharedWorkspace();
         let key = match clip.kind {
             Kind::File => clip.title.rsplit_once('.').map_or("public.folder", |(_, ext)| ext).to_string(),
             _ => clip.app_id.clone().unwrap_or_default(),
         };
         let load = || -> Option<Retained<NSImage>> {
-            let full = if clip.kind == Kind::File {
-                // By type, not by path: looking at the file could make macOS ask
-                // for access to the user's folders.
-                #[allow(deprecated)]
-                workspace.iconForFileType(&NSString::from_str(&key))
-            } else {
-                match workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(&key)).and_then(|u| u.path())
-                {
-                    Some(path) => workspace.iconForFile(&path),
-                    None => views::symbol("doc.on.clipboard", "")?,
-                }
-            };
-            views::shrink(&full, 24.0)
+            if clip.kind != Kind::File {
+                let missing = || views::shrink(&*views::symbol("doc.on.clipboard", "")?, 24.0);
+                return views::app_icon(&key, 24.0).or_else(missing);
+            }
+            // By type, not by path: looking at the file could make macOS ask for
+            // access to the user's folders.
+            #[allow(deprecated)]
+            let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(&key));
+            views::shrink(&icon, 24.0)
         };
         self.ivars()
             .icons
@@ -924,10 +928,23 @@ impl Panel {
     pub fn set_filter(&self, index: usize) {
         let v = self.ivars();
         v.filter.set(index % FILTERS.len());
-        for (i, b) in v.chips.borrow().iter().enumerate() {
-            b.setState(if i == v.filter.get() { NSControlStateValueOn } else { NSControlStateValueOff });
-        }
+        self.mark_filter();
         self.search();
+    }
+
+    /// The filter in use has the same color as the selected clip. Only the one of
+    /// the Mac comes by itself.
+    fn mark_filter(&self) {
+        let tint = app().look().tint;
+        for (i, b) in self.ivars().chips.borrow().iter().enumerate() {
+            let on = i == self.ivars().filter.get();
+            b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+            if tint != Tint::Mac {
+                views::fill(b, on.then(|| views::color(tint)).as_deref(), 6.0);
+                b.setBordered(!on);
+                b.setContentTintColor(on.then(|| views::color_over(tint)).as_deref());
+            }
+        }
     }
 
     // MARK: Keyboard

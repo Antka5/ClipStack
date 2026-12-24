@@ -1,4 +1,4 @@
-use super::{SoundNames, Strings};
+use super::{SoundNames, Strings, TintNames};
 
 /// "1 element", "2 elementy", "5 elementów", but "12 elementów" and "22 elementy".
 fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
@@ -78,6 +78,7 @@ pub const STRINGS: Strings = Strings {
     cancel: "Anuluj",
 
     general: "Ogólne",
+    appearance: "Wygląd",
     history: "Historia",
     privacy: "Prywatność",
     about: "Informacje",
@@ -127,6 +128,24 @@ pub const STRINGS: Strings = Strings {
         glass: "Szkło",
         bubble: "Bąbelek",
         duet: "Duet",
+    },
+
+    theme: "Motyw",
+    as_mac: "Jak Mac",
+    light: "Jasny",
+    dark: "Ciemny",
+    color: "Kolor",
+    lines: "Wiersze na element",
+    text_size: "Rozmiar tekstu",
+    tints: TintNames {
+        blue: "Niebieski",
+        purple: "Fioletowy",
+        pink: "Różowy",
+        red: "Czerwony",
+        orange: "Pomarańczowy",
+        yellow: "Żółty",
+        green: "Zielony",
+        graphite: "Grafitowy",
     },
 
     also_save: "Zachowuj też",
