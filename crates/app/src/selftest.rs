@@ -4674,9 +4674,7 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
     let run = |id: i64, name: &str| {
         let action = actions(id).iter().find(|a| a.name().to_string() == name).expect("the action");
         // SAFETY: the block is alive as long as its action.
-        let done = unsafe { &*action.handler() }.call(()).as_bool();
-        spin(mtm, 0.1);
-        done
+        unsafe { &*action.handler() }.call(()).as_bool()
     };
     if HIDDEN.with(Cell::get) {
         println!("skip: the menu would show up on this screen");
@@ -4699,11 +4697,11 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     heard::listen(true);
     let pinned = || app().store().clip(ids[1]).expect("clip").expect("exists").pinned;
-    let pins = run(ids[1], tr().pin) && pinned() && heard::take() == [tr().did_pin];
+    let pins = run(ids[1], tr().pin) && wait(mtm, &pinned) && heard::take() == [tr().did_pin];
     check!("an action works on its own row, whatever is selected", pins);
     check!("which becomes the selected one", app().with_panel(|p| p.selected()).flatten() == Some(ids[1]));
     let gone = actions(ids[0]).iter().next().expect("an action");
-    check!("deleting works too", run(ids[0], tr().delete) && titles_of(&ids) == 2);
+    check!("deleting works too", run(ids[0], tr().delete) && wait(mtm, &|| titles_of(&ids) == 2));
     // SAFETY: as above.
     check!("a row that is gone does nothing", !unsafe { &*gone.handler() }.call(()).as_bool());
     heard::take();
@@ -4712,10 +4710,10 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
     let row =
         clips(&page()).into_iter().find(|c| c.accessibilityLabel().is_some_and(|l| l.to_string().contains("pagina")));
     check!("a press is accepted", row.is_some_and(|r| r.accessibilityPerformPress()));
-    spin(mtm, 0.1);
+    let closed = wait(mtm, &|| app().with_panel(|_| ()).is_none());
     let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
     let copied = text.as_deref() == Some("https://example.com/pagina") && heard::take() == [tr().did_copy];
-    check!("and uses the clip", copied && app().with_panel(|_| ()).is_none());
+    check!("and uses the clip", copied && closed);
     heard::listen(false);
 
     // The filters are one choice out of five.
