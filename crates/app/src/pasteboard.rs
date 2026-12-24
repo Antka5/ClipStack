@@ -42,6 +42,17 @@ fn private(types: &[String]) -> bool {
     types.iter().any(|t| uti::PRIVATE.contains(&t.as_str()))
 }
 
+/// Whether the user copied this, saved or not. Programs also use the pasteboard for
+/// themselves, and some empty it by writing a text with nothing in it.
+pub fn is_a_copy(board: &NSPasteboard, types: &[String]) -> bool {
+    let offers = |t: &str| types.iter().any(|o| o == t);
+    if private(types) {
+        return uti::PASSWORD.into_iter().any(offers);
+    }
+    let only_text = offers(uti::TEXT) && !uti::STORED.into_iter().any(|t| t != uti::TEXT && offers(t));
+    !(only_text && board.dataForType(&NSString::from_str(uti::TEXT)).is_some_and(|d| d.is_empty()))
+}
+
 /// Reads the pasteboard, unless its contents are private, ignored or empty.
 /// Types are checked first, so data already marked as private is never even read.
 pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option<Capture> {

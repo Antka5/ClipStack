@@ -196,8 +196,9 @@ extern "C" fn pictures_ready(_: *mut c_void) {
 }
 
 /// How long a pause can be, in the order of the menus: its name, and when it ends.
-fn pauses(now: i64) -> [(&'static str, i64); 4] {
+fn pauses(now: i64) -> [(&'static str, i64); 5] {
     [
+        (tr().for_next_copy, Settings::UNTIL_NEXT_COPY),
         (tr().for_15_minutes, now + HOUR_MS / 4),
         (tr().for_1_hour, now + HOUR_MS),
         (tr().until_tomorrow, system::next_morning(now)),
@@ -354,15 +355,23 @@ impl App {
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
         let count = v.board.changeCount();
+        let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
-        if self.paused() || v.seen.get() == count {
+        if (self.paused() && !skipping) || v.seen.get() == count {
             return;
         }
         // Still empty, it may be about to be filled, which does not change the count.
-        if pasteboard::types(&v.board).is_empty() {
+        let types = pasteboard::types(&v.board);
+        if types.is_empty() {
             return;
         }
         v.seen.set(count);
+        if skipping {
+            if pasteboard::is_a_copy(&v.board, &types) {
+                self.pause_until(0);
+            }
+            return;
+        }
         let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
         let Some((capture, kind)) = read.and_then(Capture::normalize) else { return };
         let at = system::now();
@@ -749,6 +758,7 @@ impl App {
         Some(match until {
             0 => return None,
             Settings::UNTIL_RESUMED => tr().paused.into(),
+            Settings::UNTIL_NEXT_COPY => tr().paused_for_next_copy.into(),
             // From here on the time alone cannot be of another day.
             _ if until - system::now() < 12 * HOUR_MS => (tr().paused_until)(&views::time(until)),
             _ => tr().paused_until_tomorrow.into(),

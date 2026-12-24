@@ -35,6 +35,10 @@ pub mod uti {
         "de.petermaurer.TransientPasteboardType",
         "net.antelle.keeweb",
     ];
+    /// The ones on a password. The others are on what programs put there by themselves,
+    /// for example to type a longer text in place of an abbreviation.
+    pub const PASSWORD: [&str; 3] =
+        ["org.nspasteboard.ConcealedType", "com.agilebits.onepassword", "net.antelle.keeweb"];
 }
 
 /// One format of one pasteboard item.

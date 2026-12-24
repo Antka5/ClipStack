@@ -231,6 +231,8 @@ impl Settings {
 
     /// A pause that never ends by itself.
     pub const UNTIL_RESUMED: i64 = i64::MAX;
+    /// One that ends with the next copy. Like the other, a time that never comes.
+    pub const UNTIL_NEXT_COPY: i64 = i64::MAX - 1;
 
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         let b = |v: bool| if v { "1" } else { "0" }.to_string();
@@ -343,6 +345,12 @@ mod tests {
             paused_until: Settings::UNTIL_RESUMED,
             ..Default::default()
         };
+        assert_eq!(Settings::from_pairs(&map(&s)), s);
+    }
+
+    #[test]
+    fn a_pause_for_the_next_copy_is_kept() {
+        let s = Settings { paused_until: Settings::UNTIL_NEXT_COPY, ..Default::default() };
         assert_eq!(Settings::from_pairs(&map(&s)), s);
     }
 

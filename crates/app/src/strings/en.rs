@@ -41,12 +41,14 @@ pub const STRINGS: Strings = Strings {
     pause: "Pause",
     resume: "Resume",
     // For how long to pause, in the menus, and then at the bottom of the panel.
+    for_next_copy: "For the next copy only",
     for_15_minutes: "For 15 minutes",
     for_1_hour: "For 1 hour",
     until_tomorrow: "Until tomorrow morning",
     until_resumed: "Until I resume",
     paused_until: |time| format!("Paused until {time}"),
     paused_until_tomorrow: "Paused until tomorrow morning",
+    paused_for_next_copy: "The next copy will not be saved",
     // The tip of the gear, which opens a menu.
     settings_and_more: "Settings and more",
 

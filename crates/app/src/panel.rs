@@ -633,8 +633,10 @@ impl Panel {
         let _ = v.reset.set(reset);
 
         // The narrowest that shows every filter, and the footer whatever it says.
-        let footer = [keys(), tr().paused.into(), tr().paused_until_tomorrow.into()].map(|s| {
-            v.hint.setStringValue(&NSString::from_str(&s));
+        let t = tr();
+        let texts = [&keys(), t.paused, t.paused_until_tomorrow, t.paused_for_next_copy];
+        let footer = texts.map(|s| {
+            v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
