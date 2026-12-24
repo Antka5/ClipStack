@@ -179,8 +179,8 @@ impl Queue {
             last.is_some()
         ));
         // Half of what the one before took: still in time for the one after.
-        let rest = if pastes > 1 { (past.since.ago() / 2.0).clamp(REST, LONG_REST) } else { REST };
-        Some((last.unwrap_or(turn.clip), rest))
+        let took = past.clip.filter(|_| pastes > 1).map_or(0.0, |_| past.since.ago());
+        Some((last.unwrap_or(turn.clip), (took / 2.0).clamp(REST, LONG_REST)))
     }
 
     /// Moves on in some seconds, counting from the last question.
