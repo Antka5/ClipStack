@@ -20,7 +20,10 @@ jobs:
           persist-credentials: false
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install the compiler of rust-toolchain.toml
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: ./scripts/bundle.sh --universal --unsigned
       # Artifacts forget which files can be run. An archive does not.
       - run: tar -cf unsigned.tar -C dist Copylatch.app

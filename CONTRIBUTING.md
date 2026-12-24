@@ -84,7 +84,7 @@ The self-tests write down what would be said and never turn VoiceOver on. How it
 3. `release.yml` builds the universal app, without the certificate. Then it waits: a maintainer opens the run on GitHub, checks that the tag is on `main` and approves the job `sign`.
 4. The app is signed and published as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name. The version appears once both files are there, and then GitHub lets nobody change it. If a job fails, nothing is published and it can be run again. If the runner itself died while publishing, a draft may be left: delete it.
 
-`gh attestation verify <file> --repo Antka5/Copylatch` says whether a file was made by this workflow, and from which commit. There are no `.sha256` files because they only prove that a file is the one next to them: whoever changes one can change the other.
+`gh attestation verify <file> --repo Antka5/Copylatch` says whether a file comes from this repository. Add `--signer-workflow Antka5/Copylatch/.github/workflows/release.yml` to accept only what this workflow made. There are no `.sha256` files because they only prove that a file is the one next to them: whoever changes one can change the other.
 
 The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
 
