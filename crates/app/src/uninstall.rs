@@ -4,7 +4,7 @@
 //! app is in the Trash, so that comes before. Data goes only once the app is in the
 //! Trash: until then something can still fail, and nothing must be lost for that.
 
-use crate::app::{app, come_forward};
+use crate::app::{add_answers, app, come_forward};
 use crate::strings::tr;
 use crate::{login, system, update};
 use copylatch_core::Keep;
@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSButton, NSControlStateValueOff, NSControlStateValueOn,
     NSLayoutAttribute, NSStackView, NSUserInterfaceLayoutOrientation, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSRect, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSBundle, NSEdgeInsets, NSFileManager, NSRect, NSSize, NSString, NSURL};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,17 +78,16 @@ impl Question {
         choices.setAlignment(NSLayoutAttribute::Leading);
         choices.addArrangedSubview(&history);
         choices.addArrangedSubview(&settings);
-        choices.setFrameSize(choices.fittingSize());
+        // In line with the text. The alert puts what is narrower than that in the middle.
+        choices.setEdgeInsets(NSEdgeInsets { top: 0.0, left: 6.0, bottom: 0.0, right: 6.0 });
+        let size = choices.fittingSize();
+        choices.setFrameSize(NSSize::new(size.width.max(228.0), size.height));
 
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(tr().uninstall_question));
         alert.setInformativeText(&NSString::from_str(tr().uninstall_detail));
         alert.setAccessoryView(Some(&choices));
-        let uninstall = alert.addButtonWithTitle(&NSString::from_str(tr().uninstall_now));
-        uninstall.setHasDestructiveAction(true);
-        // Return must not be enough to lose the history.
-        uninstall.setKeyEquivalent(ns_string!(""));
-        alert.addButtonWithTitle(&NSString::from_str(tr().cancel)).setKeyEquivalent(ns_string!("\u{1b}"));
+        add_answers(&alert, tr().uninstall_now, tr().cancel, true);
         Question { alert, history, settings }
     }
 
@@ -126,8 +125,7 @@ pub fn by_hand(mtm: MainThreadMarker, title: &str, detail: &str) -> Retained<NSA
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(detail));
-    alert.addButtonWithTitle(&NSString::from_str(tr().show_folder));
-    alert.addButtonWithTitle(&NSString::from_str(tr().close));
+    add_answers(&alert, tr().show_folder, tr().close, false);
     alert
 }
 

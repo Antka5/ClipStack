@@ -84,7 +84,7 @@ pub const STRINGS: Strings = Strings {
     save_text: "Salva",
     discard_question: "Scartare le modifiche?",
     discard: "Scarta",
-    keep_editing: "Continua",
+    keep_editing: "Continua a modificare",
 
     stop_one_by_one: "Smetti di incollare uno alla volta",
     open_history: "Apri cronologia",
