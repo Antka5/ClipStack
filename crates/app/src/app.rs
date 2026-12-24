@@ -246,7 +246,7 @@ define_class!(
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
-            self.ivars().updates.cancel();
+            self.ivars().updates.leave();
         }
 
         #[unsafe(method(reap:))]

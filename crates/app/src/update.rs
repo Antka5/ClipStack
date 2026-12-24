@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const LATEST: &str = "https://api.github.com/repos/Antka5/Copylatch/releases/latest";
 const PAGE: &str = "https://github.com/Antka5/Copylatch/releases/latest";
@@ -53,6 +55,9 @@ pub struct Place {
     /// What macOS calls the designated requirement: who must have signed it.
     requirement: String,
 }
+
+/// The version that was installed, in the folder of the download.
+const OLD: &str = "old.app";
 
 enum Event {
     Checked(Result<(Release, Option<Place>), String>),
@@ -118,6 +123,8 @@ pub struct Updates {
     events: (Sender<Event>, Receiver<Event>),
     checking: Cell<bool>,
     underway: RefCell<Option<Arc<Underway>>>,
+    /// The threads that install, also after a cancel, while they clean up.
+    workers: RefCell<Vec<JoinHandle<()>>>,
     /// The user asked, so they get an answer even when there is nothing new.
     manual: Cell<bool>,
     /// Nothing is looked up before this moment.
@@ -143,6 +150,7 @@ impl Updates {
             events: channel(),
             checking: Cell::new(false),
             underway: RefCell::default(),
+            workers: RefCell::default(),
             manual: Cell::new(false),
             // Leaves the Mac alone while it starts up.
             not_before: Cell::new(system::now() + 10 * SECOND),
@@ -279,7 +287,7 @@ impl Updates {
         let underway = Arc::new(Underway::default());
         self.underway.replace(Some(underway.clone()));
         let send = self.events.0.clone();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let tell = |event| {
                 let _ = send.send(event);
                 system::on_main(events_ready);
@@ -294,6 +302,31 @@ impl Updates {
             let done = install(&release, &place, &underway, &begin);
             tell(Event::Installed(underway.clone(), done));
         });
+        let mut workers = self.workers.borrow_mut();
+        workers.retain(|w| !w.is_finished());
+        workers.push(worker);
+    }
+
+    /// The app is quitting, and its threads end with it. An app that is being replaced is
+    /// waited for however long it takes, or there would be none left. Anything else is
+    /// cancelled, and has a few seconds to clean up.
+    pub fn leave(&self) {
+        const CLEANING: Duration = Duration::from_secs(5);
+        let replacing = !self.cancel();
+        let start = Instant::now();
+        for worker in self.workers.take() {
+            while !worker.is_finished() && (replacing || start.elapsed() < CLEANING) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Replaced just now: the user is quitting, so only the old version has to go.
+        while let Ok(event) = self.events.1.try_recv() {
+            if let Event::Installed(_, Ok(old)) = event
+                && app().live()
+            {
+                system::after_quitting(std::process::id(), "rm -rf \"$2\"", &[old.as_os_str()]);
+            }
+        }
     }
 
     /// Gives up the update on its way, if there is one. False when it is too late.
@@ -462,7 +495,8 @@ fn install(release: &Release, place: &Place, underway: &Underway, begin: &dyn Fn
     let what = ["--max-filesize", "200000000", "--output", &zip_name, &release.url];
     let done = curl(&[&limits[..], &what].concat(), underway)
         .and_then(|_| replace(&zip, &work, release.version, place, begin));
-    if done.is_err() {
+    // With the old version still inside, it is the only copy left.
+    if done.is_err() && !work.join(OLD).exists() {
         let _ = std::fs::remove_dir_all(&work);
     }
     done.map(|()| work)
@@ -515,7 +549,7 @@ pub fn replace(
     if !begin() {
         return Err("cancelled".into());
     }
-    let old = work.join("old.app");
+    let old = work.join(OLD);
     let refused = |e: std::io::Error| {
         let why = tr().cannot_replace;
         format!("{why} ({e})")
@@ -526,6 +560,7 @@ pub fn replace(
     std::fs::rename(&new, &place.bundle).map_err(|e| {
         if let Err(e) = std::fs::rename(&old, &place.bundle) {
             eprintln!("copylatch: cannot put the old version back: {e}");
+            return (tr().old_version_kept)(&work.to_string_lossy());
         }
         refused(e)
     })

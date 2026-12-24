@@ -256,4 +256,9 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch konnte nicht an seinen Platz zurückgelegt werden. Deine bisherige Version liegt in diesem Ordner:\n{folder}"
+        )
+    },
 };

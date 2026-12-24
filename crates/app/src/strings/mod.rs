@@ -247,6 +247,7 @@ pub struct Strings {
     pub bad_answer: &'static str,
     pub not_genuine: &'static str,
     pub cannot_replace: &'static str,
+    pub old_version_kept: fn(&str) -> String,
 }
 
 pub struct SoundNames {

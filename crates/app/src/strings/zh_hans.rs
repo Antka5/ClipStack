@@ -254,4 +254,5 @@ pub const STRINGS: Strings = Strings {
     bad_answer: "GitHub 的响应无效。",
     not_genuine: "下载的文件不是正版 Copylatch 更新，因此已被删除。",
     cannot_replace: "macOS 不允许 Copylatch 替换自身。",
+    old_version_kept: |folder| format!("无法将 Copylatch 放回原位。之前的版本位于此文件夹：\n{folder}"),
 };
