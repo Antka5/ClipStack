@@ -1655,9 +1655,8 @@ fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().with_panel(|p| p.count()) == Some(5) && selected() == Some(all[0]) && named(all[0], "Banca")
     });
 
-    // The mouse, in the field and out of it.
-    // Straight to what is under the mouse: a hidden window has no keyboard, and macOS
-    // would take the click as a request for it.
+    // Clicks go straight to what is under the mouse: a hidden window has no keyboard,
+    // and macOS would take them as a request for it.
     let click = |v: &NSView| {
         let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
         let from = at(v).mid();
@@ -1738,7 +1737,6 @@ fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
     };
     scroll(800.0);
     scroll(0.0);
-    println!("     after scrolling: {:?}", written());
     write("!");
     enter();
     check!("scrolling loses nothing", name(first).is_some_and(|n| n.starts_with("Lontano")) && searching());
@@ -2296,6 +2294,8 @@ fn names(mtm: MainThreadMarker) {
         spin(mtm, 0.15);
     };
     (0..5).for_each(cycle);
+    // What the large panels took goes away in the meantime, and would hide a growth.
+    settled(mtm);
     let held = in_use();
     (5..15).for_each(cycle);
     let (after, growth) = (settled(mtm), in_use() - held);
