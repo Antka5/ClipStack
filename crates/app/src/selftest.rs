@@ -309,7 +309,13 @@ pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifi
 }
 
 fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
-    let event = key_event(&window, code, chars, flags);
+    let event = key_event(&window, code, chars, flags, false);
+    send(mtm, window, event);
+}
+
+/// The same key, still down.
+fn repeat_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
+    let event = key_event(&window, code, chars, flags, true);
     send(mtm, window, event);
 }
 
@@ -338,10 +344,16 @@ fn send(mtm: MainThreadMarker, window: Retained<NSWindow>, event: Option<Retaine
     spin(mtm, 0.02);
 }
 
-fn key_event(window: &NSWindow, code: u16, chars: &str, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+fn key_event(
+    window: &NSWindow,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) -> Option<Retained<NSEvent>> {
     let s = NSString::from_str(chars);
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
     )
 }
 
@@ -2784,8 +2796,20 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     press_in(mtm, e.window(), 13, "w", command);
     e.window().performClose(None);
     check!("which is not an answer, and neither is the red button", asks(&e));
+    for (name, code, chars, flags) in
+        [("return", 36, "\r", none), ("escape", 53, "\u{1b}", none), ("command-delete", 51, "\u{7f}", command)]
+    {
+        repeat_in(mtm, e.window(), code, chars, flags);
+        check!(format!("nor is {name}, if it was already down"), asks(&e) && says(&e) == "Cara Anna!??");
+        if !e.window().isVisible() {
+            return;
+        }
+        e.window().performClose(None);
+    }
     press_in(mtm, e.window(), 36, "\r", none);
     check!("return goes back to the text too", !e.asks() && e.window().isVisible() && says(&e) == "Cara Anna!??");
+    repeat_in(mtm, e.window(), 53, "\u{1b}", none);
+    check!("escape kept down does not ask again", !e.asks() && e.window().isVisible());
     e.window().performClose(None);
     let contents = e.window().contentView().expect("contents");
     let button = |title: &str| {
@@ -3064,7 +3088,7 @@ fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
     compose("じゅうしょ");
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
     let left = |code, chars: &str| {
-        let event = key_event(&window, code, chars, none).expect("an event");
+        let event = key_event(&window, code, chars, none, false).expect("an event");
         app().with_panel(|p| p.key(&event)) == Some(false)
     };
     check!("while a word is composed, its keys go to the input method", {
