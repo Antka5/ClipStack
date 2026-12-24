@@ -76,7 +76,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | ⌘⌫ | Delete |
 | ⌘, | Settings |
 
-Right-click the menu bar icon to pause ClipStack, clear the history or check for updates.
+The gear in the panel opens a menu to check for updates, change the settings or quit ClipStack. Right-click the menu bar icon to do the same, pause ClipStack or clear the history.
 
 ## Privacy
 

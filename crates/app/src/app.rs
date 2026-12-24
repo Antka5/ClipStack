@@ -11,8 +11,8 @@ use crate::{images, views};
 use clipstack_core::store::Thumbnail;
 use clipstack_core::{Arrangement, Capture, Kind, Representation, Retention, Settings, Store, text, uti};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff,
     NSControlStateValueOn, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK,
@@ -133,17 +133,28 @@ define_class!(
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _: Option<&AnyObject>) { self.set_paused(!self.paused()) }
 
+        #[unsafe(method(openAbout:))]
+        fn open_about_action(&self, _: Option<&AnyObject>) { self.open_about() }
+
         #[unsafe(method(openSettings:))]
         fn open_settings_action(&self, _: Option<&AnyObject>) { self.open_settings() }
 
         #[unsafe(method(checkUpdates:))]
-        fn check_updates(&self, _: Option<&AnyObject>) { self.ivars().updates.check(true) }
+        fn check_updates(&self, _: Option<&AnyObject>) {
+            // It would cover the answer, which comes in a window of its own.
+            self.close_panel();
+            self.ivars().updates.check(true);
+        }
 
         #[unsafe(method(clearHistory:))]
         fn clear_history(&self, _: Option<&AnyObject>) { self.confirm_clear() }
 
         #[unsafe(method(quit:))]
-        fn quit(&self, _: Option<&AnyObject>) { NSApplication::sharedApplication(self.mtm()).terminate(None) }
+        fn quit(&self, _: Option<&AnyObject>) {
+            // Closing is when the panel remembers where it was just moved.
+            self.close_panel();
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
 
         #[unsafe(method(pressPaste:))]
         fn press_paste(&self, _: Option<&AnyObject>) { system::press_paste() }
@@ -595,6 +606,15 @@ impl App {
     }
 
     pub fn open_settings(&self) {
+        self.show_settings(false);
+    }
+
+    /// What macOS calls "About" is a page of the settings here.
+    pub fn open_about(&self) {
+        self.show_settings(true);
+    }
+
+    fn show_settings(&self, about: bool) {
         self.close_panel();
         let mtm = self.mtm();
         if self.ivars().prefs.borrow().is_none() {
@@ -602,6 +622,9 @@ impl App {
             *self.ivars().prefs.borrow_mut() = Some(prefs);
         }
         if let Some(p) = self.ivars().prefs.borrow().as_ref() {
+            if about {
+                p.turn_to_about();
+            }
             p.show();
         }
         if self.ivars().live {
@@ -682,33 +705,59 @@ impl App {
         }
     }
 
+    /// The menu of the icon. It ends like the one in the panel.
+    pub fn icon_menu(&self) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
+        let pause = self.add_item(&menu, tr().pause, "pause.circle", sel!(togglePause:));
+        pause.setState(if self.paused() { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.add_item(&menu, tr().clear_history, "trash", sel!(clearHistory:));
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        self.add_app_items(&menu);
+        menu
+    }
+
+    /// The menu of the gear in the panel, where ⌘, works even without the menu.
+    pub fn gear_menu(&self) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        self.add_app_items(&menu).setKeyEquivalent(ns_string!(","));
+        menu
+    }
+
+    /// Adds what every Mac app has under its name. Returns the item of the settings.
+    fn add_app_items(&self, menu: &NSMenu) -> Retained<NSMenuItem> {
+        self.add_item(menu, tr().about_clipstack, "info.circle", sel!(openAbout:));
+        self.add_item(menu, tr().look_for_updates, "arrow.triangle.2.circlepath", sel!(checkUpdates:));
+        let settings = self.add_item(menu, tr().open_settings, "gear", sel!(openSettings:));
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        self.add_item(menu, tr().quit, "xmark.rectangle", sel!(quit:));
+        settings
+    }
+
+    /// `action` must be one of this class.
+    fn add_item(&self, menu: &NSMenu, title: &str, icon: &str, action: Sel) -> Retained<NSMenuItem> {
+        // SAFETY: the action exists on this class, and the target is never freed.
+        let item = unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm()),
+                &NSString::from_str(title),
+                Some(action),
+                ns_string!(""),
+            );
+            item.setTarget(Some(self));
+            item
+        };
+        // Menus have icons since macOS 26. Before, they would look out of place.
+        if available!(macos = 26.0) {
+            item.setImage(views::symbol(icon, title).as_deref());
+        }
+        menu.addItem(&item);
+        item
+    }
+
     fn show_menu(&self) {
         let mtm = self.mtm();
-        let menu = NSMenu::new(mtm);
-        let add = |title: &str, action, on: bool| {
-            // SAFETY: every action below exists on this class.
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mtm),
-                    &NSString::from_str(title),
-                    Some(action),
-                    ns_string!(""),
-                )
-            };
-            // SAFETY: the target is never freed.
-            unsafe { item.setTarget(Some(self)) };
-            item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-            menu.addItem(&item);
-        };
-        add(tr().open_history, sel!(openFromMenu:), false);
-        add(tr().pause, sel!(togglePause:), self.paused());
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(tr().clear_history, sel!(clearHistory:), false);
-        add(tr().open_settings, sel!(openSettings:), false);
-        add(tr().look_for_updates, sel!(checkUpdates:), false);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(tr().quit, sel!(quit:), false);
-
+        let menu = self.icon_menu();
         let status = self.ivars().status.borrow().clone();
         if let Some(s) = status {
             // Attached only while open, so a normal click still opens the panel.

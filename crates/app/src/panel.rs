@@ -11,14 +11,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSEvent,
-    NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel,
-    NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate,
-    NSTableCellView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle,
+    NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
+    NSDragOperation, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView,
+    NSSearchField, NSSearchFieldDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
+    NSTextView, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint,
@@ -110,6 +111,16 @@ fn fit(window: NSRect, area: NSRect) -> NSRect {
 fn below_menu_bar(screen: &NSScreen) -> NSRect {
     let all = screen.frame();
     rect(all.origin.x, all.origin.y, all.size.width, screen.visibleFrame().max().y - all.origin.y)
+}
+
+/// The top left corner of the menu of a button: below it, or above when there is
+/// no room. Left to itself, macOS would push the menu up under the pointer, with
+/// Quit right there for whoever lets the button go.
+fn menu_corner(button: NSRect, menu: NSSize, area: NSRect) -> NSPoint {
+    const GAP: f64 = 4.0;
+    let below = button.origin.y - GAP;
+    let fits = below - menu.height >= area.origin.y;
+    NSPoint::new(button.origin.x, if fits { below } else { button.max().y + GAP + menu.height })
 }
 
 const WHOLE: f64 = 1_000_000.0;
@@ -309,8 +320,8 @@ define_class!(
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _: Option<&AnyObject>) { app().set_paused(!app().paused()) }
 
-        #[unsafe(method(openSettings:))]
-        fn open_settings(&self, _: Option<&AnyObject>) { app().open_settings() }
+        #[unsafe(method(openMenu:))]
+        fn open_menu(&self, gear: &NSButton) { self.show_gear_menu(gear) }
 
         #[unsafe(method(pasteClip:))]
         fn paste_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().use_clip(id, false, true)) }
@@ -524,7 +535,12 @@ impl Panel {
         v.hint.setFrame(rect(MARGIN + 10.0, 11.0, WIDTH - BUTTONS, 15.0));
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
         page.addSubview(&v.hint);
-        let gear = views::icon_button(mtm, "gearshape", tr().settings, self, sel!(openSettings:));
+        let gear = views::icon_button(mtm, "gearshape", tr().settings_and_more, self, sel!(openMenu:));
+        // As every menu does, it opens when the button goes down. Then one can keep
+        // it down, reach an item and let it go there.
+        gear.sendActionOn(NSEventMask::LeftMouseDown);
+        // SAFETY: the constant is AppKit's own.
+        gear.setAccessibilityRole(Some(unsafe { NSAccessibilityMenuButtonRole }));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
         let reset = views::icon_button(mtm, "arrow.counterclockwise", tr().reset_panel, self, sel!(resetPanel:));
         for (b, from_right) in [(&gear, 36.0), (&pause, 62.0), (&reset, 88.0)] {
@@ -1025,7 +1041,18 @@ impl Panel {
         }
     }
 
-    // MARK: Menu
+    // MARK: Menus
+
+    /// Waits until the menu is closed. Its items belong to the app, so they work
+    /// also when they close the panel.
+    fn show_gear_menu(&self, gear: &NSButton) {
+        let window = &self.ivars().window;
+        let (Some(page), Some(screen)) = (window.contentView(), window.screen()) else { return };
+        let menu = app().gear_menu();
+        let button = window.convertRectToScreen(gear.convertRect_toView(gear.bounds(), None));
+        let corner = window.convertPointFromScreen(menu_corner(button, menu.size(), screen.visibleFrame()));
+        menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
+    }
 
     fn fill_menu(&self, menu: &NSMenu) {
         menu.removeAllItems();
@@ -1133,6 +1160,13 @@ impl Panel {
         self.ivars().chips.borrow().iter().map(|b| b.convertRect_toView(b.bounds(), None)).collect()
     }
 
+    #[cfg(feature = "self-test")]
+    pub fn gear(&self) -> Option<Retained<NSButton>> {
+        let page = self.ivars().window.contentView()?;
+        let opens_menu = |b: &NSButton| b.action() == Some(sel!(openMenu:));
+        page.subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).find(|b| opens_menu(b))
+    }
+
     /// Whether the last change to the window has been taken in.
     #[cfg(feature = "self-test")]
     pub fn settled(&self) -> bool {
@@ -1200,6 +1234,16 @@ mod tests {
         assert_eq!(fit(rect(-500.0, -500.0, 400.0, 300.0), area), rect(100.0, 50.0, 400.0, 300.0));
         assert_eq!(fit(rect(5000.0, 5000.0, 400.0, 300.0), area), rect(700.0, 350.0, 400.0, 300.0));
         assert_eq!(fit(rect(0.0, 0.0, 5000.0, 5000.0), area), area);
+    }
+
+    #[test]
+    fn menus_never_cover_their_button() {
+        let (area, menu) = (rect(0.0, 80.0, 1500.0, 900.0), NSSize::new(220.0, 130.0));
+        let at = |y: f64| menu_corner(rect(700.0, y, 22.0, 22.0), menu, area);
+        assert_eq!(at(400.0), NSPoint::new(700.0, 396.0), "below");
+        assert_eq!(at(214.0), NSPoint::new(700.0, 210.0), "below, down to the Dock");
+        assert_eq!(at(213.0), NSPoint::new(700.0, 369.0), "above");
+        assert_eq!(at(10.0).y - menu.height, 36.0, "above, from a panel left over the Dock");
     }
 
     #[test]

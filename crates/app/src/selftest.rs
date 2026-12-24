@@ -28,12 +28,13 @@ use clipstack_core::{
 };
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, available, define_class, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
-    NSPasteboardWriting, NSScreen, NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSApplication, NSApplicationActivationPolicy,
+    NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor,
+    NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu,
+    NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen,
+    NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -126,6 +127,7 @@ pub fn run(mtm: MainThreadMarker) {
         odd_copies(mtm, &board);
         other_keyboards(mtm, &board);
         updates(mtm, &dir);
+        menus(mtm);
         replacing(&dir);
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
@@ -689,6 +691,99 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     }
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+// MARK: Menus
+
+/// The items of a menu: title, action and shortcut. A separator has no title.
+fn items(menu: &NSMenu) -> Vec<(String, String, String)> {
+    let name = |i: &NSMenuItem| i.action().map_or(String::new(), |a| a.name().to_string_lossy().into_owned());
+    menu.itemArray().iter().map(|i| (i.title().to_string(), name(&i), i.keyEquivalent().to_string())).collect()
+}
+
+/// Chooses from the menus without opening them: an open menu would show up on the
+/// screen and wait there for a real click.
+fn menus(mtm: MainThreadMarker) {
+    let (gear, icon) = (app().gear_menu(), app().icon_menu());
+    let item = |title: &str, action: &str, key: &str| (title.to_string(), action.to_string(), key.to_string());
+    let expected = [
+        item(tr().about_clipstack, "openAbout:", ""),
+        item(tr().look_for_updates, "checkUpdates:", ""),
+        item(tr().open_settings, "openSettings:", ","),
+        item("", "", ""),
+        item(tr().quit, "quit:", ""),
+    ];
+    check!("the menu of the gear has the usual items of an app", items(&gear) == expected);
+    let command = gear.itemAtIndex(2).map(|i| i.keyEquivalentModifierMask());
+    check!("with ⌘, next to the settings", command == Some(NSEventModifierFlags::Command));
+    let mut same = expected.to_vec();
+    same[2].2.clear();
+    check!("the menu of the icon ends with the same ones", items(&icon).ends_with(&same));
+    check!("without shortcuts, which only work in the panel", items(&icon).iter().all(|i| i.2.is_empty()));
+    for menu in [&gear, &icon] {
+        menu.update();
+        let real = || menu.itemArray().iter().filter(|i| !i.isSeparatorItem()).collect::<Vec<_>>();
+        check!("every item can be chosen", real().iter().all(|i| i.isEnabled()));
+        let icons = real().iter().filter(|i| i.image().is_some()).count();
+        check!(
+            "and has an icon where menus have them",
+            icons == if available!(macos = 26.0) { real().len() } else { 0 }
+        );
+    }
+
+    // Quit is the one left out: it would end the tests too.
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let choose = |index: isize| {
+        app().open_panel(false);
+        spin(mtm, 0.05);
+        let button = app().with_panel(|p| p.gear()).flatten().expect("the gear");
+        let opens = button.action().is_some_and(|a| a.name() == c"openMenu:") && button.target().is_some();
+        let label = button.accessibilityLabel().map(|l| l.to_string());
+        // SAFETY: the constant is AppKit's own.
+        let role = button.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityMenuButtonRole });
+        check!("the gear opens a menu, and says so", opens && role && label.as_deref() == Some(tr().settings_and_more));
+        app().gear_menu().performActionForItemAtIndex(index);
+        spin(mtm, 0.3);
+    };
+    let page = || app().prefs().map(|p| (p.page_name(), p.window().frame().size));
+    let close = || {
+        if let Some(p) = app().prefs() {
+            p.window().close();
+        }
+        spin(mtm, 0.1);
+    };
+    choose(0);
+    let about = page();
+    check!("About opens its page", about.as_ref().is_some_and(|p| p.0 == tr().about) && !is_open());
+    close();
+    choose(2);
+    let first = page();
+    check!("Settings opens the first page", first.as_ref().is_some_and(|p| p.0 == tr().general) && !is_open());
+    app().open_about();
+    spin(mtm, 0.6);
+    check!("About turns the page of an open window", about.is_some() && page() == about && about != first);
+    app().open_settings();
+    spin(mtm, 0.1);
+    check!("Settings leaves it where it is", page() == about);
+    close();
+
+    // Still the feed that does not exist, from the tests of the updates.
+    let told = &app().updates().told;
+    told.take();
+    choose(1);
+    check!("Check for Updates closes the panel", !is_open());
+    let answered = (0..100).any(|_| {
+        spin(mtm, 0.05);
+        !told.borrow().is_empty()
+    });
+    check!("and gives an answer", answered);
+    told.take();
+
+    app().open_panel(false);
+    spin(mtm, 0.05);
+    press(mtm, 43, ",", NSEventModifierFlags::Command);
+    check!("⌘, still opens the settings right away", app().prefs().is_some() && !is_open());
+    close();
 }
 
 /// Swaps small made-up apps, signed on the spot.
@@ -1549,7 +1644,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         p.choose_language(Language::Japanese as isize + 1);
     }
     spin(mtm, 0.1);
-    check!("choosing a language changes the texts", tr().settings == "設定");
+    check!("choosing a language changes the texts", tr().open_settings == "設定…");
     let window = app().prefs().map(|p| p.window());
     let page = window.as_ref().filter(|w| w.isVisible()).and_then(|w| w.contentView());
     check!("and the open window", page.is_some_and(|p| says(&p, "言語:")));
