@@ -343,6 +343,9 @@ define_class!(
         #[unsafe(method(chipClicked:))]
         fn chip_clicked(&self, sender: &NSButton) { self.set_filter(sender.tag() as usize) }
 
+        #[unsafe(method(chooseDate:))]
+        fn choose_date(&self, item: &NSMenuItem) { self.search_date(item.tag() as usize) }
+
         #[unsafe(method(updatePreview:))]
         fn update_preview_action(&self, _: Option<&AnyObject>) { self.update_preview() }
 
@@ -523,6 +526,7 @@ impl Panel {
         v.search.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         // SAFETY: the delegate is this object, which outlives its views.
         unsafe { v.search.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        v.search.setSearchMenuTemplate(Some(&self.date_menu()));
         page.addSubview(&v.search);
 
         let names = [tr().all, tr().text, tr().images, tr().links, tr().files];
@@ -754,7 +758,8 @@ impl Panel {
 
     fn load(&self) {
         let v = self.ivars();
-        let query = Query::parse(&v.search.stringValue().to_string());
+        let typed = v.search.stringValue().to_string();
+        let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
         let rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
             Vec::new()
@@ -1212,6 +1217,50 @@ impl Panel {
         let corner = window.convertPointFromScreen(menu_corner(button, menu.size(), screen.visibleFrame()));
         menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
         gear.look_for_mouse();
+    }
+
+    /// The menu of the magnifying glass, with the days to choose from.
+    fn date_menu(&self) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(tr().copied), mtm));
+        let days = [tr().today, tr().yesterday, tr().last_week, tr().last_month, tr().another_day];
+        for (i, title) in days.iter().enumerate() {
+            // SAFETY: the action exists on this class, and this object outlives its views.
+            let item = unsafe {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(sel!(chooseDate:)),
+                    ns_string!(""),
+                );
+                item.setTarget(Some(self));
+                item
+            };
+            item.setTag(i as NSInteger);
+            menu.addItem(&item);
+        }
+        menu
+    }
+
+    /// Types a date in the search, where it can be seen and changed, with room for a word
+    /// after it. "Another day" is the date of today, selected to type over it.
+    fn search_date(&self, index: usize) {
+        let search = &self.ivars().search;
+        let (date, selected) = match tr().dates.get(index) {
+            Some(date) => (date.to_string(), 0),
+            None => {
+                let (key, today) = (tr().dates[0].split(':').next(), views::short_day(system::now()));
+                (format!("{}:{today}", key.unwrap_or_default()), today.len())
+            }
+        };
+        let typed = format!("{} ", Query::redated(&search.stringValue().to_string(), &date));
+        search.setStringValue(&NSString::from_str(&typed));
+        if let Some(e) = search.currentEditor() {
+            let until = if selected > 0 { &date } else { &typed };
+            e.setSelectedRange(NSRange::new(until.encode_utf16().count() - selected, selected));
+        }
+        self.search();
     }
 
     fn fill_menu(&self, menu: &NSMenu) {

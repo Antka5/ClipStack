@@ -27,6 +27,7 @@ pub struct Strings {
     pub colon: &'static str,
 
     pub search: &'static str,
+    pub dates: [&'static str; 4],
     pub all: &'static str,
     pub text: &'static str,
     pub images: &'static str,
@@ -36,6 +37,8 @@ pub struct Strings {
     pub today: &'static str,
     pub yesterday: &'static str,
     pub last_week: &'static str,
+    pub last_month: &'static str,
+    pub another_day: &'static str,
     pub older: &'static str,
     pub no_results: &'static str,
     pub nothing_yet: &'static str,
@@ -386,6 +389,7 @@ fn locale_id(language: Language, current: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use copylatch_core::{Query, query::Days};
 
     fn best(tags: &[&str]) -> Language {
         Language::best(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
@@ -424,6 +428,14 @@ mod tests {
             assert!(list.contains(&format!("<string>{}</string>", l.code())), "{l:?}");
         }
         assert_eq!(list.matches("<string>").count(), Language::ALL.len());
+    }
+
+    #[test]
+    fn the_search_understands_its_own_menu() {
+        let days = [Days::Ago(0), Days::Ago(1), Days::Last(7), Days::Last(30)].map(Some);
+        for l in Language::ALL {
+            assert_eq!(l.strings().dates.map(|d| Query::parse(d).days), days, "{l:?}");
+        }
     }
 
     #[test]

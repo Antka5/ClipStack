@@ -14,6 +14,10 @@ pub const STRINGS: Strings = Strings {
 
     // The panel. The five filters share one line. `app:` works in every language.
     search: "Search, or app:safari",
+    // What the menu of the magnifying glass types for today, yesterday, the last 7 and
+    // the last 30 days. `query.rs` knows these words. "Another day" types today's date,
+    // to be changed.
+    dates: ["date:today", "date:yesterday", "date:week", "date:month"],
     all: "All",
     text: "Text",
     images: "Images",
@@ -23,6 +27,8 @@ pub const STRINGS: Strings = Strings {
     today: "Today",
     yesterday: "Yesterday",
     last_week: "Last 7 days",
+    last_month: "Last 30 days",
+    another_day: "Another day…",
     older: "Older",
     no_results: "No results",
     nothing_yet: "Copy something to get started",

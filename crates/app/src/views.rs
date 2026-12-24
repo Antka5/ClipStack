@@ -259,6 +259,20 @@ pub fn file_stamp(at: i64) -> String {
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0)).to_string()
 }
 
+/// Whether the region of the Mac writes 12/24 and not 24/12.
+pub fn month_first() -> bool {
+    let region = NSLocale::currentLocale();
+    let day = NSDateFormatter::dateFormatFromTemplate_options_locale(ns_string!("dM"), 0, Some(&region));
+    day.map(|f| f.to_string()).is_some_and(|f| f.find('M') < f.find('d'))
+}
+
+/// The way the search reads it on this Mac, such as "24/12".
+pub fn short_day(at: i64) -> String {
+    let stamp = file_stamp(at);
+    let (month, day) = (&stamp[5..7], &stamp[8..10]);
+    if month_first() { format!("{month}/{day}") } else { format!("{day}/{month}") }
+}
+
 pub fn clip_title(c: &Clip) -> String {
     match (c.kind, c.size) {
         (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr().image),
