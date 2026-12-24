@@ -3,6 +3,7 @@
 
 pub mod classify;
 pub mod query;
+pub mod reading;
 pub mod settings;
 pub mod store;
 pub mod text;

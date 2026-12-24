@@ -25,6 +25,8 @@ Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with 
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
+The text in images is read by a separate process that lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
+
 In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, Copylatch 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
 
 ## Features
@@ -38,6 +40,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
 - **Search** that ignores case and accents.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
+- **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
@@ -82,7 +85,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 
 ## Privacy
 
-- Your clips never leave your Mac. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Your clips never leave your Mac, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.

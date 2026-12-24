@@ -16,6 +16,17 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
 
+**The text in images is read by another process.** Vision, the text recognition of macOS, takes more than 100 MB and does not give them all back. So the app calls its own program with a hidden argument, sends it one image and gets the text: when that process ends, all its memory is free again. For a 2560 × 1440 screenshot that is one to three seconds and 130 to 190 MB on an M3 Pro, while the app grows by 0.2 MB. With the same work inside the app, it went from 15 to 133 MB, and stayed at 70.
+
+- The app never asks for Vision and is not linked to it. macOS may load its code all the same, as a part of AppKit, but that is shared by all apps and takes nothing: what weighs is reading.
+- The image goes through a pipe and is never in a file. The pipe stays open while the text is read, so the process also ends when the app quits or is killed.
+- One image at a time, in the background: slow cores, and everything else goes first.
+- The first reading ever takes about half a minute, because macOS prepares the model. Nothing waits for it, and it is stopped only after ten minutes. A new build of Copylatch does not repeat it. An update of macOS should, because the prepared model is in a folder named after the build of macOS.
+
+**An image is read in pieces.** Vision makes a large picture smaller before it looks for text. On a 2560 × 1440 screen with letters 13 pixels tall it found between none and 83% of the words, depending on the layout. In pieces of at most 1000 pixels it finds almost all of them. The pieces overlap, and `reading.rs` joins the lines cut between two of them. The whole picture is read too, for texts larger than a piece.
+
+**The history knows what was read.** There is no queue to save: a table keeps the text of each image, empty when there is none, and an image without a row there is still to be read. That is how the images already in the history get their turn, from the newest, and how a restart goes on from where it was. They are read one at a time, a few seconds apart, only when nobody has touched the Mac for a minute and Low Power Mode is off. An image that cannot be read is tried three times. The table is separate from the one for the search, which is written again when a clip is copied again, and older versions of the app do not look at it.
+
 **Previews go through PNG.** An image is decoded with just the pixels its preview has on the screen, then encoded as PNG and given to AppKit. The detour costs up to 40 ms on an M3 and is there for a reason: when an image holds plain pixels, Core Graphics caches a copy of them that outlives the image, about 3 MB for each preview.
 
 **A picture grows only under the mouse.** The preview follows the selection, and a large one next to every picture would cover what is behind it, also for someone who is only going down the list with the arrows. Pointing at a row, or at the small picture, makes it grow. After a key the mouse counts again only once it moves: the list may have scrolled under it. The picture is decoded once, at its final size, and the window takes a step every time the screen is redrawn, with the facts and the buttons attached to its edges. With Reduce Motion there are no steps.

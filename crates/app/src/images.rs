@@ -4,7 +4,7 @@
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, msg_send};
-use objc2_foundation::{NSData, NSDictionary, NSMutableData, NSNumber, NSSize, NSString};
+use objc2_foundation::{NSData, NSDictionary, NSMutableData, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 
 type Ref = *mut c_void;
@@ -37,9 +37,40 @@ unsafe extern "C" {
     fn CGImageDestinationFinalize(destination: Ref) -> bool;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageGetWidth(image: Ref) -> usize;
+    fn CGImageGetHeight(image: Ref) -> usize;
+    fn CGColorSpaceCreateDeviceRGB() -> Ref;
+    fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits: usize,
+        row: usize,
+        space: Ref,
+        info: u32,
+    ) -> Ref;
+    fn CGBitmapContextCreateImage(context: Ref) -> Ref;
+    fn CGContextSetRGBFillColor(context: Ref, red: f64, green: f64, blue: f64, alpha: f64);
+    fn CGContextFillRect(context: Ref, rect: NSRect);
+    fn CGContextDrawImage(context: Ref, rect: NSRect, image: Ref);
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(object: Ref);
+}
+
+/// Only gives the pointer the type Objective-C expects.
+#[repr(C)]
+pub struct CgImage {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: matches the encoding of CGImageRef.
+unsafe impl objc2::RefEncode for CgImage {
+    const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
 }
 
 /// Releases a Core Foundation object on drop.
@@ -97,6 +128,13 @@ pub fn shown(data: &[u8], limit: NSSize, scale: f64) -> Option<(Vec<u8>, NSSize)
 
 /// The picture upright, as a PNG with at most `max` pixels per side.
 fn shrink(source: &Owned, max: u32) -> Option<Vec<u8>> {
+    let image = decode(source, max)?;
+    // SAFETY: the image is valid until the end of this call.
+    encode(|d| unsafe { CGImageDestinationAddImage(d, image.0, std::ptr::null()) })
+}
+
+/// The same, as plain pixels.
+fn decode(source: &Owned, max: u32) -> Option<Owned> {
     let yes = NSNumber::new_bool(true);
     let no = NSNumber::new_bool(false);
     let max = NSNumber::new_u32(max);
@@ -111,8 +149,67 @@ fn shrink(source: &Owned, max: u32) -> Option<Vec<u8>> {
             ],
             &[&*yes, &*yes, &*no, &*max],
         );
-        let image = Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, &options))?;
-        encode(|d| CGImageDestinationAddImage(d, image.0, std::ptr::null()))
+        Owned::new(CGImageSourceCreateThumbnailAtIndex(source.0, 0, &options))
+    }
+}
+
+/// Calls `f` with all the pixels of a picture, upright, and its size. One with more
+/// than `most` is made smaller. They take a lot of memory: only for a process that is
+/// about to end.
+pub fn with_pixels<R>(data: &[u8], most: f64, f: impl FnOnce(*const CgImage, (u32, u32)) -> R) -> Option<R> {
+    let source = source(data)?;
+    let (width, height) = size(&source)?;
+    let less = (most / (f64::from(width) * f64::from(height))).sqrt().min(1.0);
+    let mut image = decode(&source, (f64::from(width.max(height)) * less).ceil() as u32)?;
+    // A small copy is enough to tell.
+    if let Some(paper) = decode(&source, 64).and_then(|small| paper(&small)) {
+        image = on_paper(&image, paper)?;
+    }
+    let (width, height) = pixels(&image);
+    Some(f(image.0.cast(), (width as u32, height as u32)))
+}
+
+fn pixels(image: &Owned) -> (usize, usize) {
+    // SAFETY: a valid image, which only answers.
+    unsafe { (CGImageGetWidth(image.0), CGImageGetHeight(image.0)) }
+}
+
+/// What to put behind a picture that is transparent somewhere, from 0, black, to 1,
+/// white: the opposite of what is drawn on it, or a text could not be told from it.
+fn paper(image: &Owned) -> Option<f64> {
+    let (width, height) = pixels(image);
+    let mut data = vec![0u8; width * height * 4];
+    draw(image, data.as_mut_ptr().cast(), None)?;
+    let sum = |i: usize| data.iter().skip(i).step_by(4).map(|b| f64::from(*b)).sum::<f64>();
+    let (color, opaque) = ((sum(0) + sum(1) + sum(2)) / 3.0, sum(3));
+    let full = (width * height * 255) as f64;
+    // The colors are already less where they are less opaque.
+    (opaque < full).then_some(if color < opaque / 2.0 { 1.0 } else { 0.0 })
+}
+
+fn on_paper(image: &Owned, paper: f64) -> Option<Owned> {
+    let context = draw(image, std::ptr::null_mut(), Some(paper))?;
+    // SAFETY: a valid bitmap context.
+    Owned::new(unsafe { CGBitmapContextCreateImage(context.0) })
+}
+
+/// Draws a picture on `data`, four bytes per pixel with the opacity at the end, or on
+/// memory of its own if that is null.
+fn draw(image: &Owned, data: *mut c_void, paper: Option<f64>) -> Option<Owned> {
+    const PREMULTIPLIED_LAST: u32 = 1;
+    let (width, height) = pixels(image);
+    let all = NSRect::new(NSPoint::ZERO, NSSize::new(width as f64, height as f64));
+    // SAFETY: `data` is null or has room for all the rows, and is only written here.
+    unsafe {
+        let space = Owned::new(CGColorSpaceCreateDeviceRGB())?;
+        let context =
+            Owned::new(CGBitmapContextCreate(data, width, height, 8, width * 4, space.0, PREMULTIPLIED_LAST))?;
+        if let Some(paper) = paper {
+            CGContextSetRGBFillColor(context.0, paper, paper, paper, 1.0);
+            CGContextFillRect(context.0, all);
+        }
+        CGContextDrawImage(context.0, all, image.0);
+        Some(context)
     }
 }
 

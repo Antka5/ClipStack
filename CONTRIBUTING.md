@@ -16,6 +16,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/sounds.rs` | The sounds of a new copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
+| `crates/app/src/reader.rs` | Reads the text in images, in a process of its own |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 
 [docs/design.md](docs/design.md) explains why it is built this way.
@@ -23,7 +24,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 ## Rules that keep it light
 
 - Never load the whole history. The list holds identifiers and asks for a clip when its row becomes visible.
-- Never keep a full-size decoded image. Ask ImageIO for the size you need.
+- Never keep a full-size decoded image. Ask ImageIO for the size you need. Only the process that reads the text in images decodes them whole.
 - Windows are built when they open and dropped when they close.
 - No web views, and think twice before adding a dependency.
 

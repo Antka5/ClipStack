@@ -51,6 +51,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "Colar sem formatação",
     copy: "Copiar",
     copy_plain: "Copiar sem formatação",
+    copy_text: "Copiar texto",
     save_image: "Salvar imagem…",
     never_save_from: |app| format!("Nunca salvar de {app}"),
     delete: "Apagar",
@@ -139,6 +140,9 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "Salvar também",
+    text_in_images: "Texto nas imagens",
+    read_images: "Ler, para buscar e copiar",
+    read_images_note: "Isso acontece no seu Mac, e nada é enviado.",
     keep_text: "Manter texto",
     keep_images: "Manter imagens",
     keep_files: "Manter arquivos",

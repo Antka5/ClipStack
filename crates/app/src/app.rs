@@ -3,6 +3,7 @@
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
+use crate::reader::Reader;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
@@ -74,6 +75,7 @@ pub struct Ivars {
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
+    reader: Reader,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
     purged: Cell<i64>,
@@ -101,6 +103,7 @@ define_class!(
                 self.purge();
             }
             self.ivars().updates.check_if_due();
+            self.ivars().reader.read_others_if_idle();
         }
 
         /// Attributes a copy made just before switching apps to the right one.
@@ -268,6 +271,7 @@ impl App {
             prefs: RefCell::default(),
             playing: RefCell::default(),
             updates: Updates::new(),
+            reader: Reader::new(),
             prepared: channel(),
             pending: Cell::new(0),
             purged: Cell::new(0),
@@ -368,12 +372,13 @@ impl App {
 
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
-        if check("cannot store a clip", stored).is_none() {
-            return;
-        }
+        let Some(stored) = check("cannot store a clip", stored) else { return };
         self.signal(capture, kind);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
             p.reload();
+        }
+        if kind == Kind::Image {
+            self.ivars().reader.copied(stored.id);
         }
     }
 
@@ -499,6 +504,17 @@ impl App {
         if paste && v.settings.borrow().paste_directly {
             self.paste();
         }
+    }
+
+    /// Puts the text inside an image on the pasteboard. It does not become a clip: the
+    /// image, which goes to the top, is found by it.
+    pub fn copy_image_text(&self, id: i64) {
+        let v = self.ivars();
+        let Some(text) = check("cannot read a clip", v.store.borrow().image_text(id)).flatten() else { return };
+        let text = Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() };
+        v.seen.set(pasteboard::write(&v.board, &[text], true));
+        check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        self.close_panel();
     }
 
     fn paste(&self) {
@@ -632,6 +648,9 @@ impl App {
         if old.look.theme != s.look.theme {
             self.dress();
         }
+        if old.read_images != s.read_images {
+            self.ivars().reader.switched();
+        }
         if Retention::from(&old) != Retention::from(&s) {
             // Not right away: a wrong click must not delete anything. The timer
             // applies the new limits a few minutes from now.
@@ -705,6 +724,10 @@ impl App {
 
     pub fn updates(&self) -> &Updates {
         &self.ivars().updates
+    }
+
+    pub fn reader(&self) -> &Reader {
+        &self.ivars().reader
     }
 
     pub fn update_window_closed(&self) {

@@ -324,7 +324,7 @@ define_class!(
 
     unsafe impl NSMenuDelegate for Panel {
         #[unsafe(method(menuNeedsUpdate:))]
-        fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu) }
+        fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu, self.ivars().table.clickedRow()) }
 
         /// An open menu keeps the mouse for itself, so nobody tells that it has left.
         #[unsafe(method(menuDidClose:))]
@@ -392,6 +392,9 @@ define_class!(
 
         #[unsafe(method(copyClip:))]
         fn copy_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().use_clip(id, false, false)) }
+
+        #[unsafe(method(copyImageText:))]
+        fn copy_image_text(&self, _: Option<&AnyObject>) { self.act(|id| app().copy_image_text(id)) }
 
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().toggle_pin(id)) }
@@ -787,6 +790,16 @@ impl Panel {
         match id.and_then(|id| self.row_of(id).or_else(near)) {
             Some(r) => self.select(r),
             None => self.schedule_preview(0.0),
+        }
+    }
+
+    /// An image turned out to have a text in it. Only a search can list it now, and only
+    /// its own preview changes.
+    pub fn text_found(&self, id: i64) {
+        if !self.ivars().search.stringValue().is_empty() {
+            self.reload();
+        } else if self.selected() == Some(id) {
+            self.schedule_preview(0.0);
         }
     }
 
@@ -1214,9 +1227,8 @@ impl Panel {
         gear.look_for_mouse();
     }
 
-    fn fill_menu(&self, menu: &NSMenu) {
+    fn fill_menu(&self, menu: &NSMenu, row: NSInteger) {
         menu.removeAllItems();
-        let row = self.ivars().table.clickedRow();
         let Some(Entry::Clip { id, .. }) = self.entry(row) else { return };
         self.select(row);
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
@@ -1247,6 +1259,9 @@ impl Panel {
                 // Only copies while pasting is off.
                 add(tr().copy_plain, sel!(pastePlain:));
             }
+        }
+        if clip.kind == Kind::Image && app().store().has_image_text(id).unwrap_or(false) {
+            add(tr().copy_text, sel!(copyImageText:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));
@@ -1315,6 +1330,14 @@ impl Panel {
     #[cfg(feature = "self-test")]
     pub fn preview(&self) -> Option<Rc<Preview>> {
         self.ivars().preview.borrow().clone()
+    }
+
+    /// What a right click on a row shows.
+    #[cfg(feature = "self-test")]
+    pub fn clip_menu(&self, row: NSInteger) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        self.fill_menu(&menu, row);
+        menu
     }
 
     /// Nothing when there is nothing to undo.

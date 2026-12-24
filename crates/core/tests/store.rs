@@ -1,5 +1,6 @@
 use copylatch_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
-use std::path::PathBuf;
+use rusqlite::{Connection, params};
+use std::path::{Path, PathBuf};
 
 const DAY: i64 = 86_400_000;
 
@@ -80,6 +81,63 @@ fn pins_stay_on_top_in_the_order_they_were_pinned() {
     s.set_pinned(v[0], true).unwrap();
     s.set_pinned(v[2], true).unwrap();
     assert_eq!(ids(&s, ""), [v[2], v[0], v[3], v[1]]);
+}
+
+#[test]
+fn an_image_is_found_by_the_text_in_it() {
+    let mut s = Store::in_memory().unwrap();
+    let picture = |s: &mut Store, data: &[u8], page: &str, at| {
+        let (mut c, k) = clip(uti::PNG, data, "Safari");
+        c.source_url = Some(page.into());
+        s.insert(&c, k, None, at).unwrap().id
+    };
+    let bill = picture(&mut s, b"bill", "https://one.example/", 1);
+    let photo = picture(&mut s, b"photo", "https://one.example/", 2);
+    let note = text(&mut s, "fattura in arrivo", 3);
+    let found = |s: &Store, id| (s.is_read(id).unwrap(), s.has_image_text(id).unwrap(), s.image_text(id).unwrap());
+    assert_eq!(found(&s, bill), (false, false, None));
+
+    s.set_image_text(bill, Some("Fattura n. 4821\nPerché no\n請求書")).unwrap();
+    s.set_image_text(photo, Some("")).unwrap();
+    assert_eq!(found(&s, bill), (true, true, Some("Fattura n. 4821\nPerché no\n請求書".into())));
+    assert_eq!(found(&s, photo), (true, false, None), "nothing in it, and no need to look again");
+    assert_eq!(
+        [ids(&s, "FATTURA"), ids(&s, "perche 4821"), ids(&s, "請求書")],
+        [vec![note, bill], vec![bill], vec![bill]]
+    );
+    // Together with the page it comes from and with the filters.
+    assert_eq!([ids(&s, "4821 one.example"), ids(&s, "fattura type:image app:safari")], [[bill], [bill]]);
+    assert!(ids(&s, "4821 arrivo").is_empty());
+
+    // Copied again, from elsewhere.
+    assert_eq!(picture(&mut s, b"bill", "https://two.example/", 4), bill);
+    assert_eq!([ids(&s, "4821 two.example"), ids(&s, "4821 one.example")], [[bill], [bill]]);
+    assert!(found(&s, bill).0);
+
+    s.delete(bill).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "4821").len()), ((false, false, None), 0));
+    // It was deleted while it was being read.
+    s.set_image_text(bill, Some("too late")).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "late").len()), ((false, false, None), 0));
+}
+
+#[test]
+fn images_are_read_once_from_the_newest() {
+    let mut s = Store::in_memory().unwrap();
+    let [a, b, c] = [1, 2, 3].map(|at| add(&mut s, uti::PNG, &[at as u8], "Safari", at));
+    text(&mut s, "not an image", 9);
+    assert_eq!(s.unread_image().unwrap(), Some(c));
+    s.set_image_text(c, Some("")).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(b));
+    // One that fails lets the others go first, and is not tried for ever.
+    s.set_image_text(b, None).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(a));
+    s.set_image_text(a, Some("a")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(s.unread_image().unwrap(), Some(b));
+        s.set_image_text(b, None).unwrap();
+    }
+    assert_eq!((s.unread_image().unwrap(), s.is_read(b).unwrap()), (None, false));
 }
 
 #[test]
@@ -245,6 +303,148 @@ fn history_and_settings_survive_a_restart() {
     let s = Store::open(&path).unwrap();
     assert_eq!(ids(&s, "ancora"), [id]);
     assert_eq!(s.settings().unwrap(), wanted);
+}
+
+/// The history as versions up to 0.4.0 make it. It never changes.
+const VERSION_1: &str = "
+PRAGMA auto_vacuum = INCREMENTAL;
+PRAGMA journal_mode = WAL;
+BEGIN;
+CREATE TABLE clips(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    fingerprint BLOB NOT NULL UNIQUE,
+    app_id TEXT,
+    app_name TEXT,
+    app_folded TEXT,
+    source_url TEXT,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    copies INTEGER NOT NULL DEFAULT 1,
+    pin INTEGER,
+    bytes INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER
+);
+CREATE INDEX clips_by_time ON clips(last_at);
+CREATE TABLE reps(
+    clip INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+    item INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    uti TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY(clip, item, seq)
+);
+CREATE TABLE thumbs(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, png BLOB NOT NULL);
+CREATE TABLE search(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, folded TEXT NOT NULL);
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+PRAGMA user_version = 1;
+COMMIT;
+";
+
+/// How those versions store the text "uno", then "due", and pin the first one.
+fn fill_version_1(db: &Connection, print: impl Fn(&str) -> Vec<u8>) {
+    for (at, t) in (1i64..).zip(["uno", "due"]) {
+        db.execute(
+            "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
+             first_at, last_at, bytes, width, height) VALUES(0,?1,?2,'com.example.mail','Mail','mail',NULL,?3,?3,3,NULL,NULL)",
+            params![t, print(t), at],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, t]).unwrap();
+        db.execute("INSERT INTO reps VALUES(?1,0,0,'public.utf8-plain-text',?2)", params![id, t.as_bytes()]).unwrap();
+    }
+    db.execute("UPDATE clips SET pin = 1 WHERE id = 1", []).unwrap();
+    db.execute("INSERT INTO settings VALUES('max_mb', '5')", []).unwrap();
+}
+
+fn version(path: &Path) -> i64 {
+    Connection::open(path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn a_history_of_version_1_gets_the_text_of_images_and_loses_nothing() {
+    let dir = TempDir::new("upgrade");
+    let path = dir.0.join("history.sqlite");
+    let print = |t: &str| {
+        let (c, k) = clip(uti::TEXT, t.as_bytes(), "Mail");
+        c.fingerprint(k).to_vec()
+    };
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, print);
+        // And an image.
+        db.execute_batch(
+            "INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'00', 3, 3, 3);
+             INSERT INTO search VALUES(3, 'https://example.com/'); INSERT INTO reps VALUES(3,0,0,'public.png',x'696d67');",
+        )
+        .unwrap();
+    }
+    assert_eq!(version(&path), 1);
+    {
+        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        assert!(aside.is_none());
+        assert_eq!((ids(&s, ""), ids(&s, "due app:mail"), ids(&s, "example.com")), (vec![1, 3, 2], vec![2], vec![3]));
+        let c = s.clip(1).unwrap().unwrap();
+        assert_eq!((c.title.as_str(), c.pinned, c.copies), ("uno", true, 1));
+        assert_eq!(s.text(2, 100).unwrap().as_deref(), Some("due"));
+        assert_eq!(s.settings().unwrap().max_mb, 5);
+        // The images already there are waiting to be read.
+        assert_eq!(s.unread_image().unwrap(), Some(3));
+        s.set_image_text(3, Some("Totale 12 €")).unwrap();
+        assert_eq!(text(&mut s, "uno", 4), 1);
+    }
+    assert_eq!(version(&path), 2);
+    {
+        // Whoever goes back to an old version: it only looks for version 0, and goes on
+        // as before. It copies the image again, and another one, and deletes a text.
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             UPDATE clips SET last_at = 5, copies = copies + 1 WHERE fingerprint = x'00';
+             INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'01', 6, 6, 3);
+             INSERT INTO search VALUES(4, ''); INSERT INTO reps VALUES(4,0,0,'public.png',x'696d68');
+             DELETE FROM clips WHERE id = 2;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!((ids(&s, ""), ids(&s, "totale")), (vec![1, 4, 3], vec![3]));
+    // It goes on from where it was, without starting over.
+    assert_eq!(s.unread_image().unwrap(), Some(4));
+}
+
+#[test]
+fn an_upgrade_that_fails_changes_nothing() {
+    let dir = TempDir::new("half-upgrade");
+    let path = dir.0.join("history.sqlite");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, |t| t.into());
+        // In the way of the new table.
+        db.execute_batch("CREATE TABLE texts(other TEXT)").unwrap();
+    }
+    // Nor is the file taken for a damaged one.
+    assert!(Store::open_or_recover(&path, 9).is_err());
+    assert_eq!(version(&path), 1);
+    Connection::open(&path).unwrap().execute_batch("DROP TABLE texts").unwrap();
+    assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
+}
+
+#[test]
+fn a_history_from_the_future_is_left_as_it_is() {
+    let dir = TempDir::new("future");
+    let path = dir.0.join("history.sqlite");
+    text(&mut Store::open(&path).unwrap(), "uno", 1);
+    let later = "ALTER TABLE clips ADD COLUMN folder INTEGER; PRAGMA user_version = 7;";
+    Connection::open(&path).unwrap().execute_batch(later).unwrap();
+    let mut s = Store::open(&path).unwrap();
+    text(&mut s, "due", 2);
+    assert_eq!((ids(&s, "").len(), version(&path)), (2, 7));
 }
 
 #[test]

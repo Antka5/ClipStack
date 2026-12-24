@@ -59,11 +59,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Plain text",
     open_page: "Open page",
 
-    // Right click on a clip.
+    // Right click on a clip. "Copy text" is for an image with a text in it, and is a
+    // button of the preview too, next to "Save…".
     paste: "Paste",
     paste_plain: "Paste as plain text",
     copy: "Copy",
     copy_plain: "Copy as plain text",
+    copy_text: "Copy text",
     save_image: "Save image…",
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",
@@ -160,8 +162,11 @@ pub const STRINGS: Strings = Strings {
         graphite: "Graphite",
     },
 
-    // Settings, History.
+    // Settings, History. "Read it" is the text inside images.
     also_save: "Also save",
+    text_in_images: "Text in images",
+    read_images: "Read it, to search and copy it",
+    read_images_note: "This happens on your Mac, and nothing is sent anywhere.",
     keep_text: "Keep text for",
     keep_images: "Keep images for",
     keep_files: "Keep files for",

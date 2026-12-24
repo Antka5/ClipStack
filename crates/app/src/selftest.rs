@@ -15,6 +15,7 @@
 //! Add `--visible` to see them.
 
 use crate::app::{App, app};
+use crate::images::CgImage;
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
 use crate::sounds;
@@ -29,16 +30,17 @@ use copylatch_core::{
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, Sel};
 use objc2::{
-    AnyThread, ClassType, DowncastTarget, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel,
+    AnyThread, ClassType, DowncastTarget, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send,
+    sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
+    NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
+    NSPasteboardWriting, NSScreen, NSScrollView, NSStringDrawing, NSTabViewController, NSTableCellView, NSTextField,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -55,6 +57,8 @@ const MAX_USED_MB: f64 = 40.0;
 const MAX_GROWTH_MB: f64 = 0.5;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
+/// Reading in the app itself would take more than 100.
+const MAX_READING_MB: f64 = 10.0;
 
 thread_local! {
     static FAILED: Cell<u32> = const { Cell::new(0) };
@@ -121,6 +125,7 @@ pub fn run(mtm: MainThreadMarker) {
     }
     if memory {
         measure(mtm, &board);
+        measure_reading(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
@@ -137,6 +142,7 @@ pub fn run(mtm: MainThreadMarker) {
         old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
+        reading(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
         buttons(mtm);
@@ -246,8 +252,8 @@ pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifi
     spin(mtm, 0.02);
 }
 
-/// A drawing that looks like a screenshot, as `kind` data.
-pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
+/// What `draw` draws, as `kind` data.
+fn drawing(width: isize, height: isize, kind: NSBitmapImageFileType, draw: impl FnOnce()) -> Vec<u8> {
     autoreleasepool(|_| {
         // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
         let rep = unsafe {
@@ -259,6 +265,17 @@ pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileT
         let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("context");
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&context));
+        draw();
+        NSGraphicsContext::restoreGraphicsState_class();
+        let none: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        // SAFETY: an empty dictionary is always a valid set of properties.
+        unsafe { rep.representationUsingType_properties(kind, &none) }.expect("encoded").to_vec()
+    })
+}
+
+/// A drawing that looks like a screenshot, without any text.
+pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileType) -> Vec<u8> {
+    drawing(width, height, kind, || {
         let (w, h) = (width as f64, height as f64);
         let fill = |x: f64, y: f64, fw: f64, fh: f64, r: f64, c: (f64, f64, f64)| {
             NSColor::colorWithSRGBRed_green_blue_alpha(c.0, c.1, c.2, 1.0).set();
@@ -277,10 +294,29 @@ pub fn painting(width: isize, height: isize, seed: u32, kind: NSBitmapImageFileT
             let tall = 0.14 + f64::from((seed * 7 + i * 5) % 9) * 0.045;
             fill(0.54 + f64::from(i) * 0.075, 0.17, 0.05, tall, 0.006, (0.12, 0.62, 0.58));
         }
-        NSGraphicsContext::restoreGraphicsState_class();
-        let none: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
-        // SAFETY: an empty dictionary is always a valid set of properties.
-        unsafe { rep.representationUsingType_properties(kind, &none) }.expect("encoded").to_vec()
+    })
+}
+
+/// A made-up page: lines of text from the top left, `size` pixels tall. Without a
+/// `paper` it is transparent.
+fn written(width: isize, height: isize, size: f64, paper: Option<&NSColor>, ink: &NSColor, lines: &[&str]) -> Vec<u8> {
+    drawing(width, height, NSBitmapImageFileType::PNG, || {
+        if let Some(paper) = paper {
+            paper.set();
+            NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(width as f64, height as f64)));
+        }
+        let font: Retained<AnyObject> = NSFont::systemFontOfSize(size).into();
+        let ink: Retained<AnyObject> = ink.retain().into();
+        // SAFETY: AppKit's own names, each with the type it wants. A line of its own for
+        // each text, from the bottom left corner.
+        unsafe {
+            let look =
+                NSDictionary::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[&*font, &*ink]);
+            for (i, line) in lines.iter().enumerate() {
+                let y = height as f64 - size * 1.6 * (i as f64 + 2.0);
+                NSString::from_str(line).drawAtPoint_withAttributes(NSPoint::new(size * 2.0, y), Some(&look));
+            }
+        }
     })
 }
 
@@ -992,6 +1028,168 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         text_fits && icon_fits && large_fits && tall_fits
     });
     app().apply(Settings::default());
+}
+
+// MARK: Text in images
+
+/// Waits for the reading process. The first one ever, or after an update of macOS,
+/// prepares the model and takes long.
+fn wait_long(mtm: MainThreadMarker, what: &dyn Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !what() {
+        if start.elapsed().as_secs() > 400 {
+            return false;
+        }
+        spin(mtm, 0.05);
+    }
+    true
+}
+
+/// Reads all the images, without the pauses that there are when nobody uses the Mac.
+fn read_all(mtm: MainThreadMarker) -> bool {
+    wait_long(mtm, &|| {
+        app().reader().read_others();
+        !app().reader().is_busy() && app().store().unread_image().expect("images").is_none()
+    })
+}
+
+/// Reads text in made-up images, with the real process that does it.
+fn reading(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let (white, black) = (NSColor::whiteColor(), NSColor::blackColor());
+    let page = |lines: &[&str]| written(1600, 900, 32.0, Some(&white), &black, lines);
+    let copy_png = |png: &[u8]| {
+        copy(mtm, board, "CleanShot X", &[&[(uti::PNG, png)]]);
+        app().store().rows(&Query::default(), None).expect("rows")[0].id
+    };
+    let found = |q: &str| -> Vec<i64> {
+        app().store().rows(&Query::parse(q), None).expect("rows").iter().map(|r| r.id).collect()
+    };
+    let text_of = |id: i64| app().store().image_text(id).expect("text").unwrap_or_default();
+
+    let bill = page(&["Perché la città è così bella?", "Fattura n. 4821 del 12 marzo"]);
+    let mixed = page(&["Cannot open the file: permission denied", "会議は木曜日の午後に始まります"]);
+    let (bill, mixed) = (copy_png(&bill), copy_png(&mixed));
+    let photo = copy_png(&painting(1600, 1000, 1, NSBitmapImageFileType::PNG));
+    check!("images are listed before anyone reads them", found("").len() == 3 && found("fattura").is_empty());
+    app().reader().hold(false);
+    let start = std::time::Instant::now();
+    check!("the images that were already there are read", read_all(mtm));
+    println!("     reading three images, the first time: {:.1} s", start.elapsed().as_secs_f64());
+    check!("an image is found by its text, in Italian", found("PERCHE citta 4821") == [bill]);
+    check!("in English", found("permission denied") == [mixed]);
+    check!("and in Japanese", found("木曜日") == [mixed]);
+    check!(
+        "with its accents and its lines",
+        text_of(bill) == "Perché la città è così bella?\nFattura n. 4821 del 12 marzo"
+    );
+    let store = |id| (app().store().is_read(id).expect("read"), app().store().has_image_text(id).expect("text"));
+    check!("one without text is read and has none", store(photo) == (true, false));
+
+    // The menu and the preview, on the image without text, then on the one with it.
+    app().open_panel(false);
+    let offers = |row: isize| {
+        let menu = app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+        preview(mtm);
+        let window = app().with_panel(|p| p.windows().1).flatten().expect("the preview is open");
+        let buttons = find::<NSButton>(&window.contentView().expect("contents"));
+        let button = buttons.iter().any(|b| b.title().to_string() == tr().copy_text);
+        (items(&menu).iter().position(|i| i.0 == tr().copy_text), button)
+    };
+    check!("without text there is nothing to copy", offers(1) == (None, false));
+    let (item, button) = offers(2);
+    check!("with text, the menu and the preview offer it", item == Some(1) && button);
+    let menu = app().with_panel(|p| p.clip_menu(3)).expect("the panel is open");
+    menu.performActionForItemAtIndex(1);
+    spin(mtm, 0.1);
+    let types: Vec<String> = board.types().map(|t| t.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!(
+        "it copies the text and not the image",
+        text.as_ref() == Some(&text_of(bill)) && !types.iter().any(|t| t == uti::PNG)
+    );
+    check!("and closes the panel, without pasting", app().with_panel(|_| ()).is_none());
+    app().check_pasteboard(origin("Notes"));
+    check!("the text does not become another clip", found("").len() == 3 && found("")[0] == bill);
+
+    // From here on, what is copied is read by itself.
+    app().open_panel(false);
+    app().with_panel(|p| p.type_text("ricevuta 77"));
+    let png = page(&["Ricevuta 77"]);
+    let fresh = copy_png(&png);
+    check!("a new image is there before its text", !store(fresh).0 && app().with_panel(|p| p.count()) == Some(0));
+    let start = std::time::Instant::now();
+    let listed = || app().with_panel(|p| p.count()) == Some(1);
+    check!("which reaches the open search by itself", (0..20).any(|_| wait(mtm, &listed)));
+    println!("     reading one image, and showing it: {:.1} s", start.elapsed().as_secs_f64());
+    app().close_panel();
+    copy_png(&painting(300, 200, 3, NSBitmapImageFileType::PNG));
+    read_all(mtm);
+    copy_png(&png);
+    check!(
+        "copied again it keeps the text, and is not read twice",
+        !app().reader().is_busy() && found("ricevuta") == [fresh]
+    );
+
+    // Shapes that a single look would miss.
+    let lines: Vec<String> = (1..=150).map(|i| format!("Riga {i} di una pagina molto lunga")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let long = copy_png(&written(1200, 6600, 26.0, Some(&white), &black, &lines));
+    let menu =
+        "lampada finestra treno giardino ponte carta fiume scala vento mercato porta libro strada notte mare pietra";
+    let small = copy_png(&written(2560, 1440, 13.0, Some(&white), &black, &[menu, "Archivio 2024", menu]));
+    let clear = copy_png(&written(800, 300, 26.0, None, &black, &["nero su trasparente"]));
+    let glass = copy_png(&written(800, 300, 26.0, None, &white, &["bianco su trasparente"]));
+    let mut broken = page(&["mai letto"]);
+    broken.truncate(200);
+    let broken = copy_png(&broken);
+    check!("odd images are read too", read_all(mtm));
+    let read = text_of(long);
+    let all = lines.iter().filter(|l| read.lines().any(|r| r == **l)).count();
+    check!(format!("a long page is read to the end, in order ({all} of 150)"), all > 145 && read.ends_with(lines[149]));
+    check!(
+        "small letters on a large screen are found, each line once",
+        text_of(small) == format!("{menu}\nArchivio 2024\n{menu}")
+    );
+    check!("so is a text on nothing, dark or light", found("trasparente") == [glass, clear]);
+    check!("a damaged image is not a problem", store(broken) == (true, false));
+
+    app().apply(Settings { read_images: false, ..app().settings() });
+    let ignored = copy_png(&page(&["non leggermi"]));
+    app().reader().read_others();
+    check!("turned off, nothing is read", !app().reader().is_busy() && !store(ignored).0);
+    check!("but what was already read stays", found("fattura") == [bill]);
+    app().apply(Settings { read_images: true, ..app().settings() });
+    check!("turned on again, it catches up", read_all(mtm) && found("leggermi") == [ignored]);
+    app().reader().hold(true);
+    abandoned(&png);
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
+/// The reading process ends when the app does, even if it is killed.
+fn abandoned(png: &[u8]) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let start = || {
+        let program = std::env::current_exe().expect("this program");
+        let pipes =
+            Command::new(program).arg(crate::reader::ARGUMENT).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        let mut child = pipes.expect("started");
+        let mut input = child.stdin.take().expect("a pipe");
+        input.write_all(&(png.len() as u64).to_le_bytes()).expect("sent");
+        (child, input)
+    };
+    for (name, whole) in [("while it waits for the image", false), ("while it reads", true)] {
+        let (mut child, mut input) = start();
+        input.write_all(if whole { png } else { &png[..100] }).expect("sent");
+        drop(input);
+        let mut text = String::new();
+        child.stdout.take().expect("a pipe").read_to_string(&mut text).expect("nothing");
+        let failed = !child.wait().expect("ended").success();
+        check!(format!("without the app the reading ends, {name}"), failed && text.is_empty());
+    }
 }
 
 /// The preview, once it shows the selected clip and stands still, with a picture as
@@ -1924,6 +2122,43 @@ fn display_asleep() -> bool {
     unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 }
 
+/// Reads a queue of screenshots. The work is in another process: here only the image
+/// goes by, and nothing may stay.
+fn measure_reading(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    let (white, black) = (NSColor::whiteColor(), NSColor::blackColor());
+    for i in 0..16 {
+        let lines: Vec<String> = (0..30).map(|n| format!("Riga {n} della schermata {i}, con del testo")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &written(2560, 1440, 26.0, Some(&white), &black, &lines))]]);
+    }
+    let found = || app().store().rows(&Query::parse("schermata"), None).expect("rows").len();
+    let most = Cell::new(0.0f64);
+    let read = |many: usize| {
+        wait_long(mtm, &|| {
+            most.set(most.get().max(footprint()));
+            if found() < many {
+                app().reader().read_others();
+            }
+            found() >= many && !app().reader().is_busy()
+        })
+    };
+    let quiet = settled(mtm);
+    app().reader().hold(false);
+    let mut all = read(8);
+    let held = in_use();
+    let start = std::time::Instant::now();
+    all &= read(16);
+    let each = start.elapsed().as_secs_f64() / 8.0;
+    let (growth, after) = (in_use() - held, settled(mtm));
+    println!("     before reading: {quiet:.1} MB, while it reads: {:.1} MB at most, then: {after:.1} MB", most.get());
+    println!("     in use: {held:.1} MB after 8 screenshots, and {growth:.2} MB more after 16");
+    println!("     each one takes {each:.1} s");
+    check!("a queue of images is read to the end", all && found() == 16);
+    check!(format!("reading adds no more than {MAX_READING_MB} MB to the app"), most.get() - quiet < MAX_READING_MB);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 8 readings"), growth < MAX_GROWTH_MB);
+}
+
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings
 /// and a large one.
 fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
@@ -2073,8 +2308,17 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     // Past the pasteboard, which only knows the present.
     let mut store = Store::open(&data.join("history.sqlite")).expect("the history");
     let [_, id] = [1, 2].map(|_| store.insert(&clip, kind, None, at).expect("stored").id);
+    // And the image with the most buttons.
+    let png = painting(400, 300, 1, NSBitmapImageFileType::PNG);
+    let reps = [(uti::PNG, &png[..]), (uti::CHROMIUM_SOURCE, page.as_bytes())];
+    let reps = reps.map(|(t, d)| Representation { item: 0, uti: t.into(), data: d.into() });
+    let clip = Capture { reps: reps.into(), app_name: Some("Safari".into()), ..Capture::default() };
+    let (clip, kind) = clip.normalize().expect("an image");
+    let image = store.insert(&clip, kind, None, at - 1).expect("stored").id;
+    store.set_image_text(image, Some("Testo")).expect("stored");
     drop(store);
     app().toggle_pin(id);
+    app().toggle_pin(image);
     let before = strings::language();
     for l in Language::ALL {
         let (mut wrong, mut off_center) = (Vec::new(), false);
@@ -2097,6 +2341,11 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 look(&windows, if paused { "paused" } else { "panel" });
                 off_center |= !centered();
             }
+        }
+        app().with_panel(|p| p.step(1));
+        preview(mtm).expect("the preview is open");
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            look(&[Some(main), preview].into_iter().flatten().collect::<Vec<_>>(), "image");
         }
         app().close_panel();
         // As narrow as it gets, with all of its buttons.
@@ -2378,15 +2627,4 @@ fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
         rep.and_then(|r| r.representationUsingType_properties(NSBitmapImageFileType::PNG, &options))
             .is_some_and(|d| std::fs::write(path, d.to_vec()).is_ok())
     }
-}
-
-/// Only gives the pointer the type Objective-C expects.
-#[repr(C)]
-struct CgImage {
-    _opaque: [u8; 0],
-}
-
-// SAFETY: matches the encoding of CGImageRef.
-unsafe impl objc2::RefEncode for CgImage {
-    const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
 }

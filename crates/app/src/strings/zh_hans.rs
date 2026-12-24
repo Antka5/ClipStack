@@ -51,6 +51,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "粘贴为纯文本",
     copy: "拷贝",
     copy_plain: "拷贝为纯文本",
+    copy_text: "拷贝文本",
     save_image: "存储图片…",
     never_save_from: |app| format!("不再存储来自“{app}”的内容"),
     delete: "删除",
@@ -139,6 +140,9 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "同时存储",
+    text_in_images: "图片中的文本",
+    read_images: "识别文本，以便搜索和拷贝",
+    read_images_note: "识别在你的 Mac 上进行，不会发送任何内容。",
     keep_text: "文本保留",
     keep_images: "图片保留",
     keep_files: "文件保留",

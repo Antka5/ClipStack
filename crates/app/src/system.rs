@@ -61,6 +61,7 @@ unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: Ref, code: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPost(tap: u32, event: Ref);
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
     fn CFRelease(object: Ref);
 }
 
@@ -73,6 +74,14 @@ unsafe extern "C" {
 /// Milliseconds since 1970.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Seconds since the last key, click or movement of the mouse, in any app.
+pub fn idle_seconds() -> f64 {
+    const WHOLE_SESSION: i32 = 0;
+    const ANY_INPUT: u32 = u32::MAX;
+    // SAFETY: it only answers, and needs no permission: it does not say what was typed.
+    unsafe { CGEventSourceSecondsSinceLastEventType(WHOLE_SESSION, ANY_INPUT) }
 }
 
 /// Local midnight, `days` days before the day `at` falls in.
