@@ -1,0 +1,27 @@
+name: Record the demo
+
+# Films docs/images/demo.gif, so that nobody has to give up their screen for it. It starts
+# by hand, or when a branch whose name begins with "demo/" is pushed.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["demo/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install ffmpeg
+      - run: |
+          clang -fobjc-arc -framework AppKit scripts/retina-screen.m -o "$RUNNER_TEMP/retina-screen"
+          "$RUNNER_TEMP/retina-screen" ./scripts/make-demo.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: docs/images/demo.gif
