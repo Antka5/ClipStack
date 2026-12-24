@@ -28,6 +28,12 @@ pub const STRINGS: Strings = Strings {
     paused: "Gepauzeerd: kopieën worden niet bewaard",
     pause: "Pauzeer",
     resume: "Hervat",
+    for_15_minutes: "15 minuten",
+    for_1_hour: "1 uur",
+    until_tomorrow: "Tot morgenochtend",
+    until_resumed: "Tot nader order",
+    paused_until: |time| format!("Gepauzeerd tot {time}"),
+    paused_until_tomorrow: "Gepauzeerd tot morgenochtend",
     settings_and_more: "Instellingen en meer",
 
     now: "nu",

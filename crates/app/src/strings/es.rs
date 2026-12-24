@@ -28,6 +28,12 @@ pub const STRINGS: Strings = Strings {
     paused: "En pausa: las copias no se guardan",
     pause: "Pausa",
     resume: "Reanudar",
+    for_15_minutes: "Durante 15 minutos",
+    for_1_hour: "Durante 1 hora",
+    until_tomorrow: "Hasta mañana por la mañana",
+    until_resumed: "Hasta nuevo aviso",
+    paused_until: |time| format!("En pausa hasta las {time}"),
+    paused_until_tomorrow: "En pausa hasta mañana por la mañana",
     settings_and_more: "Ajustes y más",
 
     now: "ahora",

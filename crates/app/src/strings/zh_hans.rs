@@ -28,6 +28,12 @@ pub const STRINGS: Strings = Strings {
     paused: "已暂停：不会存储拷贝的内容",
     pause: "暂停",
     resume: "继续",
+    for_15_minutes: "15 分钟",
+    for_1_hour: "1 小时",
+    until_tomorrow: "直到明天早上",
+    until_resumed: "直到手动继续",
+    paused_until: |time| format!("已暂停至 {time}"),
+    paused_until_tomorrow: "已暂停至明天早上",
     settings_and_more: "设置及其他",
 
     now: "刚刚",
