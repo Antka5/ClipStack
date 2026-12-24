@@ -50,7 +50,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "copylatch"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "block2",
  "copylatch-core",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "copylatch-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rusqlite",
  "sha2",
