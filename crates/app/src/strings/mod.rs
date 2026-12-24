@@ -27,6 +27,7 @@ pub struct Strings {
     pub colon: &'static str,
 
     pub search: &'static str,
+    pub dates: [&'static str; 4],
     pub all: &'static str,
     pub text: &'static str,
     pub images: &'static str,
@@ -36,6 +37,8 @@ pub struct Strings {
     pub today: &'static str,
     pub yesterday: &'static str,
     pub last_week: &'static str,
+    pub last_month: &'static str,
+    pub another_day: &'static str,
     pub older: &'static str,
     pub no_results: &'static str,
     pub nothing_yet: &'static str,
@@ -44,8 +47,17 @@ pub struct Strings {
     pub key_plain: &'static str,
     pub key_pin: &'static str,
     pub paused: &'static str,
+    pub still_to_paste: fn(u64) -> String,
     pub pause: &'static str,
     pub resume: &'static str,
+    pub for_next_copy: &'static str,
+    pub for_15_minutes: &'static str,
+    pub for_1_hour: &'static str,
+    pub until_tomorrow: &'static str,
+    pub until_resumed: &'static str,
+    pub paused_until: fn(&str) -> String,
+    pub paused_until_tomorrow: &'static str,
+    pub paused_for_next_copy: &'static str,
     pub settings_and_more: &'static str,
 
     pub now: &'static str,
@@ -68,14 +80,34 @@ pub struct Strings {
     pub plain_text: &'static str,
     pub open_page: &'static str,
 
+    pub selected: fn(u64) -> String,
+    pub and_more: fn(u64) -> String,
+    pub not_together: &'static str,
+    pub too_large: fn(&str) -> String,
+    pub delete_clips: fn(u64) -> String,
+    pub delete_again: &'static str,
+    pub one_by_one: &'static str,
+
     pub paste: &'static str,
     pub paste_plain: &'static str,
     pub copy: &'static str,
     pub copy_plain: &'static str,
+    pub rename: &'static str,
+    pub copy_text: &'static str,
     pub save_image: &'static str,
+    pub share: &'static str,
     pub never_save_from: fn(&str) -> String,
     pub delete: &'static str,
 
+    pub edit: &'static str,
+    pub edit_text: &'static str,
+    pub edit_note: &'static str,
+    pub save_text: &'static str,
+    pub discard_question: &'static str,
+    pub discard: &'static str,
+    pub keep_editing: &'static str,
+
+    pub stop_one_by_one: &'static str,
     pub open_history: &'static str,
     pub clear_history: &'static str,
     pub about_copylatch: &'static str,
@@ -87,6 +119,18 @@ pub struct Strings {
     pub clear_detail: &'static str,
     pub clear: &'static str,
     pub cancel: &'static str,
+
+    pub preview: &'static str,
+    pub filter: &'static str,
+    pub found: fn(u64) -> String,
+    pub link: &'static str,
+    pub file: &'static str,
+    pub is_pinned: &'static str,
+    pub did_copy: &'static str,
+    pub did_paste: &'static str,
+    pub did_pin: &'static str,
+    pub did_unpin: &'static str,
+    pub did_delete: &'static str,
 
     pub general: &'static str,
     pub appearance: &'static str,
@@ -120,6 +164,12 @@ pub struct Strings {
     pub startup: &'static str,
     pub open_at_login: &'static str,
     pub change_refused: &'static str,
+    pub settings: &'static str,
+    pub export: &'static str,
+    pub import: &'static str,
+    pub import_note: &'static str,
+    pub not_settings: &'static str,
+    pub settings_not_exported: &'static str,
     pub sounds: SoundNames,
 
     pub theme: &'static str,
@@ -132,6 +182,9 @@ pub struct Strings {
     pub tints: TintNames,
 
     pub also_save: &'static str,
+    pub text_in_images: &'static str,
+    pub read_images: &'static str,
+    pub read_images_note: &'static str,
     pub keep_text: &'static str,
     pub keep_images: &'static str,
     pub keep_files: &'static str,
@@ -157,6 +210,17 @@ pub struct Strings {
     pub version: &'static str,
     pub code: &'static str,
     pub daily_check: &'static str,
+    pub uninstall: &'static str,
+
+    pub uninstall_question: &'static str,
+    pub uninstall_detail: &'static str,
+    pub delete_history: &'static str,
+    pub delete_settings: &'static str,
+    pub uninstall_now: &'static str,
+    pub uninstall_by_hand: &'static str,
+    pub by_hand_detail: &'static str,
+    pub show_folder: &'static str,
+    pub not_all_deleted: &'static str,
 
     pub software_update: &'static str,
     pub new_version: &'static str,
@@ -172,6 +236,8 @@ pub struct Strings {
 
     pub cannot_open_history: &'static str,
     pub image_not_saved: &'static str,
+    pub nothing_to_share: &'static str,
+    pub nothing_to_share_detail: &'static str,
     pub update_not_installed: &'static str,
     pub cannot_look: &'static str,
     pub bad_answer: &'static str,
@@ -290,7 +356,7 @@ impl Language {
 
     /// Reads codes such as "pt-PT" or "zh-Hans-CN". Whoever reads traditional
     /// Chinese gets their next language instead of the wrong script.
-    fn from_tag(tag: &str) -> Option<Language> {
+    pub fn from_tag(tag: &str) -> Option<Language> {
         let mut parts = tag.split(['-', '_']);
         let base = parts.next()?;
         if base == "zh" && parts.any(|p| matches!(p, "Hant" | "TW" | "HK" | "MO")) {
@@ -386,6 +452,7 @@ fn locale_id(language: Language, current: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use copylatch_core::{Query, query::Days};
 
     fn best(tags: &[&str]) -> Language {
         Language::best(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
@@ -424,6 +491,14 @@ mod tests {
             assert!(list.contains(&format!("<string>{}</string>", l.code())), "{l:?}");
         }
         assert_eq!(list.matches("<string>").count(), Language::ALL.len());
+    }
+
+    #[test]
+    fn the_search_understands_its_own_menu() {
+        let days = [Days::Ago(0), Days::Ago(1), Days::Last(7), Days::Last(30)].map(Some);
+        for l in Language::ALL {
+            assert_eq!(l.strings().dates.map(|d| Query::parse(d).days), days, "{l:?}");
+        }
     }
 
     #[test]

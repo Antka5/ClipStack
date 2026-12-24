@@ -9,13 +9,20 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
 | `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
+| `crates/app/src/queue.rs` | Several clips pasted one by one |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
+| `crates/app/src/editor.rs` | The window to change a text |
 | `crates/app/src/prefs.rs` | Settings window |
+| `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them |
+| `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
+| `crates/app/src/uninstall.rs` | Moves the app to the Trash, with its data if the user wants so |
+| `crates/app/src/share.rs` | The share menu, in a process of its own |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
 | `crates/app/src/sounds.rs` | The sounds of a copy, made by `scripts/make-sounds.py` |
 | `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
+| `crates/app/src/reader.rs` | Reads the text in images, in a process of its own |
 | `crates/app/src/selftest.rs` | Tests that drive the real app |
 
 [docs/design.md](docs/design.md) explains why it is built this way.
@@ -23,7 +30,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 ## Rules that keep it light
 
 - Never load the whole history. The list holds identifiers and asks for a clip when its row becomes visible.
-- Never keep a full-size decoded image. Ask ImageIO for the size you need.
+- Never keep a full-size decoded image. Ask ImageIO for the size you need. Only the process that reads the text in images decodes them whole.
 - Windows are built when they open and dropped when they close.
 - No web views, and think twice before adding a dependency.
 
@@ -39,13 +46,14 @@ target/release/copylatch --self-test screenshots   # behaviour, saves screenshot
 target/release/copylatch --self-test --languages screenshots   # texts that do not fit, in every language
 target/release/copylatch --self-test --memory      # memory limits
 target/release/copylatch --self-test --keys        # real key presses, needs Accessibility
+target/release/copylatch --self-test --share-menu  # the real share menu, chooses nothing
 ```
 
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
-- `--keys` always needs the screen and the keyboard for a few seconds, and CI does not run it.
+- `--keys` and `--share-menu` always need the screen and the keyboard, the first for a few seconds and the second for less than a minute. CI does not run them.
 
 `./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
 
@@ -56,6 +64,15 @@ Every text of the interface is in `crates/app/src/strings/`, one file per langua
 Corrections from native speakers are very welcome. You can edit the file of your language directly on GitHub.
 
 To add a language, follow the steps at the top of `en.rs`, then run the self-test with `--languages`: it opens every window in every language, finds the texts that do not fit and saves the pictures.
+
+## VoiceOver
+
+- A control needs a name: its title, or `setAccessibilityLabel`. The self-tests look for those without one.
+- What can be done with a clip goes in its menu, in `add_actions` of `panel.rs`. VoiceOver offers it on the row by itself.
+- What a clip has to say goes in `voice::clip`, short, and before the app and the date only if it helps to choose.
+- When something happens that only the eyes would notice, say it with `voice::say`.
+
+The self-tests write down what would be said and never turn VoiceOver on. How it sounds has to be tried by hand.
 
 ## Release
 

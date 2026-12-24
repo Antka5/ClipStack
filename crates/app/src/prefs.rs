@@ -2,22 +2,26 @@
 
 use crate::app::{app, ask_for_notifications};
 use crate::panel::{MARGIN, RADIUS, WIDTH};
+use crate::settings_file;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
+use crate::uninstall;
 use crate::views::{self, ClipCell, Sizes, rect};
-use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
+use crate::voice;
+use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont,
-    NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
-    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController,
-    NSTabViewControllerTabStyle, NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSGridCellPlacement,
+    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle,
+    NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
@@ -30,14 +34,19 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const PAGE_WIDTH: f64 = 480.0;
 const PAGE_MARGIN: f64 = 22.0;
 
+/// A name and what follows it, as on the page: "Also save: Images".
+fn named(name: &str, what: &str) -> String {
+    format!("{name}{} {what}", tr().colon)
+}
+
 fn style_note(note: &NSTextField, width: f64) {
     note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
     note.setTextColor(Some(&NSColor::secondaryLabelColor()));
     note.widthAnchor().constraintEqualToConstant(width).setActive(true);
 }
 
-const DAYS: [u32; 7] = [1, 7, 30, 90, 180, 365, 0];
-const SPACE: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
+const DAYS: [u32; 7] = Settings::DAYS;
+const SPACE: [u32; 6] = Settings::SPACES;
 
 fn days_name(days: u32) -> &'static str {
     match days {
@@ -80,11 +89,12 @@ enum Field {
     Space,
     Images,
     Files,
+    ReadImages,
     Updates,
 }
 
 impl Field {
-    const ALL: [Field; 19] = [
+    const ALL: [Field; 20] = [
         Field::Language,
         Field::Position,
         Field::Paste,
@@ -103,8 +113,32 @@ impl Field {
         Field::Space,
         Field::Images,
         Field::Files,
+        Field::ReadImages,
         Field::Updates,
     ];
+}
+
+pub fn opens_at_login() -> bool {
+    // SAFETY: reading the status of our own login item.
+    unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
+}
+
+/// The error is what macOS says about it.
+pub fn open_at_login(on: bool) -> Result<(), String> {
+    // SAFETY: registers or removes this very app as a login item.
+    let result = unsafe {
+        let service = SMAppService::mainAppService();
+        if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
+    };
+    result.map_err(|e| e.localizedDescription().to_string())
+}
+
+/// The menu in a row of a page: the control itself, or among those it holds.
+fn popup_in(control: &NSView) -> Option<Retained<NSPopUpButton>> {
+    match control.downcast_ref::<NSPopUpButton>() {
+        Some(p) => Some(p.retain()),
+        None => control.subviews().iter().find_map(|v| v.downcast::<NSPopUpButton>().ok()),
+    }
 }
 
 // MARK: Shortcut recorder
@@ -124,7 +158,17 @@ define_class!(
         fn accepts_first_responder(&self) -> bool { true }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _: &NSEvent) { if self.ivars().get() { self.stop() } else { self.start() } }
+        fn mouse_down(&self, _: &NSEvent) { self.switch() }
+
+        /// The space bar, or VoiceOver.
+        #[unsafe(method(press:))]
+        fn press(&self, _: Option<&AnyObject>) { self.switch() }
+
+        /// The name on its left and the keys, which are its title.
+        #[unsafe(method_id(accessibilityLabel))]
+        fn spoken(&self) -> Option<Retained<NSString>> {
+            Some(NSString::from_str(&named(tr().shortcut, &self.title().to_string())))
+        }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
@@ -152,6 +196,11 @@ impl Recorder {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 160.0, 24.0)] };
         this.setBezelStyle(NSBezelStyle::Push);
         this.setToolTip(Some(&NSString::from_str(tr().shortcut_tip)));
+        // SAFETY: the action exists on this class, and a button does not own its target.
+        unsafe {
+            this.setTarget(Some(&this));
+            this.setAction(Some(sel!(press:)));
+        }
         this.describe();
         this.widthAnchor().constraintGreaterThanOrEqualToConstant(150.0).setActive(true);
         this
@@ -161,6 +210,10 @@ impl Recorder {
         self.setTitle(&NSString::from_str(&system::describe(app().settings().hotkey)));
     }
 
+    fn switch(&self) {
+        if self.ivars().get() { self.stop() } else { self.start() }
+    }
+
     fn start(&self) {
         self.ivars().set(true);
         app().set_hotkey_enabled(false);
@@ -168,6 +221,7 @@ impl Recorder {
         if let Some(w) = self.window() {
             w.makeFirstResponder(Some(self));
         }
+        voice::say(|| tr().press_keys.into());
     }
 
     fn stop(&self) {
@@ -181,30 +235,17 @@ impl Recorder {
         if !self.ivars().get() {
             return false;
         }
-        let flags = event.modifierFlags();
-        let mut modifiers = 0;
-        for (flag, carbon) in [
-            (NSEventModifierFlags::Command, modifier::COMMAND),
-            (NSEventModifierFlags::Shift, modifier::SHIFT),
-            (NSEventModifierFlags::Option, modifier::OPTION),
-            (NSEventModifierFlags::Control, modifier::CONTROL),
-        ] {
-            if flags.contains(flag) {
-                modifiers |= carbon;
-            }
-        }
+        let modifiers = system::to_carbon(event.modifierFlags());
         let code = event.keyCode();
         if code == ESCAPE && modifiers == 0 {
             self.stop();
             return true;
         }
-        // Without a real modifier the shortcut would swallow normal typing.
-        let function_key = matches!(code, 96..=101 | 103 | 109 | 111 | 118 | 120 | 122);
-        if modifiers & !modifier::SHIFT == 0 && !function_key {
+        let hotkey = Hotkey { key_code: u32::from(code), modifiers };
+        if !hotkey.spares_typing() {
             return true;
         }
         let old = app().settings();
-        let hotkey = Hotkey { key_code: u32::from(code), modifiers };
         app().apply(Settings { hotkey, ..old.clone() });
         if !app().set_hotkey_enabled(true) {
             app().apply(old);
@@ -213,6 +254,7 @@ impl Recorder {
             alert.runModal();
         }
         self.stop();
+        voice::say(|| self.title().to_string());
         true
     }
 }
@@ -293,6 +335,12 @@ define_class!(
             self.refresh();
         }
 
+        #[unsafe(method(exportSettings:))]
+        fn export_settings(&self, _: Option<&AnyObject>) { settings_file::export() }
+
+        #[unsafe(method(importSettings:))]
+        fn import_settings(&self, _: Option<&AnyObject>) { settings_file::import() }
+
         #[unsafe(method(clear:))]
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
 
@@ -312,6 +360,9 @@ define_class!(
 
         #[unsafe(method(checkUpdates:))]
         fn check_updates(&self, _: Option<&AnyObject>) { app().updates().check(true) }
+
+        #[unsafe(method(uninstall:))]
+        fn uninstall(&self, _: Option<&AnyObject>) { uninstall::start() }
 
         #[unsafe(method(openRepository:))]
         fn open_repository(&self, _: Option<&AnyObject>) {
@@ -453,6 +504,7 @@ impl Prefs {
             id: 0,
             kind,
             title: title.into(),
+            name: None,
             app_id: None,
             app_name: Some(app.into()),
             source_url: None,
@@ -480,6 +532,9 @@ impl Prefs {
             cell.setBackgroundStyle(if selected { NSBackgroundStyle::Emphasized } else { NSBackgroundStyle::Normal });
             v.sample.addSubview(&cell);
         }
+        // Made-up clips to look at, not to read.
+        // SAFETY: an empty list.
+        unsafe { v.sample.setAccessibilityChildren(Some(&NSArray::new())) };
         v.sample_height.setConstant(clips.len() as f64 * sizes.row + 2.0 * MARGIN);
     }
 
@@ -506,6 +561,8 @@ impl Prefs {
         }
         let w = &self.ivars().window;
         w.setContentViewController(Some(&tabs));
+        // The page chosen in the toolbar stands in for a title, for those who see it.
+        w.setAccessibilityTitle(Some(ns_string!("Copylatch")));
         w.setDelegate(Some(ProtocolObject::from_ref(self)));
         w.center();
         let _ = self.ivars()._tabs.set(tabs);
@@ -550,15 +607,17 @@ impl Prefs {
         let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr().play_sound, s.sound);
         let which = self.sound_menu(sounds::position(&s.sound_name));
+        which.setAccessibilityLabel(Some(&NSString::from_str(tr().play_sound)));
         let sounding = NSStackView::new(mtm);
         sounding.setAlignment(NSLayoutAttribute::FirstBaseline);
         sounding.addArrangedSubview(&sound);
         sounding.addArrangedSubview(&which);
         let _ = v.sounds.set(which);
         let notify = self.checkbox(Field::Notify, tr().notify, s.notify);
-        // SAFETY: reading the status of our own login item.
-        let at_login = unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled;
-        let login = self.checkbox(Field::Login, tr().open_at_login, at_login);
+        let login = self.checkbox(Field::Login, tr().open_at_login, opens_at_login());
+        let file = NSStackView::new(mtm);
+        file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
+        file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
         self.page(&[
             (tr().language, &language),
             (tr().shortcut, &recorder),
@@ -568,6 +627,7 @@ impl Prefs {
             ("", &sounding),
             ("", &notify),
             (tr().startup, &login),
+            (tr().settings, &file),
         ])
     }
 
@@ -609,12 +669,19 @@ impl Prefs {
             self.popup(Field::Space, &spaces, SPACE.iter().position(|m| *m == s.max_mb).unwrap_or(SPACE.len() - 1));
         let images = self.checkbox(Field::Images, tr().images, s.save_images);
         let files = self.checkbox(Field::Files, tr().files, s.save_files);
+        let read = self.checkbox(Field::ReadImages, tr().read_images, s.read_images);
+        let read = self.column(&[&read, &self.note(tr().read_images_note, 250.0)]);
+        for (b, name) in [(&images, tr().images), (&files, tr().files)] {
+            b.setAccessibilityLabel(Some(&NSString::from_str(&named(tr().also_save, name))));
+        }
         let clear = self.button(tr().clear_button, sel!(clear:));
+        clear.setAccessibilityLabel(Some(&NSString::from_str(tr().clear_history)));
         let note = tr().limits_note;
         let note = self.note(note, 250.0);
         self.page(&[
             (tr().also_save, &images),
             ("", &files),
+            (tr().text_in_images, &read),
             (tr().keep_text, &days(Field::TextDays, s.text_days)),
             (tr().keep_images, &days(Field::ImageDays, s.image_days)),
             (tr().keep_files, &days(Field::FileDays, s.file_days)),
@@ -633,6 +700,7 @@ impl Prefs {
         t.addTableColumn(&column);
         t.setHeaderView(None);
         t.setRowHeight(24.0);
+        t.setAccessibilityLabel(Some(&NSString::from_str(tr().ignored_apps)));
         // SAFETY: this object outlives its window.
         unsafe {
             t.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -659,6 +727,7 @@ impl Prefs {
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         let image = objc2_app_kit::NSApplication::sharedApplication(mtm).applicationIconImage().unwrap_or_default();
         let icon = NSImageView::imageViewWithImage(&image, mtm);
+        views::decorative(&icon);
         icon.widthAnchor().constraintEqualToConstant(96.0).setActive(true);
         icon.heightAnchor().constraintEqualToConstant(96.0).setActive(true);
         let name = views::label(mtm, "Copylatch", 20.0, &NSColor::labelColor());
@@ -669,10 +738,11 @@ impl Prefs {
         let check = self.button(tr().look_for_updates, sel!(checkUpdates:));
         let daily = tr().daily_check;
         let daily = self.checkbox(Field::Updates, daily, app().settings().check_updates);
-        for v in [&**icon as &NSView, &name, &version, &check, &daily, &link] {
+        let uninstall = self.button(tr().uninstall, sel!(uninstall:));
+        for v in [&**icon as &NSView, &name, &version, &check, &daily, &link, &uninstall] {
             stack.addArrangedSubview(v);
         }
-        for v in [&*version as &NSView, &daily] {
+        for v in [&*version as &NSView, &daily, &link] {
             stack.setCustomSpacing_afterView(16.0, v);
         }
         self.wrap(&[&stack])
@@ -690,8 +760,15 @@ impl Prefs {
         let cells: Vec<Retained<NSArray<NSView>>> = rows
             .iter()
             .map(|(name, control)| {
+                // Alone, a menu would only say what is chosen.
+                if let Some(menu) = popup_in(control).filter(|_| !name.is_empty()) {
+                    menu.setAccessibilityLabel(Some(&NSString::from_str(name)));
+                }
                 let name = if name.is_empty() { String::new() } else { format!("{name}{}", tr().colon) };
                 let l = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+                if name.is_empty() {
+                    views::decorative(&l);
+                }
                 NSArray::from_slice(&[&*l as &NSView, control])
             })
             .collect();
@@ -844,6 +921,7 @@ impl Prefs {
             Field::Space => s.max_mb = SPACE[index.min(SPACE.len() - 1)],
             Field::Images => s.save_images = on,
             Field::Files => s.save_files = on,
+            Field::ReadImages => s.read_images = on,
             Field::Updates => s.check_updates = on,
         }
         let heard = matches!(field, Field::Sound | Field::SoundName) && s.sound;
@@ -855,16 +933,11 @@ impl Prefs {
     }
 
     fn set_login(&self, on: bool, control: &NSButton) {
-        // SAFETY: registers or removes this very app as a login item.
-        let result = unsafe {
-            let service = SMAppService::mainAppService();
-            if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
-        };
-        if let Err(e) = result {
+        if let Err(why) = open_at_login(on) {
             control.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
             let alert = NSAlert::new(self.mtm());
             alert.setMessageText(&NSString::from_str(tr().change_refused));
-            alert.setInformativeText(&e.localizedDescription());
+            alert.setInformativeText(&NSString::from_str(&why));
             alert.runModal();
         }
     }
@@ -884,6 +957,7 @@ impl Prefs {
         let cell = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 260.0, 24.0));
         if let Some(icon) = path.and_then(|p| views::shrink(&workspace.iconForFile(&p), 16.0)) {
             let image = NSImageView::imageViewWithImage(&icon, mtm);
+            views::decorative(&image);
             image.setFrame(rect(4.0, 4.0, 16.0, 16.0));
             cell.addSubview(&image);
         }

@@ -3,25 +3,30 @@
 use crate::app::app;
 use crate::strings::{self, tr};
 use crate::system;
+use crate::voice;
 use block2::{RcBlock, StackBlock};
-use copylatch_core::{Clip, Kind, Tint, text};
+use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
-    NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
-    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
-    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
+    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
+    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
+    NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView,
+    NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -79,6 +84,22 @@ pub fn color(tint: Tint) -> Retained<NSColor> {
 /// The color of the text over it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
     if tint == Tint::Yellow { NSColor::blackColor() } else { NSColor::alternateSelectedControlTextColor() }
+}
+
+/// The color behind the words of a search. On the selected row it moves away from the
+/// color of the text, which gets easier to read. On dark glass some colors are as
+/// dark as the glass, so there all of them are lighter.
+fn color_behind(tint: Tint, selected: bool) -> Retained<NSColor> {
+    let color = color(tint);
+    match (selected, tint) {
+        (true, Tint::Yellow) => NSColor::colorWithWhite_alpha(1.0, 0.5),
+        (true, _) => NSColor::colorWithWhite_alpha(0.0, 0.25),
+        (false, _) if is_dark(&NSAppearance::currentDrawingAppearance()) => {
+            let lighter = color.blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
+            lighter.unwrap_or(color).colorWithAlphaComponent(0.3)
+        }
+        (false, _) => color.colorWithAlphaComponent(0.4),
+    }
 }
 
 // MARK: Drawing
@@ -142,6 +163,21 @@ pub fn dot(tint: Tint) -> Retained<NSImage> {
     })
 }
 
+/// A transparent color over the usual white and gray squares, this large. The
+/// picture is a tile of four, whatever the view it fills.
+fn checkered(color: Retained<NSColor>, side: f64) -> Retained<NSColor> {
+    let tile = drawn(NSSize::new(2.0 * side, 2.0 * side), move |all| {
+        NSColor::whiteColor().set();
+        NSBezierPath::fillRect(all);
+        NSColor::colorWithWhite_alpha(0.75, 1.0).set();
+        NSBezierPath::fillRect(rect(0.0, 0.0, side, side));
+        NSBezierPath::fillRect(rect(side, side, side, side));
+        color.set();
+        NSBezierPath::bezierPathWithRect(all).fill();
+    });
+    NSColor::colorWithPatternImage(&tile)
+}
+
 /// Stretchable mask giving a translucent window round corners.
 pub fn corner_mask(radius: f64) -> Retained<NSImage> {
     let side = radius * 2.0 + 1.0;
@@ -195,15 +231,17 @@ pub fn soft_text() -> Retained<NSColor> {
     ink(0.65, 0.65)
 }
 
+fn is_dark(look: &NSAppearance) -> bool {
+    // SAFETY: constants of AppKit.
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    look.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark])).is_some_and(|n| &*n == dark)
+}
+
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
     let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
-        // SAFETY: AppKit passes a valid appearance, and the constants are its own.
-        let is_dark = unsafe {
-            let names = NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]);
-            let best = look.as_ref().bestMatchFromAppearancesWithNames(&names);
-            best.is_some_and(|n| &*n == NSAppearanceNameDarkAqua)
-        };
+        // SAFETY: AppKit passes a valid appearance.
+        let is_dark = is_dark(unsafe { look.as_ref() });
         let color =
             if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) };
         NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
@@ -218,6 +256,33 @@ pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Reta
     l.setTextColor(Some(color));
     l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     l
+}
+
+/// How high a text comes out in a given width. Of a long one, only the beginning.
+pub fn text_height(mtm: MainThreadMarker, s: &str, font: &NSFont, width: f64) -> f64 {
+    let sample = NSString::from_str(text::prefix(s, 1500));
+    let measure = NSTextField::wrappingLabelWithString(&sample, mtm);
+    measure.setFont(Some(font));
+    measure.sizeThatFits(NSSize::new(width, 10_000.0)).height + 4.0
+}
+
+/// What the usual keys do to a text, with Command. There is no Edit menu to do it
+/// while another app is active. False for all the others.
+pub fn edit_key(text: &NSTextView, key: &str, shift: bool) -> bool {
+    let undo = || text.undoManager();
+    // SAFETY: standard editing actions of NSText.
+    unsafe {
+        match (key, shift) {
+            ("a", false) => text.setSelectedRange(NSRange::new(0, text.string().length())),
+            ("c", false) => text.copy(None),
+            ("v", _) => text.pasteAsPlainText(None),
+            ("x", false) => text.cut(None),
+            ("z", false) => undo().filter(|u| u.canUndo()).map_or((), |u| u.undo()),
+            ("z", true) => undo().filter(|u| u.canRedo()).map_or((), |u| u.redo()),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) -> String {
@@ -240,10 +305,15 @@ pub fn when(at: i64, now: i64) -> String {
     } else if minutes < 60 {
         (tr().minutes_ago)(minutes)
     } else if at >= system::day_start(now, 1) {
-        format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
+        time(at)
     } else {
         format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle)
     }
+}
+
+/// The time of the day, the way the Mac writes it.
+pub fn time(at: i64) -> String {
+    format_date(at, NSDateFormatterStyle::NoStyle, NSDateFormatterStyle::ShortStyle)
 }
 
 /// Complete, for the preview.
@@ -259,7 +329,27 @@ pub fn file_stamp(at: i64) -> String {
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0)).to_string()
 }
 
+/// Whether the region of the Mac writes 12/24 and not 24/12.
+pub fn month_first() -> bool {
+    let region = NSLocale::currentLocale();
+    let day = NSDateFormatter::dateFormatFromTemplate_options_locale(ns_string!("dM"), 0, Some(&region));
+    day.map(|f| f.to_string()).is_some_and(|f| f.find('M') < f.find('d'))
+}
+
+/// The way the search reads it on this Mac, such as "24/12".
+pub fn short_day(at: i64) -> String {
+    let stamp = file_stamp(at);
+    let (month, day) = (&stamp[5..7], &stamp[8..10]);
+    if month_first() { format!("{month}/{day}") } else { format!("{day}/{month}") }
+}
+
+/// The name of a clip, or else its own title.
 pub fn clip_title(c: &Clip) -> String {
+    c.name.clone().unwrap_or_else(|| own_title(c))
+}
+
+/// What a clip is called without a name.
+pub fn own_title(c: &Clip) -> String {
     match (c.kind, c.size) {
         (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr().image),
         (Kind::Image, None) => tr().image.into(),
@@ -280,6 +370,14 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     }
     parts.push(when(c.last_at, now));
     parts.join(" · ")
+}
+
+/// A picture or a text that says nothing: VoiceOver goes past it. For macOS what one
+/// finds there is the cell, not the view.
+pub fn decorative(part: &NSControl) {
+    if let Some(cell) = part.cell() {
+        cell.setAccessibilityElement(false);
+    }
 }
 
 // MARK: Icon buttons
@@ -439,6 +537,78 @@ pub fn icon_button(
     b
 }
 
+// MARK: Colors
+
+/// The color that a clip is the code of.
+pub fn clip_color(c: &Clip) -> Option<[u8; 4]> {
+    text::color(&c.title).filter(|_| c.kind == Kind::Text)
+}
+
+pub struct SwatchIvars {
+    color: Cell<[u8; 4]>,
+    /// Of its corners.
+    radius: f64,
+    /// On a selected row.
+    selected: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed and Swatch has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSwatch"]
+    #[ivars = SwatchIvars]
+    /// Shows a color.
+    pub struct Swatch;
+
+    unsafe impl NSObjectProtocol for Swatch {}
+
+    impl Swatch {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        /// The color of the layer, with a thin edge. Without it white would be lost on
+        /// a light panel, black on a dark one, and any color on a selection like it.
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let v = self.ivars();
+            let [r, g, b, a] = v.color.get().map(|c| f64::from(c) / 255.0);
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+            let color = if a < 1.0 { checkered(color, self.frame().size.height / 4.0) } else { color };
+            fill(self, Some(&color), v.radius);
+            let Some(layer) = self.layer() else { return };
+            let edge = if v.selected.get() { color_over(app().look().tint) } else { ink(0.3, 0.45) };
+            let paint = StackBlock::new(|| {
+                // SAFETY: two properties of CALayer, with their types.
+                unsafe {
+                    let _: () = msg_send![&*layer, setBorderColor: &*edge.CGColor()];
+                    let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
+                }
+            });
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+        }
+    }
+);
+
+impl Swatch {
+    pub fn new(mtm: MainThreadMarker, radius: f64) -> Retained<Swatch> {
+        let ivars = SwatchIvars { color: Cell::default(), radius, selected: Cell::new(false) };
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Red, green, blue and how opaque it is.
+    pub fn show(&self, color: [u8; 4]) {
+        self.ivars().color.set(color);
+        self.setNeedsDisplay(true);
+    }
+
+    fn select(&self, on: bool) {
+        self.ivars().selected.set(on);
+        self.setNeedsDisplay(true);
+    }
+}
+
 // MARK: List
 
 /// The most that one part of a row can draw, in square points. Beyond 384 × 384
@@ -450,11 +620,25 @@ const MAX_THUMBNAIL: f64 = 64.0;
 
 pub struct CellIvars {
     sizes: Sizes,
+    /// The clip on show.
+    id: Cell<i64>,
     /// A picture takes more room than an icon.
     wide: Cell<bool>,
+    /// Its place in the list, for the first nine.
+    nth: Cell<Option<usize>>,
+    /// Its place among the chosen clips, which takes the room of the other one.
+    order: Cell<Option<usize>>,
     icon: Retained<NSImageView>,
+    /// In place of the icon, when the clip is the code of a color.
+    swatch: Retained<Swatch>,
     title: Retained<NSTextField>,
+    /// The words of the search in the title, in UTF-16 units.
+    found: RefCell<Vec<Range<usize>>>,
+    /// The colors behind them.
+    marks: Retained<Flipped>,
     subtitle: Retained<NSTextField>,
+    /// Behind the number of a chosen clip.
+    badge: Retained<NSView>,
     key: Retained<NSTextField>,
 }
 
@@ -474,17 +658,16 @@ define_class!(
             // SAFETY: same signature as the overridden method.
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
             let v = self.ivars();
+            v.swatch.select(style == NSBackgroundStyle::Emphasized);
             if style == NSBackgroundStyle::Emphasized {
                 let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
                 v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
-                v.key.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
             } else {
                 v.title.setTextColor(Some(&NSColor::labelColor()));
                 v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                v.key.setTextColor(Some(&NSColor::tertiaryLabelColor()));
             }
-            self.setNeedsDisplay(true);
+            self.color_key();
         }
 
         /// The selection is the color of a layer. Drawing it would take a bitmap as
@@ -495,8 +678,14 @@ define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             let paint = StackBlock::new(|| {
-                let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
-                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 7.0);
+                let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
+                fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
+                if self.ivars().order.get().is_some() {
+                    let badge = &self.ivars().badge;
+                    fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
+                }
+                let mark = color_behind(tint, selected);
+                self.ivars().marks.subviews().iter().for_each(|m| fill(&m, Some(&mark), 3.0));
             });
             // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
@@ -504,17 +693,41 @@ define_class!(
 
         #[unsafe(method(resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, _: NSSize) { self.arrange() }
+
+        // For those who explore the list with VoiceOver, one row at a time. macOS
+        // asks only then, so nothing is prepared for the others.
+        #[unsafe(method_id(accessibilityLabel))]
+        fn spoken(&self) -> Option<Retained<NSString>> {
+            voice::describe(self.ivars().id.get()).map(|s| NSString::from_str(&s))
+        }
+
+        /// The label has it all: no stop at the icon and at each text.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn spoken_parts(&self) -> Option<Retained<NSArray>> { Some(NSArray::new()) }
+
+        #[unsafe(method_id(accessibilityCustomActions))]
+        fn spoken_actions(&self) -> Option<Retained<NSArray<NSAccessibilityCustomAction>>> {
+            app().with_panel(|p| p.spoken_actions(self.ivars().id.get()))
+        }
+
+        /// The same as a click.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn pressed(&self) -> bool { app().with_panel(|p| p.press(self.ivars().id.get())) == Some(true) }
     }
 );
+
+fn title_font(sizes: &Sizes) -> Retained<NSFont> {
+    // SAFETY: AppKit font weight constant.
+    NSFont::systemFontOfSize_weight(13.0 * sizes.scale, unsafe { NSFontWeightMedium })
+}
 
 impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        let swatch = Swatch::new(mtm, 5.0);
         let title = label(mtm, "", 0.0, &NSColor::labelColor());
-        // SAFETY: AppKit font weight constant.
-        let medium = unsafe { NSFontWeightMedium };
-        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0 * sizes.scale, medium)));
+        title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
             title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
             title.setMaximumNumberOfLines(2);
@@ -525,12 +738,27 @@ impl ClipCell {
         let subtitle = label(mtm, "", 11.0 * sizes.scale, &NSColor::secondaryLabelColor());
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
-        key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        let badge = NSView::new(mtm);
+        badge.setHidden(true);
+        let this = Self::alloc(mtm).set_ivars(CellIvars {
+            sizes,
+            id: Cell::new(0),
+            wide: Cell::new(false),
+            nth: Cell::new(None),
+            order: Cell::new(None),
+            icon,
+            swatch,
+            title,
+            found: RefCell::default(),
+            marks: Flipped::new(mtm, NSRect::ZERO),
+            subtitle,
+            badge,
+            key,
+        });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.key] {
+        for part in [&*v.icon as &NSView, &v.swatch, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
             this.addSubview(part);
         }
         this
@@ -538,13 +766,96 @@ impl ClipCell {
 
     pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
         let v = self.ivars();
+        v.id.set(clip.id);
         v.wide.set(wide);
         v.icon.setImage(picture);
+        let color = clip_color(clip);
+        v.icon.setHidden(color.is_some());
+        v.swatch.setHidden(color.is_none());
+        if let Some(c) = color {
+            v.swatch.show(c);
+        }
+        v.found.take();
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
-        v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
+        v.nth.set(nth);
+        v.order.set(None);
+        self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
+    }
+
+    /// Takes the title away until the clip is shown again, and says where its first
+    /// line was.
+    pub fn make_room(&self) -> NSRect {
+        // The marks of a search are places in the title, and go with it.
+        self.ivars().found.take();
+        self.ivars().title.setStringValue(ns_string!(""));
+        self.arrange();
+        self.ivars().title.frame()
+    }
+
+    /// Shows the place of the clip among the chosen ones, if it is one of them.
+    pub fn set_order(&self, order: Option<usize>) {
+        if self.ivars().order.replace(order) != order {
+            self.write_key();
+            self.arrange();
+        }
+    }
+
+    fn write_key(&self) {
+        let v = self.ivars();
+        let text = match (v.order.get(), v.nth.get()) {
+            (Some(order), _) => order.to_string(),
+            (None, Some(nth)) => format!("⌘{nth}"),
+            (None, None) => String::new(),
+        };
+        v.key.setStringValue(&NSString::from_str(&text));
+        let chosen = v.order.get().is_some();
+        v.key.setAlignment(if chosen { NSTextAlignment::Center } else { NSTextAlignment::Right });
+        v.badge.setHidden(!chosen);
+        self.color_key();
+    }
+
+    /// The number of a chosen clip has the colors of its row, swapped.
+    fn color_key(&self) {
+        let v = self.ivars();
+        let tint = app().look().tint;
+        let color = if v.order.get().is_some() {
+            color(tint)
+        } else if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
+            color_over(tint).colorWithAlphaComponent(0.8)
+        } else {
+            NSColor::tertiaryLabelColor()
+        };
+        v.key.setTextColor(Some(&color));
+        self.setNeedsDisplay(true);
+    }
+
+    /// Makes the words of a search stand out in the title, until the cell shows
+    /// something else.
+    pub fn mark(&self, words: &[String]) {
+        *self.ivars().found.borrow_mut() = text::find(&self.ivars().title.stringValue().to_string(), words);
+        self.place_marks();
+    }
+
+    /// Colored layers behind the title, which is drawn as always. With a background
+    /// in the text itself, macOS gives all of it another shade and four times the
+    /// memory.
+    fn place_marks(&self) {
+        let v = self.ivars();
+        v.marks.setSubviews(&NSArray::new());
+        let found = v.found.borrow();
+        if found.is_empty() {
+            return;
+        }
+        v.marks.setFrame(v.title.frame());
+        for r in places(&v.title, &found) {
+            // A little wider than the word, and apart from the one on the next line.
+            v.marks.addSubview(&Flipped::new(self.mtm(), NSInsetRect(r, -1.0, 0.5)));
+        }
+        // They take their color together with the row.
+        self.setNeedsDisplay(true);
     }
 
     /// Puts every part in its place, whatever the width.
@@ -559,20 +870,104 @@ impl ClipCell {
             (false, _) => NSSize::new(24.0, 30.0),
         };
         v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
+        // Icons have some empty space around them.
+        let side = icon.width - 4.0;
+        v.swatch.setFrame(rect(12.0, centered(side), side, side));
+
+        // Round with one figure, and longer with more.
+        let badge = NSSize::new((v.key.intrinsicContentSize().width + 6.0).max(s.detail + 4.0).ceil(), s.detail + 4.0);
+        let key = if v.order.get().is_some() { badge.width } else { 32.0 };
+        v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
+        v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
 
         let x = 10.0 + icon.width + 8.0;
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
-        let room = (width - x - 44.0).clamp(0.0, widest);
+        let room = (width - x - key.max(32.0) - 12.0).clamp(0.0, widest);
         // A text that fits on one line stays close to what is under it.
         let title = v.title.sizeThatFits(NSSize::new(room, 1000.0)).height.ceil().clamp(s.title, s.tallest);
         let below = if s.lines == 1 { 0.0 } else { s.detail };
         let bottom = centered(title + below);
         v.subtitle.setFrame(rect(x, bottom, room, s.detail));
         v.title.setFrame(rect(x, bottom + below, room, title));
-        v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
+        self.place_marks();
     }
+}
+
+/// A field to write a name where a title is, and the box around it. The text stays
+/// where the title had it.
+pub fn name_field(mtm: MainThreadMarker, title: NSRect, sizes: &Sizes) -> (Retained<NSView>, Retained<NSTextField>) {
+    const AROUND: NSSize = NSSize::new(4.0, 1.5);
+    let (width, height) = (title.size.width, title.size.height);
+    let frame = rect(
+        title.origin.x - AROUND.width,
+        title.origin.y - AROUND.height,
+        width + 2.0 * AROUND.width,
+        height + 2.0 * AROUND.height,
+    );
+    // SAFETY: NSView's designated initializer.
+    let around: Retained<NSView> = unsafe { msg_send![NSView::alloc(mtm), initWithFrame: frame] };
+    around.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let paint = StackBlock::new(|| fill(&around, Some(&NSColor::textBackgroundColor()), 5.0));
+    NSApplication::sharedApplication(mtm).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+
+    let field = NSTextField::new(mtm);
+    field.setFrame(rect(AROUND.width, AROUND.height, width, height));
+    field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    field.setBezeled(false);
+    field.setDrawsBackground(false);
+    field.setFocusRingType(NSFocusRingType::None);
+    field.setFont(Some(&title_font(sizes)));
+    // On one line that scrolls, however long the name is.
+    field.setUsesSingleLineMode(true);
+    field.setLineBreakMode(NSLineBreakMode::ByClipping);
+    if let Some(cell) = field.cell() {
+        cell.setScrollable(true);
+    }
+    around.addSubview(&field);
+    (around, field)
+}
+
+/// Where some parts of a label are, from its top left corner. What is cut at the end
+/// is nowhere.
+fn places(label: &NSTextField, parts: &[Range<usize>]) -> Vec<NSRect> {
+    let text = NSTextStorage::new();
+    text.setAttributedString(&label.attributedStringValue());
+    let layout = NSLayoutManager::new();
+    let room = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(label.frame().size.width, 1000.0));
+    // As in a label.
+    room.setLineFragmentPadding(2.0);
+    room.setMaximumNumberOfLines(label.maximumNumberOfLines().max(1) as usize);
+    room.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    layout.addTextContainer(&room);
+    text.addLayoutManager(&layout);
+    layout.ensureLayoutForTextContainer(&room);
+    let all = layout.numberOfGlyphs();
+    // When nothing is cut, this is far beyond the end.
+    let seen = layout.truncatedGlyphRangeInLineFragmentForGlyphAtIndex(all.saturating_sub(1)).location.min(all);
+    let places = Rc::new(RefCell::new(Vec::new()));
+    let add = RcBlock::new({
+        let places = places.clone();
+        move |r: NSRect, _| places.borrow_mut().push(r)
+    });
+    for part in parts {
+        // SAFETY: a null pointer means that nobody wants the second result.
+        let glyphs = unsafe {
+            let part = NSRange::new(part.start, part.len());
+            layout.glyphRangeForCharacterRange_actualCharacterRange(part, std::ptr::null_mut())
+        };
+        let end = glyphs.end().min(seen);
+        if end > glyphs.location {
+            layout.enumerateEnclosingRectsForGlyphRange_withinSelectedGlyphRange_inTextContainer_usingBlock(
+                NSRange::new(glyphs.location, end - glyphs.location),
+                NSRange::new(NSNotFound as usize, 0),
+                &room,
+                &add,
+            );
+        }
+    }
+    places.take()
 }
 
 define_class!(
@@ -637,6 +1032,13 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
+            // The click that ends the writing of a name does nothing else.
+            if clip && app().with_panel(|p| p.stop_naming(true)) == Some(true) {
+                return;
+            }
+            if clip && app().with_panel(|p| p.pick(row, event.modifierFlags())) == Some(true) {
+                return;
+            }
             match self.window().filter(|_| !clip) {
                 Some(w) => w.performWindowDragWithEvent(event),
                 // SAFETY: same signature as the overridden method.
@@ -700,6 +1102,20 @@ pub fn track(view: &NSView, owner: &AnyObject) {
 }
 
 // MARK: Menus
+
+/// Light or dark for every window of this process.
+pub fn dress(mtm: MainThreadMarker, theme: Theme) {
+    // SAFETY: the constants are AppKit's own.
+    let name = unsafe {
+        match theme {
+            Theme::Mac => None,
+            Theme::Light => Some(NSAppearanceNameAqua),
+            Theme::Dark => Some(NSAppearanceNameDarkAqua),
+        }
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+}
 
 /// Menu bar apps show no menus, but text fields still need the Edit shortcuts.
 pub fn install_main_menu(mtm: MainThreadMarker) {

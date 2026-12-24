@@ -1,40 +1,51 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
+use crate::editor::{self, Editor};
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
+use crate::queue::Queue;
+use crate::reader::Reader;
+use crate::share::{self, Contents, Shares};
 use crate::sounds;
 use crate::strings::{self, Language, tr};
-use crate::system::{self, RegisteredHotkey};
+use crate::system::{self, Moment, RegisteredHotkey};
 use crate::update::Updates;
-use crate::{images, views};
+use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
-use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::{
+    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Representation, Retention, Settings, Store, Sum, Together,
+    several, text, uti,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSEventMask, NSEventModifierFlags,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationWillTerminateNotification, NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound,
     NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol,
+    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
 };
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 const CHECK_EVERY: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
+const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
 
@@ -52,6 +63,8 @@ struct Prepared {
     capture: Capture,
     thumb: Option<Thumbnail>,
     at: i64,
+    /// The change count of the pasteboard it was read from.
+    count: isize,
 }
 
 pub struct Ivars {
@@ -62,7 +75,10 @@ pub struct Ivars {
     /// False in self-tests: no hotkey, no synthetic keys, no sounds, no pointer.
     live: bool,
     seen: Cell<isize>,
-    paused: Cell<bool>,
+    /// The last clip that was on the pasteboard, and the change count of that moment.
+    current: Cell<Option<(isize, i64)>>,
+    /// The change count when our own files were put on the pasteboard, if ever.
+    lent: Cell<Option<isize>>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
@@ -70,12 +86,21 @@ pub struct Ivars {
     /// Closed, but possibly still on the call stack: freed on the next turn.
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
+    /// One for each text being changed. The closed ones are freed later too.
+    editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
+    reader: Reader,
+    shares: Shares,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
+    queue: Queue,
+    /// Since when the app in front is there.
+    in_front: Cell<Moment>,
+    /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
+    pressed: Cell<Option<(u32, Instant)>>,
     purged: Cell<i64>,
     asked: Cell<bool>,
     pastes: Cell<u32>,
@@ -95,17 +120,21 @@ define_class!(
     impl App {
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
+            self.resume_if_due();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
+            // The oldest clips may be waiting to be pasted one by one.
+            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && self.ivars().queue.left() == 0 {
                 self.purge();
             }
             self.ivars().updates.check_if_due();
+            self.ivars().reader.read_others_if_idle();
         }
 
         /// Attributes a copy made just before switching apps to the right one.
         #[unsafe(method(appActivated:))]
         fn app_activated(&self, note: &NSNotification) {
+            self.ivars().in_front.set(Moment::now());
             let previous = self.ivars().front.borrow().clone();
             self.check_pasteboard(previous);
             // SAFETY: the notification carries the application under this key.
@@ -132,8 +161,17 @@ define_class!(
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
 
-        #[unsafe(method(togglePause:))]
-        fn toggle_pause(&self, _: Option<&AnyObject>) { self.set_paused(!self.paused()) }
+        /// The item says for how long.
+        #[unsafe(method(pause:))]
+        fn pause(&self, item: &NSMenuItem) {
+            if let Some((_, until)) = pauses(system::now()).get(item.tag() as usize) {
+                self.pause_until(*until);
+                voice::say(|| self.paused_text().unwrap_or_default());
+            }
+        }
+
+        #[unsafe(method(resume:))]
+        fn resume(&self, _: Option<&AnyObject>) { self.pause_until(0) }
 
         #[unsafe(method(openAbout:))]
         fn open_about_action(&self, _: Option<&AnyObject>) { self.open_about() }
@@ -159,12 +197,23 @@ define_class!(
         }
 
         #[unsafe(method(pressPaste:))]
-        fn press_paste(&self, _: Option<&AnyObject>) { system::press_paste() }
+        fn press_paste(&self, _: Option<&AnyObject>) {
+            self.ivars().pressed.set(Some((1, Instant::now())));
+            system::press_paste();
+        }
+
+        #[unsafe(method(stopPasting:))]
+        fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
+
+        /// Nobody will be there to keep a promise.
+        #[unsafe(method(leaving:))]
+        fn leaving(&self, _: &NSNotification) { self.ivars().queue.stop() }
 
         #[unsafe(method(reap:))]
         fn reap(&self, _: Option<&AnyObject>) {
             self.ivars().closing.borrow_mut().take();
             self.ivars().closing_prefs.borrow_mut().take();
+            self.ivars().editors.borrow_mut().retain(|e| !e.is_closed());
             self.ivars().updates.reap();
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
@@ -176,12 +225,23 @@ define_class!(
 );
 
 extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
-    app().toggle_panel(false);
+    app().press_shortcut();
     0
 }
 
 extern "C" fn pictures_ready(_: *mut c_void) {
     app().store_prepared();
+}
+
+/// How long a pause can be, in the order of the menus: its name, and when it ends.
+fn pauses(now: i64) -> [(&'static str, i64); 5] {
+    [
+        (tr().for_next_copy, Settings::UNTIL_NEXT_COPY),
+        (tr().for_15_minutes, now + HOUR_MS / 4),
+        (tr().for_1_hour, now + HOUR_MS),
+        (tr().until_tomorrow, system::next_morning(now)),
+        (tr().until_resumed, Settings::UNTIL_RESUMED),
+    ]
 }
 
 /// Logs a storage error. The app keeps working: one lost clip is not a crash.
@@ -258,18 +318,25 @@ impl App {
             board,
             live,
             seen: Cell::new(seen),
-            paused: Cell::new(false),
+            current: Cell::new(None),
+            lent: Cell::new(None),
             front: RefCell::default(),
             status: RefCell::default(),
             hotkey: RefCell::default(),
             panel: RefCell::default(),
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
+            editors: RefCell::default(),
             prefs: RefCell::default(),
             playing: RefCell::default(),
             updates: Updates::new(),
+            reader: Reader::new(),
+            shares: Shares::new(),
             prepared: channel(),
             pending: Cell::new(0),
+            queue: Queue::default(),
+            in_front: Cell::new(Moment::now()),
+            pressed: Cell::new(None),
             purged: Cell::new(0),
             asked: Cell::new(false),
             pastes: Cell::new(0),
@@ -280,6 +347,7 @@ impl App {
         let this: &'static App = Box::leak(Box::new(this));
         APP.with(|a| a.set(this)).map_err(|_| "already running".to_string())?;
         this.dress();
+        this.resume_if_due();
         this.purge();
         Ok(this)
     }
@@ -299,7 +367,7 @@ impl App {
                 b.setAction(Some(sel!(statusClicked:)));
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
-            b.setToolTip(Some(ns_string!("Copylatch")));
+            b.setAccessibilityLabel(Some(ns_string!("Copylatch")));
         }
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon(false);
@@ -326,6 +394,12 @@ impl App {
             // Lets macOS group our wake-ups with others and save energy.
             timer.setTolerance(CHECK_EVERY / 5.0);
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(leaving:),
+                Some(NSApplicationWillTerminateNotification),
+                None,
+            );
         }
     }
 
@@ -333,27 +407,36 @@ impl App {
 
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
+        v.queue.check();
         let count = v.board.changeCount();
+        let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
-        if v.paused.get() || v.seen.get() == count {
+        if (self.paused() && !skipping) || v.seen.get() == count {
             return;
         }
         // Still empty, it may be about to be filled, which does not change the count.
-        if pasteboard::types(&v.board).is_empty() {
+        let types = pasteboard::types(&v.board);
+        if types.is_empty() {
             return;
         }
         v.seen.set(count);
+        if skipping {
+            if pasteboard::is_a_copy(&v.board, &types) {
+                self.pause_until(0);
+            }
+            return;
+        }
         let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
         let Some((capture, kind)) = read.and_then(Capture::normalize) else { return };
         let at = system::now();
         if kind != Kind::Image {
-            return self.keep(&capture, kind, None, at);
+            return self.keep(&capture, kind, None, at, count);
         }
         // Compressing a large screenshot takes a while: not on the main thread.
         v.pending.set(v.pending.get() + 1);
         let send = v.prepared.0.clone();
         std::thread::spawn(move || {
-            let _ = send.send(prepare(capture, at));
+            let _ = send.send(prepare(capture, at, count));
             system::trim_memory();
             system::on_main(pictures_ready);
         });
@@ -362,17 +445,31 @@ impl App {
     fn store_prepared(&self) {
         while let Ok(p) = self.ivars().prepared.1.try_recv() {
             self.ivars().pending.set(self.ivars().pending.get() - 1);
-            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at);
+            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at, p.count);
         }
     }
 
-    fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64) {
+    fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
         let Some(stored) = check("cannot store a clip", stored) else { return };
+        // Pictures take a while: something else may be on the pasteboard by now.
+        if self.ivars().seen.get() == count {
+            self.ivars().current.set(Some((count, stored.id)));
+        }
         self.signal(stored.id);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
             p.reload();
         }
+        if kind == Kind::Image {
+            self.ivars().reader.copied(stored.id);
+        }
+    }
+
+    /// The clip that ⌘V would paste now. Nothing when the pasteboard holds something
+    /// that was not saved, such as a password.
+    pub fn on_pasteboard(&self) -> Option<i64> {
+        let v = self.ivars();
+        v.current.get().filter(|(count, _)| *count == v.board.changeCount()).map(|(_, id)| id)
     }
 
     /// Tells the user a clip was copied, in the ways they chose. It may be new, or
@@ -419,8 +516,13 @@ impl App {
         self.ivars().purged.set(now);
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
-        // Files made for drag and drop are only needed for a moment.
+        // Files made for the other apps are only needed for a moment. Those on the
+        // pasteboard may be pasted at any time.
+        let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());
         self.remove_dragged(|f| {
+            if lent {
+                return false;
+            }
             let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
             age.is_some_and(|a| a.as_secs() > 3600)
         });
@@ -428,7 +530,9 @@ impl App {
 
     fn remove_dragged(&self, unwanted: impl Fn(&std::fs::DirEntry) -> bool) {
         let files = std::fs::read_dir(self.drag_dir()).into_iter().flatten().flatten();
-        for f in files.filter(unwanted) {
+        // AirDrop may still be sending the ones that are being shared.
+        let free = |f: &std::fs::DirEntry| !self.ivars().shares.need(&f.file_name());
+        for f in files.filter(|f| free(f) && unwanted(f)) {
             // A folder for each clip. Version 0.2 left files here.
             let _ = std::fs::remove_dir_all(f.path()).or_else(|_| std::fs::remove_file(f.path()));
         }
@@ -439,6 +543,23 @@ impl App {
     }
 
     // MARK: Panel
+
+    /// The first press opens the panel. As long as the modifiers stay down, each other
+    /// one moves down the list. Once they have been let go, the next one closes it.
+    pub fn press_shortcut(&self) {
+        if self.with_panel(Panel::press_again) == Some(true) {
+            return;
+        }
+        let Hotkey { key_code, modifiers } = self.ivars().settings.borrow().hotkey;
+        let modifiers = system::from_carbon(modifiers);
+        // Before opening, which takes a moment. The tests have a keyboard of their own.
+        let down = if self.ivars().live { system::modifiers_down() } else { modifiers };
+        self.toggle_panel(false);
+        // Function keys may have no modifiers: there is nothing to let go.
+        if down.intersects(modifiers) {
+            self.with_panel(|p| p.hold(key_code as u16, modifiers));
+        }
+    }
 
     pub fn toggle_panel(&self, from_icon: bool) {
         if self.ivars().panel.borrow().is_some() { self.close_panel() } else { self.open_panel(from_icon) }
@@ -490,18 +611,194 @@ impl App {
             return;
         }
         let reps = pasteboard::without_lost_file(reps);
-        let written = pasteboard::write(&v.board, &reps, plain);
-        // Our own copy is not a new one.
-        v.seen.set(v.board.changeCount());
-        check("cannot update a clip", v.store.borrow().touch(id, system::now()));
-        self.close_panel();
-        // The panel is gone either way: only a copy that worked is confirmed.
+        self.put(&reps, plain, &[id], paste);
+    }
+
+    /// The same for several clips, as a single copy. False, and nothing happens, when
+    /// they do not go together. They are not a new clip, as the one of `use_clip` is
+    /// not: all of them move to the top. Together they never have a format, whatever
+    /// `plain` says.
+    pub fn use_clips(&self, ids: &[i64], plain: bool, paste: bool) -> bool {
+        if let [id] = ids {
+            self.use_clip(*id, plain, paste);
+            return true;
+        }
+        let Some(reps) = self.together(ids) else { return false };
+        self.put(&reps, false, ids, paste);
+        if reps.iter().any(|r| r.uti == uti::FILE_URL) {
+            self.ivars().lent.set(Some(self.ivars().seen.get()));
+        }
+        true
+    }
+
+    fn put(&self, reps: &[Representation], plain: bool, ids: &[i64], paste: bool) {
+        let v = self.ivars();
+        let written = self.write(reps, plain);
+        if let ([id], true) = (ids, written) {
+            v.current.set(Some((v.seen.get(), *id)));
+        }
+        check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
+        // Before the panel closes, or there would be no window to say it from.
         if written {
-            self.signal(id);
+            self.say_used(paste);
+        }
+        self.close_panel();
+        // The panel is gone either way: only a copy that worked is confirmed, and once
+        // for several clips.
+        if let Some(id) = ids.first().filter(|_| written) {
+            self.signal(*id);
         }
         if paste && v.settings.borrow().paste_directly {
             self.paste();
         }
+    }
+
+    /// Texts can be changed, unless they are as long as a book.
+    pub fn can_edit(&self, clip: &Clip) -> bool {
+        let long = || check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0);
+        matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
+    }
+
+    /// Opens a text in a window of its own, where the panel was.
+    pub fn edit(&self, id: i64) {
+        let open = self.ivars().editors.borrow().iter().find(|e| e.clip() == id && !e.is_closed()).cloned();
+        let Some(editor) = open.or_else(|| self.new_editor(id)) else { return };
+        self.close_panel();
+        editor.show();
+    }
+
+    fn new_editor(&self, id: i64) -> Option<Retained<Editor>> {
+        check("cannot read a clip", self.store().clip(id)).flatten().filter(|c| self.can_edit(c))?;
+        let text = check("cannot read a clip", self.store().text(id, editor::MAX_BYTES as u32)).flatten()?;
+        let formatted = check("cannot read a clip", self.store().is_formatted(id)).unwrap_or(false);
+        let (panel, area) = self.with_panel(Panel::place)?;
+        let editor = Editor::new(self.mtm(), id, &text, formatted, panel, area);
+        self.ivars().editors.borrow_mut().push(editor.clone());
+        Some(editor)
+    }
+
+    pub fn with_editor<R>(&self, window: &NSWindow, f: impl FnOnce(&Editor) -> R) -> Option<R> {
+        let editor = self.ivars().editors.borrow().iter().find(|e| e.is(window)).cloned();
+        editor.map(|e| f(&e))
+    }
+
+    pub fn editor_closed(&self) {
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    /// A text changed by hand, from where the one it was came from.
+    fn changed(&self, id: i64, text: &str) -> Option<(Capture, Kind)> {
+        let reps = vec![Representation { item: 0, uti: uti::TEXT.into(), data: text.into() }];
+        let clip = check("cannot read a clip", self.store().clip(id)).flatten();
+        let from = clip.map(|c| (c.app_id, c.app_name, c.source_url)).unwrap_or_default();
+        Capture { reps, app_id: from.0, app_name: from.1, source_url: from.2 }.normalize()
+    }
+
+    /// Copies a changed text, and pastes it if that is what choosing a clip does. It
+    /// is a new clip: the other one stays as it was.
+    pub fn use_text(&self, id: i64, text: &str) {
+        let v = self.ivars();
+        let Some((capture, kind)) = self.changed(id, text) else { return };
+        if self.write(&capture.reps, false) {
+            self.say_used(true);
+        }
+        if !self.paused() {
+            self.keep(&capture, kind, None, system::now(), v.seen.get());
+        }
+        if v.settings.borrow().paste_directly {
+            self.paste();
+        }
+    }
+
+    /// Changes a text of the history for good.
+    pub fn rewrite(&self, id: i64, text: &str) {
+        let Some((capture, kind)) = self.changed(id, text) else { return };
+        let there = check("cannot change a clip", self.ivars().store.borrow_mut().rewrite(id, &capture, kind));
+        if there == Some(false) {
+            // It was deleted in the meantime. What was written is not lost.
+            check("cannot store a clip", self.ivars().store.borrow_mut().insert(&capture, kind, None, system::now()));
+        }
+        self.with_panel(Panel::reload);
+    }
+
+    /// Puts the text inside an image on the pasteboard. It does not become a clip: the
+    /// image, which goes to the top, is found by it.
+    pub fn copy_image_text(&self, id: i64) {
+        let v = self.ivars();
+        let Some(text) = check("cannot read a clip", v.store.borrow().image_text(id)).flatten() else { return };
+        let text = Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() };
+        let written = self.write(&[text], true);
+        check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        if written {
+            self.say_used(false);
+        }
+        self.close_panel();
+        if written {
+            self.signal(id);
+        }
+    }
+
+    fn say_used(&self, paste: bool) {
+        let v = self.ivars();
+        voice::say(|| {
+            let pastes = paste && v.settings.borrow().paste_directly && (!v.live || system::can_paste(false));
+            if pastes { tr().did_paste } else { tr().did_copy }.into()
+        });
+    }
+
+    /// False if macOS did not take the contents.
+    fn write(&self, reps: &[Representation], plain: bool) -> bool {
+        let v = self.ivars();
+        let written = pasteboard::write(&v.board, reps, plain);
+        // Our own copy is not a new one.
+        v.seen.set(v.board.changeCount());
+        v.queue.end();
+        written
+    }
+
+    pub fn sum(&self, ids: &[i64]) -> Sum {
+        check("cannot read the clips", self.ivars().store.borrow().sum(ids)).unwrap_or_default()
+    }
+
+    /// What several clips are as a single copy, in this order: one text, or many files.
+    /// Nothing when they do not go together.
+    pub fn together(&self, ids: &[i64]) -> Option<Vec<Representation>> {
+        match self.sum(ids).together(pasteboard::MAX_BYTES as u64) {
+            Together::Text => {
+                let mut all = String::new();
+                for id in ids {
+                    several::add_text(&mut all, &self.plain_text(*id)?);
+                }
+                Some(vec![Representation { item: 0, uti: uti::TEXT.into(), data: all.into_bytes() }])
+            }
+            Together::Files => {
+                let (mut all, mut pictures) = (Vec::new(), 0);
+                for id in ids {
+                    let kind = check("cannot read a clip", self.store().clip(*id)).flatten()?.kind;
+                    let files = if kind == Kind::Image {
+                        // One at a time, so they are never in memory together.
+                        let files = self.image_files(*id, pictures);
+                        pictures += files.len();
+                        files.iter().enumerate().flat_map(|(n, f)| file(n as u32, f)).collect()
+                    } else {
+                        check("cannot read a clip", self.store().representations(*id))?
+                    };
+                    if files.is_empty() {
+                        return None;
+                    }
+                    several::add_items(&mut all, files);
+                }
+                Some(all)
+            }
+            Together::Mixed | Together::TooLarge => None,
+        }
+    }
+
+    fn plain_text(&self, id: i64) -> Option<String> {
+        let store = self.store();
+        let text = check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?;
+        text.or_else(|| pasteboard::unformatted(check("cannot read a clip", store.representations(id))?))
     }
 
     fn paste(&self) {
@@ -527,24 +824,45 @@ impl App {
         }
     }
 
-    pub fn delete(&self, id: i64) {
-        check("cannot delete a clip", self.ivars().store.borrow().delete(id));
-        self.remove_dragged(|f| f.file_name().to_string_lossy() == id.to_string());
+    pub fn delete(&self, ids: &[i64]) {
+        self.ivars().queue.forget(ids);
+        let deleted = check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
+        let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
+        self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
         self.with_panel(Panel::reload);
+        if deleted.is_some() {
+            voice::say(|| {
+                let next = self.with_panel(Panel::after_delete);
+                [Some(tr().did_delete.to_string()), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            });
+        }
     }
 
     /// Empties the history, keeping what is pinned.
     pub fn clear(&self) {
+        self.ivars().queue.stop();
         check("cannot clear the history", self.ivars().store.borrow().clear());
         self.remove_dragged(|_| true);
     }
 
-    pub fn toggle_pin(&self, id: i64) {
-        {
-            let store = self.ivars().store.borrow();
-            let pinned = check("cannot read a clip", store.clip(id)).flatten().is_some_and(|c| c.pinned);
-            check("cannot pin a clip", store.set_pinned(id, !pinned));
+    /// Pins the clips, or unpins them if they all are.
+    pub fn toggle_pin(&self, ids: &[i64]) {
+        let pinned = self.sum(ids).all_pinned();
+        let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
+        self.with_panel(Panel::reload);
+        if done.is_some() {
+            voice::say(|| if pinned { tr().did_unpin } else { tr().did_pin }.into());
         }
+    }
+
+    /// Shows a name in place of the title of a clip. An empty one gives the title back.
+    pub fn rename(&self, id: i64, name: &str) {
+        check("cannot name a clip", self.ivars().store.borrow().set_name(id, name));
+    }
+
+    /// Puts a pinned clip in the place of another one.
+    pub fn move_pinned(&self, id: i64, to: i64) {
+        check("cannot move a clip", self.ivars().store.borrow().move_pinned(id, to));
         self.with_panel(Panel::reload);
     }
 
@@ -593,12 +911,165 @@ impl App {
         }
     }
 
-    /// Writes the pictures to files, for the app they are being dragged to.
-    pub fn image_files(&self, id: i64) -> Vec<PathBuf> {
+    /// Opens the share menu of macOS where the pointer is.
+    pub fn share(&self, id: i64) {
+        let contents = self.to_share(id);
+        self.close_panel();
+        match contents {
+            Some(c) => self.ivars().shares.open(id, c, NSEvent::mouseLocation(), self.look().theme),
+            None => self.nothing_to_share(id),
+        }
+    }
+
+    /// Whether there is something other apps can take. Only formatting is not enough.
+    pub fn can_share(&self, clip: &Clip) -> bool {
+        let text = || check("cannot read a clip", self.ivars().store.borrow().text(clip.id, 1)).flatten();
+        !matches!(clip.kind, Kind::Text | Kind::Link) || text().is_some()
+    }
+
+    /// Every picture and file of the clip that is still there, or its text.
+    pub fn to_share(&self, id: i64) -> Option<Contents> {
+        let store = self.ivars().store.borrow();
+        let text = || check("cannot read a clip", store.text(id, 10_000_000)).flatten();
+        let files = match check("cannot read a clip", store.clip(id)).flatten()?.kind {
+            Kind::Text => return text().map(Contents::Text),
+            Kind::Link => return text().map(|t| Contents::Link(t.trim().into())),
+            Kind::Image => self.image_files(id, 0),
+            Kind::File => {
+                let reps = check("cannot read a clip", store.representations(id)).unwrap_or_default();
+                // Checking that a file exists needs no permission, unlike opening it.
+                pasteboard::files(&reps).into_iter().filter(|f| f.exists()).collect()
+            }
+        };
+        (!files.is_empty()).then_some(Contents::Files(files))
+    }
+
+    /// Says why, instead of opening a menu with nothing in it.
+    fn nothing_to_share(&self, id: i64) {
+        if !self.ivars().live {
+            return;
+        }
+        let clip = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten();
+        let (title, detail) = match clip {
+            // Its file could not be written: the disk may be full.
+            Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
+            _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
+        };
+        let behind = share::in_front();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(detail));
+        come_forward(self.mtm());
+        alert.runModal();
+        share::give_back(self.mtm(), behind.as_deref());
+    }
+
+    /// The process with the share menu has quit. Its files last a while more: the app
+    /// that received them may be slow to read them.
+    pub fn share_ended(&self) {
+        for id in self.ivars().shares.take_ended() {
+            let folder = std::fs::File::open(self.drag_dir().join(id.to_string()));
+            // Not there for a text.
+            let _ = folder.and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
+        system::trim_memory();
+    }
+
+    /// Writes the pictures to files, for the app they are being dragged to, pasted into
+    /// or shared with. Their names count from `first`: together they need different ones.
+    pub fn image_files(&self, id: i64, first: usize) -> Vec<PathBuf> {
         let reps = check("cannot read a clip", self.ivars().store.borrow().representations(id)).unwrap_or_default();
         let images = reps.iter().filter(|r| is_image(&r.uti)).enumerate();
         let dir = self.drag_dir().join(id.to_string());
-        images.filter_map(|(n, r)| check("cannot prepare the drag", export(&dir, n, r))).collect()
+        images.filter_map(|(n, r)| check("cannot write a picture", export(&dir, first + n, r))).collect()
+    }
+
+    // MARK: One by one
+
+    /// The other way to use several clips, whatever they are. The first goes like any
+    /// other, and each time one is pasted the next takes its place on the pasteboard.
+    pub fn use_in_turn(&self, ids: &[i64], plain: bool, paste: bool) -> bool {
+        let v = self.ivars();
+        if let [id] = ids {
+            self.use_clip(*id, plain, paste);
+            return true;
+        }
+        self.say_used(paste);
+        self.close_panel();
+        v.queue.start(ids, plain);
+        // Once, like several clips together: the others come when they are pasted.
+        if let Some(id) = ids.first().filter(|_| v.queue.left() > 0) {
+            self.signal(*id);
+        }
+        if paste && v.settings.borrow().paste_directly {
+            self.paste();
+        }
+        true
+    }
+
+    pub fn queue(&self) -> &Queue {
+        &self.ivars().queue
+    }
+
+    pub fn board(&self) -> &NSPasteboard {
+        &self.ivars().board
+    }
+
+    /// What a clip puts on the pasteboard. Nothing if it was deleted.
+    pub fn contents(&self, id: i64) -> Vec<Representation> {
+        let reps = check("cannot read a clip", self.store().representations(id)).unwrap_or_default();
+        pasteboard::without_lost_file(reps)
+    }
+
+    /// The pasteboard has a clip of the queue.
+    pub fn wrote(&self, count: isize) {
+        self.ivars().seen.set(count);
+        self.ivars().pressed.set(None);
+    }
+
+    /// The same clip, but no longer for the time of a paste.
+    pub fn put_for_good(&self, id: i64, plain: bool) {
+        if self.write(&self.contents(id), plain) {
+            self.ivars().current.set(Some((self.ivars().seen.get(), id)));
+        }
+    }
+
+    /// How many pastes the app that asks for a clip has to do. None if it is only looking.
+    pub fn pastes_due(&self, since: Moment) -> u32 {
+        let v = self.ivars();
+        match v.pressed.get() {
+            // Where nothing can be pasted, ⌘V does nothing. Later it does not count any more.
+            Some((times, when)) if when.elapsed().as_secs_f64() < 1.0 => times,
+            _ if v.live => system::pastes(since, v.in_front.get()),
+            _ => 0,
+        }
+    }
+
+    /// Whether an app that was behind then may still be: nobody has gone to another one, or
+    /// opened a menu, for which some apps have a look.
+    pub fn still_behind(&self, since: Moment) -> bool {
+        let v = self.ivars();
+        v.in_front.get().ago() > since.ago() && !(v.live && system::menu_opened(since))
+    }
+
+    pub fn pasted(&self, id: i64) {
+        check("cannot update a clip", self.store().touch(id, system::now()));
+        self.with_panel(Panel::reload);
+    }
+
+    pub fn queue_changed(&self) {
+        self.draw_icon(false);
+        self.with_panel(Panel::update_footer);
+        if self.ivars().queue.left() == 0 {
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.0) };
+        }
+    }
+
+    /// How many clips are still to be pasted one by one, if any.
+    pub fn still_to_paste(&self) -> Option<String> {
+        let left = self.ivars().queue.left();
+        (left > 0).then(|| (tr().still_to_paste)(left as u64))
     }
 
     // MARK: Settings
@@ -614,16 +1085,7 @@ impl App {
 
     /// Light or dark for all of our windows. The menu bar icon follows the menu bar.
     fn dress(&self) {
-        // SAFETY: the constants are AppKit's own.
-        let name = unsafe {
-            match self.look().theme {
-                Theme::Mac => None,
-                Theme::Light => Some(NSAppearanceNameAqua),
-                Theme::Dark => Some(NSAppearanceNameDarkAqua),
-            }
-        };
-        let appearance = name.and_then(NSAppearance::appearanceNamed);
-        NSApplication::sharedApplication(self.mtm()).setAppearance(appearance.as_deref());
+        views::dress(self.mtm(), self.look().theme);
     }
 
     pub fn apply(&self, s: Settings) {
@@ -634,6 +1096,9 @@ impl App {
         }
         if old.look.theme != s.look.theme {
             self.dress();
+        }
+        if old.read_images != s.read_images {
+            self.ivars().reader.switched();
         }
         if Retention::from(&old) != Retention::from(&s) {
             // Not right away: a wrong click must not delete anything. The timer
@@ -686,6 +1151,7 @@ impl App {
             strings::remember(choice);
         }
         strings::speak(choice);
+        self.draw_icon(false);
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
         let new = Prefs::new(self.mtm());
         new.replace(&old);
@@ -710,22 +1176,49 @@ impl App {
         &self.ivars().updates
     }
 
+    pub fn reader(&self) -> &Reader {
+        &self.ivars().reader
+    }
+
     pub fn update_window_closed(&self) {
         self.ivars().updates.window_closed();
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
     }
 
+    /// Also when the time is up, until `resume_if_due` has left out what was copied
+    /// in the meantime.
     pub fn paused(&self) -> bool {
-        self.ivars().paused.get()
+        self.ivars().settings.borrow().paused_until != 0
     }
 
-    pub fn set_paused(&self, paused: bool) {
-        self.ivars().paused.set(paused);
+    /// When the pause ends, or that it does not. Nothing while not paused.
+    pub fn paused_text(&self) -> Option<String> {
+        let until = self.ivars().settings.borrow().paused_until;
+        Some(match until {
+            0 => return None,
+            Settings::UNTIL_RESUMED => tr().paused.into(),
+            Settings::UNTIL_NEXT_COPY => tr().paused_for_next_copy.into(),
+            // From here on the time alone cannot be of another day.
+            _ if until - system::now() < 12 * HOUR_MS => (tr().paused_until)(&views::time(until)),
+            _ => tr().paused_until_tomorrow.into(),
+        })
+    }
+
+    /// Saves nothing until then. 0 is to start again. It is a setting, so it lasts
+    /// also when the Mac restarts.
+    pub fn pause_until(&self, until: i64) {
+        self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
         self.draw_icon(false);
         self.with_panel(Panel::update_footer);
+    }
+
+    pub fn resume_if_due(&self) {
+        if self.paused() && self.ivars().settings.borrow().paused_until <= system::now() {
+            self.pause_until(0);
+        }
     }
 
     pub fn confirm_clear(&self) {
@@ -744,24 +1237,69 @@ impl App {
         }
     }
 
+    /// Closes the history and deletes what is not to be kept, just before quitting
+    /// for good. From here on nothing is written to the disk.
+    pub fn erase(&self, keep: Keep) -> Result<(), String> {
+        // Closing is when the panel saves where it was just moved.
+        self.close_panel();
+        let nowhere = Store::in_memory().map_err(|e| e.to_string())?;
+        self.ivars().store.replace(nowhere).remove(&self.ivars().dir, keep)
+    }
+
+    /// The folder of the history and the settings.
+    pub fn dir(&self) -> &Path {
+        &self.ivars().dir
+    }
+
     // MARK: Menu bar
 
     fn draw_icon(&self, active: bool) {
         if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
             b.setImage(Some(&views::menu_icon(active)));
-            b.setAppearsDisabled(self.paused());
+            // How many clips are still to be pasted, next to the icon.
+            let left = self.ivars().queue.left();
+            b.setTitle(&NSString::from_str(&if left > 0 { left.to_string() } else { String::new() }));
+            b.setImagePosition(if left > 0 {
+                NSCellImagePosition::ImageLeading
+            } else {
+                NSCellImagePosition::ImageOnly
+            });
+            let paused = self.paused_text();
+            b.setAppearsDisabled(paused.is_some());
+            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), paused];
+            let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
+            b.setToolTip(Some(&NSString::from_str(&tip)));
+            // Otherwise VoiceOver would only read the number.
+            b.setAccessibilityLabel(Some(&NSString::from_str(&tip.replace('\n', ", "))));
         }
     }
 
     /// The menu of the icon. It ends like the one in the panel.
     pub fn icon_menu(&self) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
+        if self.ivars().queue.left() > 0 {
+            self.add_item(&menu, tr().stop_one_by_one, "stop.circle", sel!(stopPasting:));
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        }
         self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
-        let pause = self.add_item(&menu, tr().pause, "pause.circle", sel!(togglePause:));
-        pause.setState(if self.paused() { NSControlStateValueOn } else { NSControlStateValueOff });
+        if self.paused() {
+            self.add_item(&menu, tr().resume, "play.circle", sel!(resume:));
+        } else {
+            let pause = self.add_item(&menu, tr().pause, "pause.circle", sel!(pause:));
+            pause.setSubmenu(Some(&self.pause_menu()));
+        }
         self.add_item(&menu, tr().clear_history, "trash", sel!(clearHistory:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         self.add_app_items(&menu);
+        menu
+    }
+
+    /// For how long to pause. Also the menu of the button in the panel.
+    pub fn pause_menu(&self) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        for (i, (name, _)) in pauses(0).iter().enumerate() {
+            self.add_item(&menu, name, "", sel!(pause:)).setTag(i as isize);
+        }
         menu
     }
 
@@ -782,7 +1320,7 @@ impl App {
         settings
     }
 
-    /// `action` must be one of this class.
+    /// `action` must be one of this class. Choices of the same kind have no icon.
     fn add_item(&self, menu: &NSMenu, title: &str, icon: &str, action: Sel) -> Retained<NSMenuItem> {
         // SAFETY: the action exists on this class, and the target is never freed.
         let item = unsafe {
@@ -796,7 +1334,7 @@ impl App {
             item
         };
         // Menus have icons since macOS 26. Before, they would look out of place.
-        if available!(macos = 26.0) {
+        if !icon.is_empty() && available!(macos = 26.0) {
             item.setImage(views::symbol(icon, title).as_deref());
         }
         menu.addItem(&item);
@@ -834,6 +1372,11 @@ impl App {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn shares(&self) -> &Shares {
+        &self.ivars().shares
+    }
+
+    #[cfg(feature = "self-test")]
     pub fn last_sound(&self) -> Option<&'static str> {
         self.ivars().playing.borrow().as_ref().map(|(id, _)| *id)
     }
@@ -846,6 +1389,17 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn prefs(&self) -> Option<Retained<Prefs>> {
         self.ivars().prefs.borrow().clone()
+    }
+
+    /// Whether whoever asks for the pasteboard is pasting.
+    #[cfg(feature = "self-test")]
+    pub fn set_pressing(&self, times: u32) {
+        self.ivars().pressed.set((times > 0).then(|| (times, Instant::now())));
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn editors(&self) -> Vec<Retained<Editor>> {
+        self.ivars().editors.borrow().clone()
     }
 
     #[cfg(feature = "self-test")]
@@ -875,7 +1429,7 @@ pub fn come_forward(mtm: MainThreadMarker) {
 }
 
 /// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
-fn prepare(mut capture: Capture, at: i64) -> Prepared {
+fn prepare(mut capture: Capture, at: i64, count: isize) -> Prepared {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
@@ -886,7 +1440,19 @@ fn prepare(mut capture: Capture, at: i64) -> Prepared {
         width: s.width,
         height: s.height,
     });
-    Prepared { capture, thumb, at }
+    Prepared { capture, thumb, at, count }
+}
+
+/// An item of the pasteboard with a file, as Finder makes them: apps that only take
+/// text get its name.
+fn file(item: u32, path: &Path) -> Vec<Representation> {
+    let Some(url) = path.to_str().and_then(|p| NSURL::fileURLWithPath(&NSString::from_str(p)).absoluteString()) else {
+        return Vec::new();
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    [(uti::FILE_URL, url.to_string()), (uti::TEXT, name.into_owned())]
+        .map(|(uti, data)| Representation { item, uti: uti.into(), data: data.into_bytes() })
+        .into()
 }
 
 /// The name is the one the file keeps where it is dropped.

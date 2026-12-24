@@ -35,6 +35,6 @@ Maccy loads the whole history when it starts and keeps it in memory. Copylatch k
 
 ## Which one to choose
 
-**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also speaks more than 40 languages, finds text inside images, searches with regular expressions and pastes several clips in sequence. Copylatch does none of this yet.
+**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also searches with regular expressions and has actions for the Shortcuts app, and Copylatch does neither yet. Maccy speaks more than 30 languages, Copylatch ten.
 
-**Choose Copylatch** if you want the lightest one, or a history with no fixed number of clips. It also shows the website a copy came from, filters by type and by app, and has separate limits for text, images and files.
+**Choose Copylatch** if you want the lightest one, or a history with no fixed number of clips. It also shows the website a copy came from, when the browser provides it, filters by type and by app, and can keep text, images and files for different lengths of time.

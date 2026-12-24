@@ -1,5 +1,8 @@
-use copylatch_core::{Capture, Kind, Query, Representation, Retention, Settings, Store, store::Thumbnail, uti};
-use std::path::PathBuf;
+use copylatch_core::{
+    Capture, Keep, Kind, Query, Representation, Retention, Settings, Store, Together, store::Thumbnail, uti,
+};
+use rusqlite::{Connection, params};
+use std::path::{Path, PathBuf};
 
 const DAY: i64 = 86_400_000;
 
@@ -73,6 +76,51 @@ fn copying_again_moves_to_top_and_counts() {
 }
 
 #[test]
+fn a_rewritten_clip_stays_where_it_was() {
+    let mut s = Store::in_memory().unwrap();
+    let page = Representation { item: 0, uti: uti::HTML.into(), data: b"<b>vecchio</b>".into() };
+    let (mut c, k) = clip(uti::TEXT, b"vecchio", "Safari");
+    c.reps.push(page);
+    let a = s.insert(&c, k, None, 1).unwrap().id;
+    let b = text(&mut s, "due", 2);
+    assert_eq!((s.text_bytes(a).unwrap(), s.text_bytes(99).unwrap()), (7, 0));
+
+    let (new, k) = clip(uti::TEXT, "https://example.com/perché".as_bytes(), "Altro");
+    assert!(s.rewrite(a, &new, k).unwrap());
+    let c = s.clip(a).unwrap().unwrap();
+    assert_eq!((c.kind, c.title.as_str(), c.bytes), (Kind::Link, "https://example.com/perché", 27));
+    assert_eq!((c.app_name.as_deref(), c.first_at, c.last_at, c.copies), (Some("Safari"), 1, 1, 1));
+    assert_eq!(s.representations(a).unwrap(), new.reps);
+    assert_eq!((ids(&s, ""), ids(&s, "perche"), ids(&s, "vecchio")), (vec![b, a], vec![a], vec![]));
+    // The same text again changes nothing.
+    assert!(s.rewrite(a, &new, k).unwrap());
+    assert_eq!(ids(&s, ""), [b, a]);
+}
+
+#[test]
+fn a_clip_rewritten_like_another_takes_its_place() {
+    let mut s = Store::in_memory().unwrap();
+    let [a, b, c] = ["uno", "due", "tre"].map(|t| text(&mut s, t, 1));
+    s.set_pinned(b, true).unwrap();
+    let (due, k) = clip(uti::TEXT, b"due", "Mail");
+    assert!(s.rewrite(a, &due, k).unwrap());
+    assert_eq!(ids(&s, ""), [a, c]);
+    assert!(s.clip(a).unwrap().unwrap().pinned);
+    // A name goes along like the pin, unless there is one already.
+    s.set_name(c, "Tè").unwrap();
+    let (tre, k) = clip(uti::TEXT, b"tre", "Mail");
+    assert!(s.rewrite(a, &tre, k).unwrap());
+    assert_eq!((s.clip(a).unwrap().unwrap().name.as_deref(), ids(&s, "te")), (Some("Tè"), vec![a]));
+    let other = text(&mut s, "due", 2);
+    s.set_name(other, "Altro").unwrap();
+    assert!(s.rewrite(a, &due, k).unwrap());
+    assert_eq!((s.clip(a).unwrap().unwrap().name.as_deref(), ids(&s, "altro")), (Some("Tè"), vec![]));
+    // One that is gone changes nothing, not even the clip with the same text.
+    assert!(!s.rewrite(b, &due, k).unwrap());
+    assert_eq!(ids(&s, "due"), [a]);
+}
+
+#[test]
 fn pins_stay_on_top_in_the_order_they_were_pinned() {
     let mut s = Store::in_memory().unwrap();
     let v: Vec<i64> = (1..=4).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
@@ -80,6 +128,200 @@ fn pins_stay_on_top_in_the_order_they_were_pinned() {
     s.set_pinned(v[0], true).unwrap();
     s.set_pinned(v[2], true).unwrap();
     assert_eq!(ids(&s, ""), [v[2], v[0], v[3], v[1]]);
+}
+
+#[test]
+fn a_name_is_found_and_survives_a_new_copy() {
+    let mut s = Store::in_memory().unwrap();
+    let iban = text(&mut s, "IT60 X054 2811 1010 0000 0123 456", 1);
+    let link = add(&mut s, uti::TEXT, b"https://example.com/a", "Safari", 2);
+    let file = add(&mut s, uti::FILE_URL, b"file:///tmp/scan.pdf", "Finder", 3);
+    let picture = |s: &mut Store, page: &str, at| {
+        let (mut c, k) = clip(uti::PNG, b"img", "Safari");
+        c.source_url = Some(page.into());
+        s.insert(&c, k, None, at).unwrap().id
+    };
+    let image = picture(&mut s, "https://one.example/", 4);
+    let name = |s: &Store, id| s.clip(id).unwrap().unwrap().name;
+    let all = [(iban, "IBAN"), (link, "Orari"), (file, "Contratto d'affitto"), (image, "Perché no")];
+    for (id, n) in all {
+        assert_eq!(name(&s, id), None);
+        s.set_name(id, n).unwrap();
+        assert_eq!(name(&s, id).as_deref(), Some(n));
+    }
+    assert_eq!(
+        [ids(&s, "iban"), ids(&s, "ORARI"), ids(&s, "affitto"), ids(&s, "perche")],
+        [[iban], [link], [file], [image]]
+    );
+    // By the contents too, by both at once, and together with the filters.
+    assert_eq!(
+        [ids(&s, "x054"), ids(&s, "iban x054"), ids(&s, "affitto scan app:finder type:file")],
+        [[iban], [iban], [file]]
+    );
+    assert!(ids(&s, "iban scan").is_empty() && ids(&s, "iban app:finder").is_empty());
+    // It is not the title, nor what is pasted.
+    assert_eq!(s.clip(file).unwrap().unwrap().title, "scan.pdf");
+    assert_eq!(s.text(iban, 9).unwrap().as_deref(), Some("IT60 X054"));
+
+    assert_eq!(text(&mut s, "IT60 X054 2811 1010 0000 0123 456", 5), iban);
+    assert_eq!(picture(&mut s, "https://two.example/", 6), image);
+    assert_eq!((name(&s, iban).as_deref(), name(&s, image).as_deref()), (Some("IBAN"), Some("Perché no")));
+    assert_eq!([ids(&s, "iban"), ids(&s, "perche two.example one.example")], [[iban], [image]]);
+
+    // One clean line, like a title. Without a name the title is back.
+    s.set_name(iban, "  Conto\n\tdi casa ").unwrap();
+    assert_eq!(name(&s, iban).as_deref(), Some("Conto di casa"));
+    assert!(ids(&s, "iban").is_empty() && ids(&s, "conto") == [iban]);
+    for nothing in ["", " \n\u{200B}"] {
+        s.set_name(iban, "Conto").unwrap();
+        s.set_name(iban, nothing).unwrap();
+        assert_eq!((name(&s, iban), ids(&s, "conto").len(), ids(&s, "x054").len()), (None, 0, 1));
+    }
+}
+
+#[test]
+fn an_image_is_found_by_the_text_in_it() {
+    let mut s = Store::in_memory().unwrap();
+    let picture = |s: &mut Store, data: &[u8], page: &str, at| {
+        let (mut c, k) = clip(uti::PNG, data, "Safari");
+        c.source_url = Some(page.into());
+        s.insert(&c, k, None, at).unwrap().id
+    };
+    let bill = picture(&mut s, b"bill", "https://one.example/", 1);
+    let photo = picture(&mut s, b"photo", "https://one.example/", 2);
+    let note = text(&mut s, "fattura in arrivo", 3);
+    let found = |s: &Store, id| (s.is_read(id).unwrap(), s.has_image_text(id).unwrap(), s.image_text(id).unwrap());
+    assert_eq!(found(&s, bill), (false, false, None));
+
+    s.set_image_text(bill, Some("Fattura n. 4821\nPerché no\n請求書")).unwrap();
+    s.set_image_text(photo, Some("")).unwrap();
+    assert_eq!(found(&s, bill), (true, true, Some("Fattura n. 4821\nPerché no\n請求書".into())));
+    assert_eq!(found(&s, photo), (true, false, None), "nothing in it, and no need to look again");
+    assert_eq!(
+        [ids(&s, "FATTURA"), ids(&s, "perche 4821"), ids(&s, "請求書")],
+        [vec![note, bill], vec![bill], vec![bill]]
+    );
+    // Together with the page it comes from and with the filters.
+    assert_eq!([ids(&s, "4821 one.example"), ids(&s, "fattura type:image app:safari")], [[bill], [bill]]);
+    assert!(ids(&s, "4821 arrivo").is_empty());
+
+    // Copied again, from elsewhere.
+    assert_eq!(picture(&mut s, b"bill", "https://two.example/", 4), bill);
+    assert_eq!([ids(&s, "4821 two.example"), ids(&s, "4821 one.example")], [[bill], [bill]]);
+    assert!(found(&s, bill).0);
+
+    s.delete(bill).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "4821").len()), ((false, false, None), 0));
+    // It was deleted while it was being read.
+    s.set_image_text(bill, Some("too late")).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "late").len()), ((false, false, None), 0));
+}
+
+#[test]
+fn images_are_read_once_from_the_newest() {
+    let mut s = Store::in_memory().unwrap();
+    let [a, b, c] = [1, 2, 3].map(|at| add(&mut s, uti::PNG, &[at as u8], "Safari", at));
+    text(&mut s, "not an image", 9);
+    assert_eq!(s.unread_image().unwrap(), Some(c));
+    s.set_image_text(c, Some("")).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(b));
+    // One that fails lets the others go first, and is not tried for ever.
+    s.set_image_text(b, None).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(a));
+    s.set_image_text(a, Some("a")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(s.unread_image().unwrap(), Some(b));
+        s.set_image_text(b, None).unwrap();
+    }
+    assert_eq!((s.unread_image().unwrap(), s.is_read(b).unwrap()), (None, false));
+}
+
+#[test]
+fn several_clips_change_together() {
+    let mut s = Store::in_memory().unwrap();
+    let v: Vec<i64> = (1..=5).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
+    // Used together, they go to the top in the order they were chosen.
+    s.touch_all(&[v[1], v[3], v[0]], 100).unwrap();
+    assert_eq!(ids(&s, ""), [v[1], v[3], v[0], v[4], v[2]]);
+    // Pinned together too, but under the ones that were there.
+    s.set_pinned(v[4], true).unwrap();
+    s.pin_all(&[v[2], v[4], v[0]], true).unwrap();
+    assert_eq!(ids(&s, ""), [v[4], v[2], v[0], v[1], v[3]]);
+    s.pin_all(&[v[4], v[2], v[0]], false).unwrap();
+    assert_eq!(ids(&s, ""), [v[1], v[3], v[0], v[4], v[2]]);
+    s.delete_all(&[v[3], v[1], v[3]]).unwrap();
+    assert_eq!(ids(&s, ""), [v[0], v[4], v[2]]);
+    assert!(s.representations(v[1]).unwrap().is_empty());
+}
+
+#[test]
+fn several_clips_add_up() {
+    let mut s = Store::in_memory().unwrap();
+    let a = text(&mut s, "uno", 1);
+    let b = add(&mut s, uti::PNG, &[7; 1000], "Safari", 2);
+    let c = text(&mut s, "https://example.com", 3);
+    s.set_pinned(a, true).unwrap();
+    let sum = s.sum(&[c, a]).unwrap();
+    assert_eq!((sum.texts, sum.files, sum.pinned, sum.bytes), (2, 0, 1, 22));
+    assert_eq!(sum.together(1000), Together::Text);
+    let sum = s.sum(&[a, b]).unwrap();
+    assert_eq!((sum.texts, sum.files, sum.bytes), (1, 1, 1003));
+    assert_eq!(sum.together(5000), Together::Mixed);
+    s.delete(b).unwrap();
+    assert_eq!(s.sum(&[a, b]).unwrap().count(), 1, "one is gone");
+}
+
+#[test]
+fn pins_can_be_put_in_another_order() {
+    let dir = TempDir::new("pins");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let v: Vec<i64> = (0..7).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
+    // Pinned from 0 to 5, with a gap where one was unpinned.
+    v[..6].iter().for_each(|id| s.set_pinned(*id, true).unwrap());
+    s.set_pinned(v[2], false).unwrap();
+    let is = |s: &Store, order: [usize; 7]| assert_eq!(ids(s, ""), order.map(|i| v[i]));
+    is(&s, [0, 1, 3, 4, 5, 6, 2]);
+
+    s.move_pinned(v[1], v[4]).unwrap();
+    is(&s, [0, 3, 4, 1, 5, 6, 2]);
+    s.move_pinned(v[5], v[0]).unwrap();
+    is(&s, [5, 0, 3, 4, 1, 6, 2]);
+    s.move_pinned(v[3], v[0]).unwrap();
+    is(&s, [5, 3, 0, 4, 1, 6, 2]);
+
+    // On itself, with one that is not pinned, or with one that is gone.
+    for (id, to) in [(v[0], v[0]), (v[0], v[6]), (v[6], v[0]), (v[0], 999), (999, v[0])] {
+        s.move_pinned(id, to).unwrap();
+        is(&s, [5, 3, 0, 4, 1, 6, 2]);
+    }
+
+    // A new pin still goes last, and all of it is there the next time.
+    s.set_pinned(v[6], true).unwrap();
+    s.touch(v[1], 50).unwrap();
+    drop(s);
+    is(&Store::open(&path).unwrap(), [5, 3, 0, 4, 1, 6, 2]);
+}
+
+/// Every pinned clip in every place, seen whole or through a search that hides half
+/// of them: the others never change order.
+#[test]
+fn moving_a_pin_leaves_the_others_in_order() {
+    let mut s = Store::in_memory().unwrap();
+    let v: Vec<i64> =
+        (0..6).map(|i| text(&mut s, &format!("{} {i}", if i % 2 == 0 { "seen" } else { "hidden" }), i)).collect();
+    v.iter().for_each(|id| s.set_pinned(*id, true).unwrap());
+    for q in ["", "seen"] {
+        let shown = ids(&s, q).len();
+        for (from, to) in (0..shown).flat_map(|a| (0..shown).map(move |b| (a, b))) {
+            let (all, seen) = (ids(&s, ""), ids(&s, q));
+            let id = seen[from];
+            s.move_pinned(id, seen[to]).unwrap();
+            assert_eq!(ids(&s, q)[to], id, "it goes where it was put");
+            let others = |list: Vec<i64>| list.into_iter().filter(|i| *i != id).collect::<Vec<_>>();
+            assert_eq!(others(ids(&s, "")), others(all), "{q:?}: from {from} to {to}");
+        }
+    }
 }
 
 #[test]
@@ -98,6 +340,41 @@ fn search_by_words_app_and_kind() {
     let by_mouse = s.rows(&Query::parse("fattura type:text"), Some(Kind::Link)).unwrap();
     assert_eq!(by_mouse.len(), 1);
     assert_eq!(by_mouse[0].id, b);
+}
+
+/// A time of a day in the time zone of this computer, and what day that is.
+fn local(days_ago: u32, time: &str) -> (i64, String) {
+    let ask = "SELECT 1000 * strftime('%s', day || ' ' || ?2, 'utc'), day
+               FROM (SELECT date('now', 'localtime', ?1) AS day)";
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.query_row(ask, [format!("-{days_ago} days"), time.into()], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+#[test]
+fn search_by_day() {
+    let mut s = Store::in_memory().unwrap();
+    let mut add = |days_ago, time| text(&mut s, &format!("{days_ago} giorni fa, {time}"), local(days_ago, time).0);
+    let [old, month, week, yesterday, today] = [60, 20, 7, 1, 0].map(|days_ago| add(days_ago, "12:00"));
+    // The first and the last second of a day, next to others.
+    let [_, first, last, _] =
+        [(101, "23:59:59"), (100, "00:00"), (100, "23:59:59"), (99, "00:00")].map(|(d, t)| add(d, t));
+    assert_eq!(ids(&s, "data:oggi"), [today]);
+    assert_eq!(ids(&s, "data:ieri"), [yesterday]);
+    assert_eq!(ids(&s, "data:settimana"), [today, yesterday, week]);
+    assert_eq!(ids(&s, "data:mese"), [today, yesterday, week, month]);
+    assert_eq!(ids(&s, "data:mese app:safari 20"), [month]);
+    let on = |days_ago| ids(&s, &format!("data:{}", local(days_ago, "12:00").1));
+    assert_eq!([on(60), on(59), on(100)], [vec![old], vec![], vec![last, first]]);
+}
+
+#[test]
+fn a_clip_belongs_to_the_first_and_to_the_last_day_it_was_copied() {
+    let mut s = Store::in_memory().unwrap();
+    let id = text(&mut s, "indirizzo", local(3, "12:00").0);
+    s.touch(id, local(0, "12:00").0).unwrap();
+    assert_eq!(ids(&s, "data:oggi"), [id]);
+    assert_eq!(ids(&s, &format!("data:{}", local(3, "12:00").1)), [id]);
+    assert_eq!(ids(&s, "data:ieri"), [] as [i64; 0]);
 }
 
 #[test]
@@ -247,6 +524,221 @@ fn history_and_settings_survive_a_restart() {
     assert_eq!(s.settings().unwrap(), wanted);
 }
 
+/// The history as versions up to 0.4.0 make it. It never changes.
+const VERSION_1: &str = "
+PRAGMA auto_vacuum = INCREMENTAL;
+PRAGMA journal_mode = WAL;
+BEGIN;
+CREATE TABLE clips(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    fingerprint BLOB NOT NULL UNIQUE,
+    app_id TEXT,
+    app_name TEXT,
+    app_folded TEXT,
+    source_url TEXT,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    copies INTEGER NOT NULL DEFAULT 1,
+    pin INTEGER,
+    bytes INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER
+);
+CREATE INDEX clips_by_time ON clips(last_at);
+CREATE TABLE reps(
+    clip INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+    item INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    uti TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY(clip, item, seq)
+);
+CREATE TABLE thumbs(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, png BLOB NOT NULL);
+CREATE TABLE search(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, folded TEXT NOT NULL);
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+PRAGMA user_version = 1;
+COMMIT;
+";
+
+/// How those versions store the text "uno", then "due", and pin the first one.
+fn fill_version_1(db: &Connection, print: impl Fn(&str) -> Vec<u8>) {
+    for (at, t) in (1i64..).zip(["uno", "due"]) {
+        db.execute(
+            "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
+             first_at, last_at, bytes, width, height) VALUES(0,?1,?2,'com.example.mail','Mail','mail',NULL,?3,?3,3,NULL,NULL)",
+            params![t, print(t), at],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, t]).unwrap();
+        db.execute("INSERT INTO reps VALUES(?1,0,0,'public.utf8-plain-text',?2)", params![id, t.as_bytes()]).unwrap();
+    }
+    db.execute("UPDATE clips SET pin = 1 WHERE id = 1", []).unwrap();
+    db.execute("INSERT INTO settings VALUES('max_mb', '5')", []).unwrap();
+}
+
+fn version(path: &Path) -> i64 {
+    Connection::open(path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn a_history_of_version_1_gets_names_and_loses_nothing() {
+    let dir = TempDir::new("upgrade");
+    let path = dir.0.join("history.sqlite");
+    let print = |t: &str| {
+        let (c, k) = clip(uti::TEXT, t.as_bytes(), "Mail");
+        c.fingerprint(k).to_vec()
+    };
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, print);
+    }
+    assert_eq!(version(&path), 1);
+    {
+        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        assert!(aside.is_none());
+        assert_eq!((ids(&s, ""), ids(&s, "due app:mail")), (vec![1, 2], vec![2]));
+        let c = s.clip(1).unwrap().unwrap();
+        assert_eq!((c.title.as_str(), c.name, c.pinned, c.copies), ("uno", None, true, 1));
+        assert_eq!(s.text(2, 100).unwrap().as_deref(), Some("due"));
+        assert_eq!(s.settings().unwrap().max_mb, 5);
+        s.set_name(1, "Primo").unwrap();
+        assert_eq!(text(&mut s, "uno", 3), 1);
+    }
+    assert_eq!(version(&path), 3);
+    {
+        // Whoever goes back to an old version: it only looks for version 0, and goes on
+        // as before. It copies "due" again, and "tre" for the first time.
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE clips SET last_at = 4, copies = copies + 1 WHERE fingerprint = ?1", [print("due")]).unwrap();
+        db.execute(
+            "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
+             first_at, last_at, bytes, width, height) VALUES(0,'tre',?1,NULL,NULL,NULL,NULL,5,5,3,NULL,NULL)",
+            [print("tre")],
+        )
+        .unwrap();
+        db.execute_batch(
+            "INSERT INTO search VALUES(3, 'tre'); INSERT INTO reps VALUES(3,0,0,'public.utf8-plain-text',x'747265');",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!((ids(&s, ""), ids(&s, "primo")), (vec![1, 3, 2], vec![1]));
+    let names: Vec<_> = [1, 2, 3].map(|id| s.clip(id).unwrap().unwrap().name).into();
+    assert_eq!(names, [Some("Primo".to_string()), None, None]);
+}
+
+#[test]
+fn an_upgrade_that_fails_changes_nothing() {
+    let dir = TempDir::new("half-upgrade");
+    let path = dir.0.join("history.sqlite");
+    let columns = || {
+        let db = Connection::open(&path).unwrap();
+        let columns = "SELECT group_concat(name) FROM pragma_table_info('clips')";
+        db.query_row(columns, [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, |t| t.into());
+        // In the way of the second change, not of the first.
+        db.execute_batch("ALTER TABLE clips ADD COLUMN name_folded TEXT").unwrap();
+    }
+    let before = columns();
+    // Nor is the file taken for a damaged one.
+    assert!(Store::open_or_recover(&path, 9).is_err());
+    assert_eq!((version(&path), columns()), (1, before));
+    Connection::open(&path).unwrap().execute_batch("ALTER TABLE clips DROP COLUMN name_folded").unwrap();
+    assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
+}
+
+#[test]
+fn a_history_of_version_1_gets_the_text_of_images_and_loses_nothing() {
+    let dir = TempDir::new("upgrade-images");
+    let path = dir.0.join("history.sqlite");
+    let print = |t: &str| {
+        let (c, k) = clip(uti::TEXT, t.as_bytes(), "Mail");
+        c.fingerprint(k).to_vec()
+    };
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, print);
+        // And an image.
+        db.execute_batch(
+            "INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'00', 3, 3, 3);
+             INSERT INTO search VALUES(3, 'https://example.com/'); INSERT INTO reps VALUES(3,0,0,'public.png',x'696d67');",
+        )
+        .unwrap();
+    }
+    assert_eq!(version(&path), 1);
+    {
+        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        assert!(aside.is_none());
+        assert_eq!((ids(&s, ""), ids(&s, "due app:mail"), ids(&s, "example.com")), (vec![1, 3, 2], vec![2], vec![3]));
+        let c = s.clip(1).unwrap().unwrap();
+        assert_eq!((c.title.as_str(), c.pinned, c.copies), ("uno", true, 1));
+        assert_eq!(s.text(2, 100).unwrap().as_deref(), Some("due"));
+        assert_eq!(s.settings().unwrap().max_mb, 5);
+        // The images already there are waiting to be read.
+        assert_eq!(s.unread_image().unwrap(), Some(3));
+        s.set_image_text(3, Some("Totale 12 €")).unwrap();
+        assert_eq!(text(&mut s, "uno", 4), 1);
+    }
+    assert_eq!(version(&path), 3);
+    {
+        // Whoever goes back to an old version: it only looks for version 0, and goes on
+        // as before. It copies the image again, and another one, and deletes a text.
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             UPDATE clips SET last_at = 5, copies = copies + 1 WHERE fingerprint = x'00';
+             INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'01', 6, 6, 3);
+             INSERT INTO search VALUES(4, ''); INSERT INTO reps VALUES(4,0,0,'public.png',x'696d68');
+             DELETE FROM clips WHERE id = 2;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!((ids(&s, ""), ids(&s, "totale")), (vec![1, 4, 3], vec![3]));
+    // It goes on from where it was, without starting over.
+    assert_eq!(s.unread_image().unwrap(), Some(4));
+}
+
+#[test]
+fn an_upgrade_that_fails_at_the_last_step_undoes_the_others() {
+    let dir = TempDir::new("last-step");
+    let path = dir.0.join("history.sqlite");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, |t| t.into());
+        // In the way of the table of the texts, which comes after the names.
+        db.execute_batch("CREATE TABLE texts(other TEXT)").unwrap();
+    }
+    assert!(Store::open_or_recover(&path, 9).is_err());
+    let db = Connection::open(&path).unwrap();
+    let names = "SELECT COUNT(*) FROM pragma_table_info('clips') WHERE name = 'name'";
+    assert_eq!((version(&path), db.query_row(names, [], |r| r.get::<_, i64>(0)).unwrap()), (1, 0));
+    db.execute_batch("DROP TABLE texts").unwrap();
+    assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
+}
+
+#[test]
+fn a_history_from_the_future_is_left_as_it_is() {
+    let dir = TempDir::new("future");
+    let path = dir.0.join("history.sqlite");
+    text(&mut Store::open(&path).unwrap(), "uno", 1);
+    let later = "ALTER TABLE clips ADD COLUMN folder INTEGER; PRAGMA user_version = 7;";
+    Connection::open(&path).unwrap().execute_batch(later).unwrap();
+    let mut s = Store::open(&path).unwrap();
+    text(&mut s, "due", 2);
+    assert_eq!((ids(&s, "").len(), version(&path)), (2, 7));
+}
+
 #[test]
 fn a_damaged_file_is_set_aside() {
     let dir = TempDir::new("damaged");
@@ -260,6 +752,53 @@ fn a_damaged_file_is_set_aside() {
     let (s, aside) = Store::open_or_recover(&path, 43).unwrap();
     assert!(aside.is_none());
     assert_eq!(ids(&s, "").len(), 1);
+}
+
+/// A folder as the app leaves it, to be removed with `keep`. Returns what is left.
+fn removed(name: &str, keep: Keep) -> (TempDir, Vec<String>) {
+    let dir = TempDir::new(name);
+    let mut s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    s.save_settings(&Settings { max_mb: 5, ..Default::default() }).unwrap();
+    let id = text(&mut s, "SEGRETO", 1);
+    s.set_pinned(id, true).unwrap();
+    std::fs::write(dir.0.join("history.damaged-42.sqlite"), "SEGRETO").unwrap();
+    std::fs::create_dir_all(dir.0.join("Drag/1")).unwrap();
+    std::fs::write(dir.0.join("Drag/1/a.png"), "SEGRETO").unwrap();
+    s.remove(&dir.0, keep).unwrap();
+    let files = std::fs::read_dir(&dir.0).into_iter().flatten().flatten();
+    let mut left: Vec<String> = files.map(|f| f.file_name().into_string().unwrap()).collect();
+    left.sort();
+    (dir, left)
+}
+
+#[test]
+fn removing_the_app_leaves_nothing() {
+    let (dir, _) = removed("remove-all", Keep::default());
+    assert!(!dir.0.exists());
+}
+
+#[test]
+fn removing_the_app_can_keep_only_the_settings() {
+    let (dir, left) = removed("remove-history", Keep { settings: true, history: false });
+    assert_eq!(left, ["history.sqlite"]);
+    let path = dir.0.join("history.sqlite");
+    assert!(!std::fs::read(&path).unwrap().windows(7).any(|w| w == b"SEGRETO"));
+    let s = Store::open(&path).unwrap();
+    assert!(ids(&s, "").is_empty());
+    assert_eq!(s.settings().unwrap().max_mb, 5);
+}
+
+#[test]
+fn removing_the_app_can_keep_the_history() {
+    let (dir, left) = removed("remove-settings", Keep { settings: false, history: true });
+    assert_eq!(left, ["Drag", "history.damaged-42.sqlite", "history.sqlite"]);
+    let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    assert_eq!(ids(&s, "segreto").len(), 1);
+    assert_eq!(s.settings().unwrap(), Settings::default());
+
+    let (dir, _) = removed("remove-nothing", Keep { settings: true, history: true });
+    let s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    assert_eq!((ids(&s, "").len(), s.settings().unwrap().max_mb), (1, 5));
 }
 
 #[test]

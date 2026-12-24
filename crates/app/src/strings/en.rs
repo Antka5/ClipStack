@@ -14,6 +14,10 @@ pub const STRINGS: Strings = Strings {
 
     // The panel. The five filters share one line. `app:` works in every language.
     search: "Search, or app:safari",
+    // What the menu of the magnifying glass types for today, yesterday, the last 7 and
+    // the last 30 days. `query.rs` knows these words. "Another day" types today's date,
+    // to be changed.
+    dates: ["date:today", "date:yesterday", "date:week", "date:month"],
     all: "All",
     text: "Text",
     images: "Images",
@@ -23,6 +27,8 @@ pub const STRINGS: Strings = Strings {
     today: "Today",
     yesterday: "Yesterday",
     last_week: "Last 7 days",
+    last_month: "Last 30 days",
+    another_day: "Another day…",
     older: "Older",
     no_results: "No results",
     nothing_yet: "Copy something to get started",
@@ -32,8 +38,19 @@ pub const STRINGS: Strings = Strings {
     key_plain: "plain text",
     key_pin: "pin",
     paused: "Paused: copies are not saved",
+    // In its place, while clips are being pasted one by one. Also over the menu bar icon.
+    still_to_paste: |n| format!("Still to paste: {n}"),
     pause: "Pause",
     resume: "Resume",
+    // For how long to pause, in the menus, and then at the bottom of the panel.
+    for_next_copy: "For the next copy only",
+    for_15_minutes: "For 15 minutes",
+    for_1_hour: "For 1 hour",
+    until_tomorrow: "Until tomorrow morning",
+    until_resumed: "Until I resume",
+    paused_until: |time| format!("Paused until {time}"),
+    paused_until_tomorrow: "Paused until tomorrow morning",
+    paused_for_next_copy: "The next copy will not be saved",
     // The tip of the gear, which opens a menu.
     settings_and_more: "Settings and more",
 
@@ -59,16 +76,44 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Plain text",
     open_page: "Open page",
 
-    // Right click on a clip.
+    // The same with several clips, always two or more. The first ones are listed, and
+    // "and 5 more" follows. Then one of the next two when they cannot be copied, or
+    // the last one after pressing ⌘⌫, over a button that says "Delete 7 clips".
+    selected: |n| format!("{n} clips selected"),
+    and_more: |n| format!("and {n} more"),
+    not_together: "Text and links cannot be copied together with images and files.",
+    too_large: |size| format!("Together they are over {size}, too much for one copy."),
+    delete_clips: |n| format!("Delete {n} clips"),
+    delete_again: "Press ⌘⌫ again to delete them. This cannot be undone.",
+    // A button for them, also in their menu: from then on each ⌘V gives the next one.
+    one_by_one: "Paste one by one",
+
+    // Right click on a clip. "Rename" is the word of the Finder. "Copy text" is for an
+    // image with a text in it, and is a button of the preview too, next to "Save…".
     paste: "Paste",
     paste_plain: "Paste as plain text",
     copy: "Copy",
     copy_plain: "Copy as plain text",
+    rename: "Rename",
+    copy_text: "Copy text",
     save_image: "Save image…",
+    share: "Share…",
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",
 
+    // Edit, in the menu above and in the preview, and the window it opens. The note is
+    // there for formatted texts. The question comes before closing it with changes.
+    edit: "Edit…",
+    edit_text: "Edit Text",
+    edit_note: "If you change it, the text loses its formatting.",
+    save_text: "Save",
+    discard_question: "Discard your changes?",
+    discard: "Discard",
+    keep_editing: "Keep Editing",
+
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
+    // The first one is there while clips are being pasted one by one.
+    stop_one_by_one: "Stop pasting one by one",
     open_history: "Open history",
     clear_history: "Clear history…",
     about_copylatch: "About Copylatch",
@@ -80,6 +125,21 @@ pub const STRINGS: Strings = Strings {
     clear_detail: "Pinned clips are kept. This cannot be undone.",
     clear: "Clear",
     cancel: "Cancel",
+
+    // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
+    // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
+    // of the panel and how many clips there are.
+    preview: "Preview",
+    filter: "Filter",
+    found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
+    link: "Link",
+    file: "File",
+    is_pinned: "pinned",
+    did_copy: "Copied",
+    did_paste: "Pasted",
+    did_pin: "Pinned",
+    did_unpin: "Unpinned",
+    did_delete: "Deleted",
 
     // Settings: the pages.
     general: "General",
@@ -118,6 +178,14 @@ pub const STRINGS: Strings = Strings {
     startup: "Startup",
     open_at_login: "Open at login",
     change_refused: "macOS refused the change",
+    // Two buttons on one line, after "Settings:", which is also in the name of the file.
+    // The long text is in the window that asks which file to import.
+    settings: "Settings",
+    export: "Export…",
+    import: "Import…",
+    import_note: "The settings in the file replace the current ones. New limits for the history apply after a few minutes.",
+    not_settings: "This file does not contain Copylatch settings",
+    settings_not_exported: "The settings were not exported",
 
     // The sounds, in the menu next to "Play a sound", under two titles.
     sounds: SoundNames {
@@ -160,8 +228,11 @@ pub const STRINGS: Strings = Strings {
         graphite: "Graphite",
     },
 
-    // Settings, History.
+    // Settings, History. "Read it" is the text inside images.
     also_save: "Also save",
+    text_in_images: "Text in images",
+    read_images: "Read it, to search and copy it",
+    read_images_note: "This happens on your Mac, and nothing is sent anywhere.",
     keep_text: "Keep text for",
     keep_images: "Keep images for",
     keep_files: "Keep files for",
@@ -189,6 +260,19 @@ pub const STRINGS: Strings = Strings {
     version: "Version",
     code: "Code on GitHub",
     daily_check: "Check for updates automatically",
+    uninstall: "Uninstall Copylatch…",
+
+    // The question before uninstalling: two of these have a check box, and "Uninstall"
+    // is a button. The last four are for when something goes wrong.
+    uninstall_question: "Uninstall Copylatch?",
+    uninstall_detail: "Copylatch moves to the Trash, no longer opens at login and gives up its permission to paste. What you delete cannot be recovered. What you keep is there if you install Copylatch again.",
+    delete_history: "Delete the history, pinned clips too",
+    delete_settings: "Delete the settings",
+    uninstall_now: "Uninstall",
+    uninstall_by_hand: "Copylatch cannot move itself to the Trash",
+    by_hand_detail: "Quit Copylatch and move it to the Trash in Finder. Its history and settings are in a folder of their own: move that to the Trash too, unless you want to keep them.",
+    show_folder: "Show Folder",
+    not_all_deleted: "Copylatch is in the Trash, but not all of its data was deleted",
 
     // The window with a new version. Its three buttons share one line.
     software_update: "Software Update",
@@ -206,6 +290,8 @@ pub const STRINGS: Strings = Strings {
     // Problems.
     cannot_open_history: "Copylatch cannot open its history",
     image_not_saved: "The image was not saved",
+    nothing_to_share: "There is nothing left to share",
+    nothing_to_share_detail: "What you copied was moved, renamed or deleted.",
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
     bad_answer: "The answer from GitHub is not valid.",

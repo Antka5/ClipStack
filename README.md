@@ -25,6 +25,8 @@ Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with 
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
+The text in images is read by a separate process that lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
+
 In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, Copylatch 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
 
 ## Features
@@ -36,14 +38,26 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
-- **Search** that ignores case and accents.
+- **Search by day.** The magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
+- **Search** that ignores case and accents, and marks the words it finds.
+- **Names.** Call a clip "IBAN" or "Office address" with ⌘R, and the list shows that in place of its first words. The search finds both, and what you paste stays the same.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
+- **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
+- **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
+- **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
+- **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
+- **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
+- **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
-- **Limits by time and space**, different for text, images and files. Pinned clips never expire.
+- **Pinned clips** stay at the top, in the order you like: drag them up or down.
+- **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
+- **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
+- **VoiceOver.** The arrows read each clip, a search says how many there are, and every row offers what can be done with it.
 - **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.
+- **Settings that move.** Export them to a file and import them again, on this Mac or another one.
 - **Your look.** Light, dark or like the Mac, with the color, the lines per clip and the text size you prefer. The settings show a sample while you choose.
 
 ## Install
@@ -61,28 +75,42 @@ Copylatch can press ⌘V for you: turn on **Paste into the active app** in the s
 
 The button opens the right page of System Settings: **System & App Protection Override** since macOS 27.3, **Accessibility** on older versions. If Copylatch is not in the list, press **+** and choose it. macOS may then let you choose which apps it can control: pick the ones you paste into.
 
+### Uninstall
+
+Open the settings, go to **About** and press **Uninstall Copylatch…**. It moves to the Trash, no longer opens at login and gives up its permission to paste. You choose whether to delete the history and the settings too: what you keep is there if you install it again.
+
+If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application Support/Copylatch`.
+
 ## Shortcuts
 
 | Keys | Action |
 | --- | --- |
 | ⇧⌘C | Open or close Copylatch. You can change it in the settings |
+| ⇧⌘C, C, C… | As with ⌘Tab: keep ⇧⌘ down and press C again to go back one copy at a time, then let go to choose. ⎋ closes without choosing |
 | ↑ ↓ | Move |
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
+| ⌘-click | Choose one more clip, or take it back |
+| ⇧↑ ⇧↓ | Choose one more clip above or below, or go back |
+| ⌥↩ | Paste the chosen clips one by one: each ⌘V gives the next. With ⇧ too, as plain text |
 | ⌘↩ or ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
-| ⌘P | Pin or unpin |
+| ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
+| ⌘P | Pin or unpin, also several clips |
+| ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
+| ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete |
+| ⌘⌫ | Delete. With several clips, press it again to confirm |
+| ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |
 
-The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch, clear the history or stop pasting one by one.
 
 ## Privacy
 
-- Your clips never leave your Mac. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.
