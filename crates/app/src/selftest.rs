@@ -1823,13 +1823,19 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().close_panel();
     spin(mtm, 0.05);
 
-    // As in everyday use: the panel opens over another app. Leaving the front is not
-    // enough, because with nobody there macOS gives it back.
+    // As in everyday use: the panel opens over another app, which stays in front and
+    // keeps its menus. `isActive` cannot tell: it is true for whoever has the keyboard.
     let ns = NSApplication::sharedApplication(mtm);
-    let front = || NSWorkspace::sharedWorkspace().frontmostApplication();
-    let behind = || !ns.isActive() && front().is_some_and(|a| a.processIdentifier() != std::process::id() as i32);
-    let name = || front().and_then(|a| a.localizedName()).map_or("nobody".into(), |n| n.to_string());
+    let shared = NSWorkspace::sharedWorkspace();
+    let front = || [shared.frontmostApplication(), shared.menuBarOwningApplication()];
+    let ours = |a: &Retained<NSRunningApplication>| a.processIdentifier() == std::process::id() as i32;
+    let behind = || front().iter().all(|a| a.as_ref().is_some_and(|a| !ours(a)));
+    let name = || {
+        let name = |a: Option<Retained<NSRunningApplication>>| a.and_then(|a| a.localizedName());
+        front().map(|a| name(a).map_or("nobody".into(), |n| n.to_string())).join(", menus of ")
+    };
     if !HIDDEN.with(Cell::get) {
+        println!("     in front after the other tests: {}", name());
         let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.finder"));
         if let Some(finder) = finder.firstObject().filter(|_| !behind()) {
             ns.yieldActivationToApplication(&finder);

@@ -44,7 +44,7 @@ pub fn say(words: impl FnOnce() -> String) {
 }
 
 /// Who says it: the window with the keyboard, the one VoiceOver listens to. The panel
-/// has it without making the app active.
+/// has it while another app stays in front.
 pub fn speaker() -> Retained<AnyObject> {
     let ns = NSApplication::sharedApplication(app().main_thread());
     match ns.keyWindow() {
