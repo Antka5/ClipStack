@@ -342,7 +342,7 @@ fn start_watcher(dir: &Path) -> PathBuf {
 
 pub fn run(mtm: MainThreadMarker, shots: Option<&Path>) {
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(280));
+        std::thread::sleep(Duration::from_secs(200));
         println!("PROBE gave up");
         std::process::exit(0);
     });
@@ -353,64 +353,43 @@ pub fn run(mtm: MainThreadMarker, shots: Option<&Path>) {
     println!("PROBE trusted, listen, post: {may:?}, now {}", system::now() % 1_000_000);
     let watched = start_watcher(&dir);
 
-    println!("PROBE == nobody pastes");
-    let now = Instant::now();
-    let texts = vec!["fermo\n".to_string(), "mai\n".to_string()];
-    ROW.with(|r| *r.borrow_mut() = Some(Row { texts, at: 0, written: now, before: 0, asked: None, pressed: now }));
-    put(mtm, 0);
-    live(mtm, Duration::from_secs(4));
-
-    for (name, rich) in [("prova.txt", false), ("prova.rtf", true)] {
-        let file = dir.join(name);
-        std::fs::write(&file, if rich { r"{\rtf1\ansi }" } else { "" }).expect("file");
-        let _ = Command::new("open").args(["-a", "TextEdit"]).arg(&file).status();
-        if wait_front(mtm, "com.apple.TextEdit", 30) {
-            paste_all(mtm, name);
-            save(mtm);
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            println!("PROBE    {name} says {:?}", text.replace('\n', "/"));
-        }
-        picture(shots, name);
+    let (name, file) = ("prova.rtf", dir.join("prova.rtf"));
+    std::fs::write(&file, r"{\rtf1\ansi }").expect("file");
+    let _ = Command::new("open").args(["-a", "TextEdit"]).arg(&file).status();
+    if wait_front(mtm, "com.apple.TextEdit", 30) {
+        paste_all(mtm, name);
+        save(mtm);
     }
-
-    let (script, typed) = (dir.join("prova.command"), dir.join("terminal.txt"));
-    std::fs::write(&script, format!("#!/bin/sh\nexec cat > '{}'\n", typed.display())).expect("script");
-    let _ = Command::new("chmod").arg("+x").arg(&script).status();
-    let _ = Command::new("open").args(["-a", "Terminal"]).arg(&script).status();
-    if wait_front(mtm, "com.apple.Terminal", 30) {
-        paste_all(mtm, "Terminal");
-        println!("PROBE    Terminal says {:?}", std::fs::read_to_string(&typed).unwrap_or_default().replace('\n', "/"));
-    }
-    picture(shots, "terminal");
-
-    let port = serve();
-    let url = format!("http://127.0.0.1:{port}/");
-    let _ = Command::new("open").args(["-a", "Safari", &url]).status();
-    if wait_front(mtm, "com.apple.Safari", 40) {
-        live(mtm, Duration::from_secs(3));
-        click(middle(mtm));
-        live(mtm, Duration::from_millis(500));
-        paste_all(mtm, "Safari");
-    }
-    picture(shots, "safari");
-    let profile = format!("--user-data-dir={}", dir.join("chrome").display());
-    let _ = Command::new("open")
-        .args(["-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", &profile, &url])
-        .status();
-    if wait_front(mtm, "com.google.Chrome", 40) {
-        live(mtm, Duration::from_secs(5));
-        click(middle(mtm));
-        live(mtm, Duration::from_millis(500));
-        paste_all(mtm, "Chrome");
-    }
-    picture(shots, "chrome");
     ROW.with(|r| *r.borrow_mut() = None);
     println!("PROBE == without permissions");
     let seen = std::fs::read_to_string(&watched).unwrap_or_default();
-    seen.lines().take(70).for_each(|l| println!("PROBE    {l}"));
-
-    menus(mtm, shots);
+    seen.lines().take(60).for_each(|l| println!("PROBE    {l}"));
     let _ = Command::new("pkill").args(["-f", "KeyProbe"]).status();
+    let _ = Command::new("pkill").args(["-x", "TextEdit"]).status();
+    live(mtm, Duration::from_millis(500));
+    menus(mtm, shots);
+
+    println!("PROBE == Chrome");
+    let port = serve();
+    let url = format!("http://127.0.0.1:{port}/");
+    let profile = format!("--user-data-dir={}", dir.join("chrome").display());
+    let chrome = Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        .args(["--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--disable-sync", &profile, &url])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    println!("PROBE    started {:?}", chrome.as_ref().map(|c| c.id()));
+    if wait_front(mtm, "com.google.Chrome", 40) {
+        live(mtm, Duration::from_secs(4));
+        click(middle(mtm));
+        live(mtm, Duration::from_millis(500));
+        paste_all(mtm, "Chrome");
+        live(mtm, Duration::from_millis(500));
+    }
+    picture(shots, "chrome");
+    if let Ok(mut c) = chrome {
+        let _ = c.kill();
+    }
     println!("PROBE done");
     let _ = std::io::stdout().flush();
 }
