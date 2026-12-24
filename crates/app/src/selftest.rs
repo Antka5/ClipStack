@@ -826,6 +826,15 @@ fn frame() -> NSRect {
     app().with_panel(|p| p.windows().0.frame()).expect("the panel is open")
 }
 
+/// Whether the filters are all there, one after the other, in the middle of the
+/// panel like the search field.
+fn centered() -> bool {
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let (left, right) = (filters[0].origin.x, frame().size.width - filters[filters.len() - 1].max().x);
+    // Screens that are not Retina have no half points.
+    (left - right).abs() <= 1.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
+}
+
 /// Not over each other.
 fn beside(a: NSRect, b: NSRect) -> bool {
     a.origin.x >= b.max().x || a.max().x <= b.origin.x
@@ -926,6 +935,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     let first = frame();
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
     check!("and its list fills it", filled());
+    check!("the filters are in the middle", centered());
     preview(mtm, 0.0);
     drag(moved(first, 3.0, -2.0));
     check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
@@ -941,10 +951,24 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
         page.hitTest(NSPoint::new(x, height - from_top)).expect("something there").mouseDownCanMoveWindow()
     };
-    check!("its empty spots move it", moves(width - 20.0, 58.0) && moves(30.0, height - 18.0));
-    check!("what can be used does not", ![24.0, 58.0, 125.0].iter().any(|y| moves(40.0, *y)));
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let around = [20.0, (filters[0].max().x + filters[1].origin.x) / 2.0, width - 20.0];
+    check!("its empty spots move it", around.iter().all(|x| moves(*x, 58.0)) && moves(30.0, height - 18.0));
+    check!("what can be used does not", {
+        !filters.iter().any(|f| moves(f.mid().x, 58.0)) && ![24.0, 125.0].iter().any(|y| moves(40.0, *y))
+    });
     let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
     check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
+    check!("the filters stay in the middle", centered());
+    // As a slow hand does. What is lost in rounding must not add up.
+    let steps = |by: f64| {
+        for _ in 0..75 {
+            app().with_panel(|p| p.windows().0.setFrame_display(grown(frame(), by, 0.0), true));
+        }
+        centered()
+    };
+    check!("one point at a time too", steps(1.0) && steps(-1.0));
+    arranged(mtm);
     app().reset_panel();
 
     // One edge.
@@ -1012,7 +1036,11 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings { panel: Arrangement { spot: None, width: Some(1), height: Some(1) }, ..app().settings() });
     let small = reopen(false);
     check!(format!("never too small ({} × {})", small.size.width, small.size.height), {
-        filled() && small.size.width > 250.0 && small.size.height > 200.0 && small.size.width < first.size.width
+        filled()
+            && centered()
+            && small.size.width > 250.0
+            && small.size.height > 200.0
+            && small.size.width < first.size.width
     });
 
     // The settings tell the same story.
@@ -1329,7 +1357,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     app().toggle_pin(id);
     let before = strings::language();
     for l in Language::ALL {
-        let mut wrong = Vec::new();
+        let (mut wrong, mut off_center) = (Vec::new(), false);
         let mut look = |windows: &[Retained<NSWindow>], name: &str| {
             wrong.extend(windows.iter().flat_map(|w| cut(w)));
             if let Some(dir) = dir {
@@ -1346,6 +1374,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1358,6 +1387,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(&[main], "narrow");
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1391,6 +1421,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
         spin(mtm, 0.05);
         check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
+        check!("with the filters in the middle", !off_center);
     }
 
     // The menu in the settings changes the texts right away.
