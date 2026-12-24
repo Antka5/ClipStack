@@ -96,6 +96,12 @@ pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys) = (has("--memory"), has("--keys"));
+    if has("--probe-keys") {
+        return crate::probe::watch_keys(Path::new(args.last().expect("a file")));
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() && (memory || has("--languages")) {
+        std::process::exit(0);
+    }
     HIDDEN.with(|h| h.set(!keys && !has("--demo") && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
@@ -118,6 +124,10 @@ pub fn run(mtm: MainThreadMarker) {
     let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
     if let Some(shots) = &shots {
         std::fs::create_dir_all(shots).expect("screenshot folder");
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        crate::probe::run(mtm, shots.as_deref());
+        std::process::exit(0);
     }
     if memory {
         measure(mtm, &board);

@@ -9,6 +9,8 @@ mod pasteboard;
 mod prefs;
 mod preview;
 #[cfg(feature = "self-test")]
+mod probe;
+#[cfg(feature = "self-test")]
 mod selftest;
 mod sounds;
 mod strings;
