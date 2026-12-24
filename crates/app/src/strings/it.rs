@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Cerca, oppure app:safari",
+    search: "Cerca, o prova app:safari",
+    search_by_day: "Cerca per giorno",
     dates: ["data:oggi", "data:ieri", "data:settimana", "data:mese"],
     all: "Tutto",
     text: "Testo",

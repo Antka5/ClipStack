@@ -7,7 +7,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Suchen oder app:safari",
+    search: "Suchen, z. B. app:safari",
+    search_by_day: "Nach Tag suchen",
     dates: ["datum:heute", "datum:gestern", "datum:woche", "datum:monat"],
     all: "Alle",
     text: "Text",

@@ -27,6 +27,7 @@ pub struct Strings {
     pub colon: &'static str,
 
     pub search: &'static str,
+    pub search_by_day: &'static str,
     pub dates: [&'static str; 4],
     pub all: &'static str,
     pub text: &'static str,

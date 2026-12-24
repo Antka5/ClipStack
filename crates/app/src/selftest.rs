@@ -43,6 +43,7 @@ use objc2::{
     AnyThread, ClassType, DefinedClass, DowncastTarget, MainThreadMarker, MainThreadOnly, Message, available,
     define_class, msg_send, sel,
 };
+use objc2_app_kit::NSSearchFieldCell;
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
@@ -52,8 +53,8 @@ use objc2_app_kit::{
     NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageView,
     NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
     NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight, NSStringDrawing,
-    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextView, NSTrackingAreaOptions, NSView,
+    NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
@@ -194,6 +195,7 @@ pub fn run(mtm: MainThreadMarker) {
         selecting(mtm, &board);
         editing(mtm, &board);
         dates(mtm, &dir);
+        in_the_search(mtm, &board);
         naming(mtm, &board);
         choosing(mtm, &board, &dir);
         undoing(mtm, &board, &dir);
@@ -2254,13 +2256,17 @@ fn frame() -> NSRect {
     app().with_panel(|p| p.windows().0.frame()).expect("the panel is open")
 }
 
-/// Whether the filters are all there, one after the other, in the middle of the
-/// panel like the search field.
-fn centered() -> bool {
+/// Whether the search, the filters and the list begin on the same line. The filters are
+/// all there, one after the other.
+fn lined_up() -> bool {
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
     let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
-    let (left, right) = (filters[0].origin.x, frame().size.width - filters[filters.len() - 1].max().x);
-    // Screens that are not Retina have only whole points: the left edge moves by less than one.
-    (left - right).abs() < 2.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
+    let field = find::<NSSearchField>(&page)[0].frame();
+    let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list").frame();
+    [field, filters[0]].iter().all(|r| r.origin.x == list.origin.x)
+        && field.max().x == list.max().x
+        && filters[filters.len() - 1].max().x <= list.max().x
+        && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
 }
 
 /// Not over each other.
@@ -2359,7 +2365,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let page = window.contentView().expect("contents");
         let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
         let (page, room) = (page.frame().size, list.frame().size);
-        (page.width - room.width, page.height - room.height) == (16.0, 116.0)
+        (page.width - room.width, page.height - room.height) == (16.0, 114.0)
             && wait(mtm, &|| {
                 let rows = clips(&list);
                 !rows.is_empty() && rows.iter().all(|c| c.frame().size.width == room.width)
@@ -2376,7 +2382,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     let first = frame();
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
     check!("and its list fills it", filled());
-    check!("the filters are in the middle", centered());
+    check!("the search and the filters begin where the list does", lined_up());
     preview(mtm);
     drag(moved(first, 3.0, -2.0));
     check!("a click that slips changes nothing", mine() == usual && preview(mtm).is_some());
@@ -2393,20 +2399,20 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         page.hitTest(NSPoint::new(x, height - from_top)).expect("something there").mouseDownCanMoveWindow()
     };
     let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
-    let around = [20.0, (filters[0].max().x + filters[1].origin.x) / 2.0, width - 20.0];
+    let around = [4.0, (filters[0].max().x + filters[1].origin.x) / 2.0, width - 20.0];
     check!("its empty spots move it", around.iter().all(|x| moves(*x, 58.0)) && moves(30.0, height - 18.0));
     check!("what can be used does not", {
         !filters.iter().any(|f| moves(f.mid().x, 58.0)) && ![24.0, 125.0].iter().any(|y| moves(40.0, *y))
     });
     let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
     check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
-    check!("the filters stay in the middle", centered());
+    check!("the filters stay where they were", lined_up());
     // As a slow hand does. What is lost in rounding must not add up.
     let steps = |by: f64| {
         for _ in 0..75 {
             app().with_panel(|p| p.windows().0.setFrame_display(grown(frame(), by, 0.0), true));
         }
-        centered()
+        lined_up()
     };
     check!("one point at a time too", steps(1.0) && steps(-1.0));
     arranged(mtm);
@@ -2478,7 +2484,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     let small = reopen(false);
     check!(format!("never too small ({} × {})", small.size.width, small.size.height), {
         filled()
-            && centered()
+            && lined_up()
             && small.size.width > 250.0
             && small.size.height > 200.0
             && small.size.width < first.size.width
@@ -2803,7 +2809,7 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
 
 // MARK: Dates
 
-/// Finds clips by the day they were copied, from the menu of the magnifying glass
+/// Finds clips by the day they were copied, from the menu of the calendar in the search
 /// and by typing.
 fn dates(mtm: MainThreadMarker, dir: &Path) {
     app().store().clear().expect("cleared");
@@ -2829,10 +2835,10 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     app().open_panel(false);
     let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
     let search = find::<NSSearchField>(&page).pop().expect("the search field");
-    let menu = search.searchMenuTemplate().expect("a menu");
+    let menu = app().with_panel(|p| p.date_menu()).expect("the panel is open");
     let t = tr();
     let days = [t.copied, t.today, t.yesterday, t.last_week, t.last_month, t.another_day];
-    check!("the magnifying glass has a menu with the days", items(&menu).iter().map(|i| i.0.as_str()).eq(days));
+    check!("the calendar has a menu with the days", items(&menu).iter().map(|i| i.0.as_str()).eq(days));
     let typed = || search.stringValue().to_string();
     let count = || app().with_panel(|p| p.count());
     let choose = |index: isize| {
@@ -2870,6 +2876,155 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     check!("with the year as well", count() == Some(1));
     app().close_panel();
     spin(mtm, 0.05);
+}
+
+// MARK: Search field
+
+/// What is really drawn in a search field, from left to right: where each part begins and
+/// ends. macOS says where it would put them, whatever their cell answers.
+fn drawn_in(field: &NSSearchField) -> Vec<(f64, f64)> {
+    /// Parts further from each other than this, in points, are two. Letters are closer.
+    const APART: f64 = 8.0;
+    let all = field.bounds();
+    let bitmap = field.bitmapImageRepForCachingDisplayInRect(all).expect("a bitmap");
+    field.cacheDisplayInRect_toBitmapImageRep(all, &bitmap);
+    let scale = bitmap.pixelsWide() as f64 / all.size.width;
+    let light = |x: isize, y: isize| {
+        let color = bitmap.colorAtX_y(x, y).expect("a pixel");
+        let color = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).expect("a color");
+        (color.redComponent() + color.greenComponent() + color.blueComponent()) / 3.0 * color.alphaComponent()
+    };
+    let pixels = |points: f64| (points * scale) as isize;
+    let middle = pixels(all.size.height / 2.0);
+    // Without its round ends. There is nothing between the magnifying glass and the text.
+    let paper = light(pixels(40.0), middle);
+    let ink = |x: isize| (middle - pixels(5.0)..middle + pixels(5.0)).any(|y| (light(x, y) - paper).abs() > 0.1);
+    let mut parts: Vec<(f64, f64)> = Vec::new();
+    for x in (pixels(8.0)..pixels(all.size.width - 8.0)).filter(|x| ink(*x)) {
+        let (from, to) = (x as f64 / scale, (x + 1) as f64 / scale);
+        match parts.last_mut().filter(|p| from - p.1 < APART) {
+            Some(last) => last.1 = to,
+            None => parts.push((from, to)),
+        }
+    }
+    parts
+}
+
+/// The parts of the search field: in line with the list, and still doing their work.
+fn in_the_search(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const NONE: NSEventModifierFlags = NSEventModifierFlags::empty();
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let field = || find::<NSSearchField>(&page()).remove(0);
+    let calendar = || app().with_panel(|p| p.calendar()).flatten();
+    let at = |v: &NSView| v.convertRect_toView(v.bounds(), None);
+    let part = |r: NSRect| field().convertRect_toView(r, None);
+    // Where the caret is before the first letter, and where the titles begin.
+    let writing = || {
+        let editor = field().currentEditor().and_then(|e| e.downcast::<NSTextView>().ok());
+        // SAFETY: the container of a text view that is still there.
+        editor.map(|e| at(&e).origin.x + unsafe { e.textContainer() }.map_or(0.0, |c| c.lineFragmentPadding()))
+    };
+    let title = || at(&find::<NSTextField>(&clips(&page())[0])[0]).origin.x + 2.0;
+
+    let mut wrong = Vec::new();
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            let look = Look { lines, text_size, ..Look::default() };
+            app().apply(Settings { look, ..usual.clone() });
+            app().open_panel(false);
+            wait(mtm, &|| clips(&page()).len() == 2);
+            let (text, wanted) = (writing(), title());
+            if text != Some(wanted) {
+                wrong.push(format!("{lines} lines at {text_size}%: text at {text:?}, not {wanted}"));
+            }
+            app().close_panel();
+        }
+    }
+    check!("what one searches is written in line with the titles", wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+
+    app().apply(usual.clone());
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let days = calendar();
+    check!("the search has a calendar", days.is_some());
+    if let Some(days) = &days {
+        let gear = app().with_panel(|p| p.gear()).flatten().expect("the gear");
+        let named = days.accessibilityLabel().is_some_and(|l| l.to_string() == tr().search_by_day);
+        // SAFETY: the constant is AppKit's own.
+        let menu = days.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityMenuButtonRole });
+        check!("which says what it is for, and that it opens a menu", named && menu);
+        let on_top = page().hitTest(at(days).mid()).is_some_and(|v| v.isDescendantOf(days));
+        check!("it can be clicked, inside the field", on_top && inside(at(days), at(&field())));
+        check!("over the buttons at the bottom", (at(days).mid().x - at(&gear).mid().x).abs() <= 1.0);
+        if HIDDEN.with(Cell::get) {
+            println!("skip: the menu would show up on this screen");
+        } else {
+            // SAFETY: a click with no sender is allowed.
+            let open = || unsafe { days.performClick(None) };
+            let wanted = [tr().today, tr().yesterday, tr().last_week, tr().last_month, tr().another_day];
+            check!("a click opens its menu", menu_opened_by(&open) == wanted);
+        }
+    }
+    // The magnifying glass has no arrow: it is there only to be seen.
+    check!("the magnifying glass has no menu", field().searchMenuTemplate().is_none());
+
+    let typed = || (field().stringValue().to_string(), app().with_panel(|p| p.count()));
+    let type_uno = || [(32, "u"), (45, "n"), (31, "o")].iter().for_each(|(code, s)| press(mtm, *code, s, NONE));
+    let before = writing();
+    type_uno();
+    check!("typing finds clips", typed() == ("uno".into(), Some(1)));
+    check!("the text stays in its place", before.is_some() && writing() == before);
+    // Whatever the width. The clear button is drawn where it is clicked below.
+    let clear = || {
+        let cell = field().cell().and_then(|c| c.downcast::<NSSearchFieldCell>().ok()).expect("its cell");
+        part(cell.cancelButtonRectForBounds(field().bounds()))
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    let apart = || {
+        let (drawn, clear, left) = (drawn_in(&field()), clear(), at(&field()).origin.x);
+        let days = calendar().map(|b| at(&b));
+        let [glass, text, button] = drawn[..] else { return false };
+        // The first letter begins a little after the point where it could.
+        near(left + glass.0, 20.0)
+            && near(left + text.0, title() + 1.0)
+            && near(left + (button.0 + button.1) / 2.0, clear.mid().x)
+            && days.is_some_and(|d| clear.max().x <= d.origin.x)
+    };
+    check!("glass, text, clear button and calendar are in their places", apart());
+    let usual_frame = frame();
+    let wide = NSRect::new(usual_frame.origin, NSSize::new(usual_frame.size.width + 150.0, usual_frame.size.height));
+    app().with_panel(|p| p.windows().0.setFrame_display(wide, true));
+    check!("in a wider panel too", apart() && lined_up() && writing() == before);
+    app().with_panel(|p| p.windows().0.setFrame_display(usual_frame, true));
+    arranged(mtm);
+    press(mtm, 53, "\u{1b}", NONE);
+    let ready = || writing() == before && app().with_panel(|_| ()).is_some();
+    check!("escape clears it, and one can type again", typed() == (String::new(), Some(2)) && ready());
+    type_uno();
+    let found = typed().1 == Some(1);
+    hold(mtm, clear().mid(), NSSize::ZERO);
+    spin(mtm, 0.1);
+    check!("and so does its button", found && typed() == (String::new(), Some(2)) && ready());
+
+    // What VoiceOver finds: the same as in any search field of the Mac.
+    let native = NSSearchField::new(mtm);
+    let spoken = |f: &NSSearchField| {
+        f.setStringValue(ns_string!("uno"));
+        let name = |what: &str| {
+            let part = asked(f.cell().as_deref()?, what)?;
+            asked(&part, "AXDescription")?.downcast::<NSString>().ok().map(|s| s.to_string())
+        };
+        [name("AXSearchButton"), name("AXClearButton")]
+    };
+    let names = spoken(&field());
+    check!("VoiceOver finds its usual buttons", names == spoken(&native) && names[1].is_some());
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().apply(Settings::default());
 }
 
 // MARK: Names
@@ -6088,6 +6243,18 @@ fn cut(window: &NSWindow) -> Vec<String> {
         if view.isHidden() || view.downcast_ref::<ClipCell>().is_some() {
             return;
         }
+        if let Some(field) = view.downcast_ref::<NSSearchField>() {
+            let text = field.placeholderString().unwrap_or_default();
+            let sample = NSTextField::labelWithString(&text, field.mtm());
+            sample.setFont(field.font().as_deref());
+            let (wanted, room) = (sample.intrinsicContentSize().width, {
+                let cell = field.cell().and_then(|c| c.downcast::<NSSearchFieldCell>().ok()).expect("its cell");
+                cell.searchTextRectForBounds(field.bounds()).size.width
+            });
+            if wanted > room {
+                out.push(format!("\"{text}\" ({room:.0} of {wanted:.0})"));
+            }
+        }
         let (size, wanted) = (view.frame().size, view.intrinsicContentSize());
         // Without the margins macOS keeps around the contents, as in `wanted`.
         let room = view.alignmentRectForFrame(view.frame()).size.width;
@@ -6159,7 +6326,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     app().toggle_pin(&[image]);
     let before = strings::language();
     for l in Language::ALL {
-        let (mut wrong, mut off_center) = (Vec::new(), false);
+        let (mut wrong, mut astray) = (Vec::new(), false);
         let mut look = |windows: &[Retained<NSWindow>], name: &str| {
             wrong.extend(windows.iter().flat_map(|w| cut(w)));
             if let Some(dir) = dir {
@@ -6177,7 +6344,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
-                off_center |= !centered();
+                astray |= !lined_up();
             }
         }
         app().with_panel(|p| p.step(1));
@@ -6210,7 +6377,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(&[main], if in_turn { "one-by-one" } else { "narrow" });
-                off_center |= !centered();
+                astray |= !lined_up();
             }
         }
         app().with_panel(|p| p.select_first());
@@ -6276,7 +6443,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
         spin(mtm, 0.05);
         check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
-        check!("with the filters in the middle", !off_center);
+        check!("with the filters in line with the list", !astray);
     }
 
     // The menu in the settings changes the texts right away.
