@@ -69,7 +69,7 @@ Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
-From version 0.6.0 you can check that a download was made by GitHub from this code, with the [GitHub CLI](https://cli.github.com): `gh attestation verify Copylatch-*.dmg --repo Antka5/Copylatch`.
+From version 0.6.0 you can check that a download was made by GitHub from this code, with the [GitHub CLI](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
 
 ### Pasting without ⌘V
 

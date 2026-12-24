@@ -82,7 +82,7 @@ The self-tests write down what would be said and never turn VoiceOver on. How it
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
 2. Once that is on `main`, push a tag such as `v0.4.0`. It cannot be moved or deleted afterwards, so if something is wrong the fix is a new version.
 3. `release.yml` builds the universal app, without the certificate. Then it waits: a maintainer opens the run on GitHub, checks that the tag is on `main` and approves the job `sign`.
-4. The app is signed and published as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name. The version appears once both files are there, and then GitHub lets nobody change it. If a job fails, nothing is published and it can be run again. If the runner itself died while publishing, a draft may be left: delete it.
+4. The app is signed and published as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name. It stays a draft, which only maintainers see, until both files are there. Then it is published and GitHub lets nobody change it. If a job fails, run it again: it goes on with the draft, or changes nothing if the version is already out. Never delete a published version: its tag could not be used again.
 
 `gh attestation verify <file> --repo Antka5/Copylatch` says whether a file comes from this repository. Add `--signer-workflow Antka5/Copylatch/.github/workflows/release.yml` to accept only what this workflow made. There are no `.sha256` files because they only prove that a file is the one next to them: whoever changes one can change the other.
 

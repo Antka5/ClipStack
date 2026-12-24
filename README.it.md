@@ -55,7 +55,7 @@ Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Le altre sono nel [README inglese](README.md#shortcuts).
 
-Dalla versione 0.6.0 puoi controllare che un download sia stato creato da GitHub a partire da questo codice, con la [CLI di GitHub](https://cli.github.com): `gh attestation verify Copylatch-*.dmg --repo Antka5/Copylatch`.
+Dalla versione 0.6.0 puoi controllare che un download sia stato creato da GitHub a partire da questo codice, con la [CLI di GitHub](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
 
 ### Incollare senza ⌘V
 

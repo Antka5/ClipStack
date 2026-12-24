@@ -25,10 +25,10 @@ done <<< "$crates"
 # need, so only the crates that come compiled for the Mac are kept.
 rust=$(rustc --print sysroot)
 printf '\n\n======== %s\n\n' "$(rustc --version)"
-awk 'NR == FNR {keep[$0]; next}
+crates=$(find "$rust/lib/rustlib" -name '*.rlib' | sed -E 's|.*/lib(.*)-[0-9a-f]+\.rlib|\1|' | sort -u)
+textutil -convert txt -stdout "$rust/share/doc/rust/COPYRIGHT-library.html" | awk '
+  NR == FNR {keep[$0]; next}
   /^📦/ {name = $2; sub(/-[0-9].*/, "", name); gsub(/-/, "_", name); skip = !(name in keep)}
-  !skip' \
-  <(find "$rust/lib/rustlib" -name '*.rlib' | sed -E 's|.*/lib(.*)-[0-9a-f]+\.rlib|\1|' | sort -u) \
-  <(textutil -convert txt -stdout "$rust/share/doc/rust/COPYRIGHT-library.html")
+  !skip' <(echo "$crates") -
 printf '\n======== MIT, for the standard library\n\n'
 cat "$rust/share/doc/rust/licenses/MIT.txt"

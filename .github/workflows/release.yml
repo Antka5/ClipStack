@@ -92,11 +92,19 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        # A published version cannot be changed. With files, `gh` makes a draft, adds
-        # them and publishes last. If something fails it deletes the draft, which only
-        # maintainers can see. Installed copies look for the zip by name.
+        # A published version cannot be changed, and its tag cannot be used again. So
+        # it is a draft until both files are there, and nothing here deletes it. Run
+        # again, this goes on with the draft, or leaves alone what is already out.
+        # Installed copies look for the zip by name.
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Copylatch $version" --notes-file notes.md \
-            "dist/Copylatch-$version".{dmg,zip}
+          tag="$GITHUB_REF_NAME" version="${GITHUB_REF_NAME#v}"
+          case "$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1)" in
+            false) echo "$tag is already published"; exit ;;
+            true) echo "Going on with the draft" ;;
+            "release not found")
+              awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+              gh release create "$tag" --draft --verify-tag --title "Copylatch $version" --notes-file notes.md ;;
+            *) echo "GitHub does not say whether $tag is there. Run this job again."; exit 1 ;;
+          esac
+          gh release upload "$tag" "dist/Copylatch-$version".{dmg,zip} --clobber
+          gh release edit "$tag" --draft=false
