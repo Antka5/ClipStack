@@ -129,8 +129,7 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
                 continue;
             }
             let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
-            total += data.length();
-            if total > MAX_BYTES {
+            if total + data.length() > MAX_BYTES {
                 return None;
             }
             let data = data.to_vec();
@@ -140,6 +139,7 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
                     continue;
                 }
             }
+            total += data.len();
             capture.reps.push(Representation { item: index as u32, uti: t.into(), data });
         }
     }
