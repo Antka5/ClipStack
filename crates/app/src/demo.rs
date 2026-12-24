@@ -8,7 +8,7 @@ use crate::app::app;
 use crate::panel::{Panel, picture};
 use crate::selftest::{copy, painting, press, spin};
 use crate::views::{self, rect};
-use clipstack_core::{PanelPosition, Settings, uti};
+use clipstack_core::{Arrangement, PanelPosition, Settings, uti};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -126,10 +126,12 @@ impl Set<'_> {
 
     /// Opens the panel, a little more visible at every picture.
     fn open(&mut self, seconds: f64) {
+        // The last one was moved here too, and would offer to go back.
+        app().apply(Settings { panel: Arrangement::default(), ..app().settings() });
         app().open_panel(false);
         app().with_panel(|p| {
             let origin = self.stage.frame().origin;
-            // Or it would take this for the hand of the user, and offer to undo it.
+            // Or it would take this for the hand of the user right away.
             p.windows().0.setDelegate(None);
             p.windows().0.setFrameTopLeftPoint(NSPoint::new(origin.x + PANEL.x, origin.y + PANEL.y));
             // Drawn by the system, which ignores the accent colour chosen here.
@@ -194,7 +196,7 @@ fn menu_bar(mtm: MainThreadMarker, on: &NSView) {
     for menu in ["File", "Edit", "Format", "View", "Window", "Help"] {
         x = write(mtm, on, menu, x, y, 13.0, 0.0) + 18.0;
     }
-    write(mtm, on, "Wed 23 Dec  9:41", STAGE.width - 122.0, y, 13.0, 0.0);
+    write(mtm, on, "Thu 24 Dec  9:41", STAGE.width - 122.0, y, 13.0, 0.0);
     let icons = [
         views::symbol("battery.100percent", "").map(|i| (i, 24.0)),
         views::symbol("wifi", "").map(|i| (i, 18.0)),
