@@ -34,7 +34,7 @@ const MIN_LIST: f64 = 180.0;
 const TOP: f64 = 76.0;
 const FOOTER: f64 = 32.0;
 /// At the right of the text in the footer.
-const BUTTONS: f64 = 110.0;
+const BUTTONS: f64 = 112.0;
 /// The shortest list one can make by hand: a title and two clips.
 const SHORTEST: f64 = HEADER_HEIGHT + 2.0 * ROW_HEIGHT;
 pub const RADIUS: f64 = 14.0;
