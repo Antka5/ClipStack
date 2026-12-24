@@ -30,7 +30,7 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Moving a pinned clip moves only that one.** It takes the place of another pinned clip, and the ones in between make room. With a search or a filter some of them may be hidden: the clip goes past those too, and all the others, hidden or not, keep their order. So it always lands next to the clip it was put next to, and nothing changes behind the user's back.
 
-**A pinned clip is dragged in the same way inside the panel and out of it.** The panel remembers which clip is in hand, instead of writing it on the pasteboard, so other apps receive exactly what they did before. The only exception is formatted text that comes with no plain one: there is nothing to give, so it carries a type of our own and can only change place.
+**A pinned clip is dragged in the same way inside the panel and out of it.** The panel remembers which clip is in hand, instead of writing it on the pasteboard, so other apps receive exactly what they did before. The only exception is formatted text that comes with no plain one: there is nothing to give, so it carries a type of our own and can only change place. A drag begins after five points: left to itself, macOS 26 begins one after two, and a click with an unsteady hand would do nothing.
 
 **The selected row is a colored layer, not a drawing.** macOS draws a view with the GPU when it has more than 384 × 384 pixels, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37. Texts count too, with the room macOS leaves around them, so in a very wide panel they stop before the end of the row.
 

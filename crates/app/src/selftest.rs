@@ -795,7 +795,7 @@ fn pull_row(mtm: MainThreadMarker, row: isize, by: f64) -> Option<Retained<Hand>
         let rest = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
         NSApplication::sharedApplication(mtm).discardEventsMatchingMask_beforeEvent(rest, None);
     } else {
-        // It is a click, which up to macOS 26 may still be waiting for the end of it.
+        // It was a click, and the panel may be closing.
         spin(mtm, 0.1);
     }
     hand
@@ -979,13 +979,20 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().toggle_pin(v[5]);
     check!("without a pin it does not even move", pull_row(mtm, row(5) + 1, 12.0).is_none());
 
-    // A click whose hand shakes. Last, because it closes the panel.
+    // A click whose hand shakes, less and more than macOS itself allows.
+    let link = row(1);
+    for by in [0.0, 2.0, 4.9, -4.9] {
+        reopen();
+        board.clearContents();
+        let click = pull_row(mtm, link, by).is_none() && wait(mtm, &|| !is_open());
+        let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+        check!(format!("a click that slips by {by} points uses the clip"), {
+            click && text.as_deref() == Some("https://example.com/uno")
+        });
+    }
     reopen();
-    let first = row(1);
-    check!("a few points do not drag a clip", pull_row(mtm, first, 2.0).is_none());
-    check!("they are still a click", wait(mtm, &|| !is_open()));
-    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
-    check!("which uses the clip", text.as_deref() == Some("https://example.com/uno"));
+    let drag = pull_row(mtm, link, 7.0);
+    check!("a little further it is a drag", drag.is_some_and(|hand| !hand.gives().is_empty()) && is_open());
     app().close_panel();
     v.iter().for_each(|id| app().delete(*id));
     spin(mtm, 0.05);
