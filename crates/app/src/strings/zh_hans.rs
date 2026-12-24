@@ -66,6 +66,14 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("不再存储来自“{app}”的内容"),
     delete: "删除",
 
+    edit: "编辑…",
+    edit_text: "编辑文本",
+    edit_note: "更改后，文本将失去格式。",
+    save_text: "存储",
+    discard_question: "要放弃更改吗？",
+    discard: "放弃",
+    keep_editing: "继续编辑",
+
     open_history: "打开历史记录",
     clear_history: "清除历史记录…",
     about_copylatch: "关于 Copylatch",

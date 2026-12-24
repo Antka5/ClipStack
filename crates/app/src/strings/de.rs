@@ -68,6 +68,14 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Nie aus {app} sichern"),
     delete: "Löschen",
 
+    edit: "Bearbeiten\u{a0}…",
+    edit_text: "Text bearbeiten",
+    edit_note: "Wenn du den Text änderst, verliert er die Formatierung.",
+    save_text: "Sichern",
+    discard_question: "Änderungen verwerfen?",
+    discard: "Verwerfen",
+    keep_editing: "Weiter bearbeiten",
+
     open_history: "Verlauf öffnen",
     clear_history: "Verlauf löschen\u{a0}…",
     about_copylatch: "Über Copylatch",

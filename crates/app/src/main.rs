@@ -3,6 +3,7 @@
 mod app;
 #[cfg(feature = "self-test")]
 mod demo;
+mod editor;
 mod images;
 mod panel;
 mod pasteboard;

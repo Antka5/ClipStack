@@ -87,6 +87,14 @@ pub struct Strings {
     pub never_save_from: fn(&str) -> String,
     pub delete: &'static str,
 
+    pub edit: &'static str,
+    pub edit_text: &'static str,
+    pub edit_note: &'static str,
+    pub save_text: &'static str,
+    pub discard_question: &'static str,
+    pub discard: &'static str,
+    pub keep_editing: &'static str,
+
     pub open_history: &'static str,
     pub clear_history: &'static str,
     pub about_copylatch: &'static str,

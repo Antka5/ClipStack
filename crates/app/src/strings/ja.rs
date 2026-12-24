@@ -66,6 +66,14 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("“{app}”からは保存しない"),
     delete: "削除",
 
+    edit: "編集…",
+    edit_text: "テキストを編集",
+    edit_note: "変更すると、テキストの書式は失われます。",
+    save_text: "保存",
+    discard_question: "変更を破棄しますか？",
+    discard: "破棄",
+    keep_editing: "編集を続ける",
+
     open_history: "履歴を開く",
     clear_history: "履歴を消去…",
     about_copylatch: "Copylatchについて",

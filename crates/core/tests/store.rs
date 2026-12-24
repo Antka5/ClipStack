@@ -73,6 +73,42 @@ fn copying_again_moves_to_top_and_counts() {
 }
 
 #[test]
+fn a_rewritten_clip_stays_where_it_was() {
+    let mut s = Store::in_memory().unwrap();
+    let page = Representation { item: 0, uti: uti::HTML.into(), data: b"<b>vecchio</b>".into() };
+    let (mut c, k) = clip(uti::TEXT, b"vecchio", "Safari");
+    c.reps.push(page);
+    let a = s.insert(&c, k, None, 1).unwrap().id;
+    let b = text(&mut s, "due", 2);
+    assert_eq!((s.text_bytes(a).unwrap(), s.text_bytes(99).unwrap()), (7, 0));
+
+    let (new, k) = clip(uti::TEXT, "https://example.com/perché".as_bytes(), "Altro");
+    assert!(s.rewrite(a, &new, k).unwrap());
+    let c = s.clip(a).unwrap().unwrap();
+    assert_eq!((c.kind, c.title.as_str(), c.bytes), (Kind::Link, "https://example.com/perché", 27));
+    assert_eq!((c.app_name.as_deref(), c.first_at, c.last_at, c.copies), (Some("Safari"), 1, 1, 1));
+    assert_eq!(s.representations(a).unwrap(), new.reps);
+    assert_eq!((ids(&s, ""), ids(&s, "perche"), ids(&s, "vecchio")), (vec![b, a], vec![a], vec![]));
+    // The same text again changes nothing.
+    assert!(s.rewrite(a, &new, k).unwrap());
+    assert_eq!(ids(&s, ""), [b, a]);
+}
+
+#[test]
+fn a_clip_rewritten_like_another_takes_its_place() {
+    let mut s = Store::in_memory().unwrap();
+    let [a, b, c] = ["uno", "due", "tre"].map(|t| text(&mut s, t, 1));
+    s.set_pinned(b, true).unwrap();
+    let (due, k) = clip(uti::TEXT, b"due", "Mail");
+    assert!(s.rewrite(a, &due, k).unwrap());
+    assert_eq!(ids(&s, ""), [a, c]);
+    assert!(s.clip(a).unwrap().unwrap().pinned);
+    // One that is gone changes nothing, not even the clip with the same text.
+    assert!(!s.rewrite(b, &due, k).unwrap());
+    assert_eq!(ids(&s, "due"), [a]);
+}
+
+#[test]
 fn pins_stay_on_top_in_the_order_they_were_pinned() {
     let mut s = Store::in_memory().unwrap();
     let v: Vec<i64> = (1..=4).map(|i| text(&mut s, &format!("t{i}"), i)).collect();
