@@ -5568,7 +5568,8 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
     app().check_pasteboard(origin("Finder"));
 
     // More than once: the first time macOS also gets ready to draw the numbers next to
-    // the icon, and keeps that. Something left behind would be there every time.
+    // the icon, and keeps that. On CI it also has about 1 MB that comes and goes. Something
+    // left behind would be there every time: more after each 60 pictures, not only once.
     let left = || app().queue().left();
     let thirty = || {
         let (whole, _) = choose(2, 30);
@@ -5585,12 +5586,12 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
         (whole && pasted == 30 && left() == 0, in_use())
     };
     let before = in_use();
-    let (one, two, three) = (thirty(), thirty(), thirty());
-    let (first, growth, after) = (one.1 - before, three.1 - one.1, footprint());
-    println!(
-        "     30 pictures pasted one by one: {after:.1} MB, {first:.2} MB more, and {growth:.2} MB after 60 others"
-    );
-    check!("pictures are pasted one by one", one.0 && two.0 && three.0);
+    let rounds = [(); 5].map(|()| thirty());
+    let after = footprint();
+    let held = rounds.map(|(_, held)| held - before);
+    let growth = held.windows(3).map(|w| w[2] - w[0]).fold(f64::INFINITY, f64::min);
+    println!("     30 pictures pasted one by one: {after:.1} MB, and more in use after each time: {held:.2?}");
+    check!("pictures are pasted one by one", rounds.iter().all(|(pasted, _)| *pasted));
     check!("each one only when it is asked for", growth < MAX_GROWTH_MB && after - open < 5.0);
     app().queue().stop();
 }
