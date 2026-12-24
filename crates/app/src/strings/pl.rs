@@ -72,6 +72,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "Wklej bez formatowania",
     copy: "Kopiuj",
     copy_plain: "Kopiuj bez formatowania",
+    rename: "Zmień nazwę",
     save_image: "Zachowaj obraz…",
     never_save_from: |app| format!("Nigdy nie zachowuj z: {app}"),
     delete: "Usuń",

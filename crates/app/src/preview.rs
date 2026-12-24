@@ -357,7 +357,7 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
             text_view(mtm, &paths.join("\n"))
         }
         Kind::Text | Kind::Link => {
-            let text = app().store().text(clip.id, MAX_TEXT).ok().flatten().unwrap_or_else(|| views::clip_title(clip));
+            let text = app().store().text(clip.id, MAX_TEXT).ok().flatten().unwrap_or_else(|| views::own_title(clip));
             text_view(mtm, text.trim_end())
         }
     }

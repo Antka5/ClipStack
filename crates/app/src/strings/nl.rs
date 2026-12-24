@@ -62,6 +62,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "Plak zonder opmaak",
     copy: "Kopieer",
     copy_plain: "Kopieer zonder opmaak",
+    rename: "Wijzig naam",
     save_image: "Bewaar afbeelding…",
     never_save_from: |app| format!("Bewaar nooit uit {app}"),
     delete: "Verwijder",

@@ -74,11 +74,12 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Plain text",
     open_page: "Open page",
 
-    // Right click on a clip.
+    // Right click on a clip. "Rename" is the word of the Finder.
     paste: "Paste",
     paste_plain: "Paste as plain text",
     copy: "Copy",
     copy_plain: "Copy as plain text",
+    rename: "Rename",
     save_image: "Save image…",
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",

@@ -651,6 +651,11 @@ impl App {
         self.with_panel(Panel::reload);
     }
 
+    /// Shows a name in place of the title of a clip. An empty one gives the title back.
+    pub fn rename(&self, id: i64, name: &str) {
+        check("cannot name a clip", self.ivars().store.borrow().set_name(id, name));
+    }
+
     pub fn ignore_app(&self, bundle_id: &str) {
         let mut s = self.settings();
         if !s.ignored_apps.iter().any(|a| a == bundle_id) {

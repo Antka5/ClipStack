@@ -44,8 +44,8 @@ use objc2_app_kit::{
     NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
+    NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -147,6 +147,7 @@ pub fn run(mtm: MainThreadMarker) {
         selecting(mtm, &board);
         editing(mtm, &board);
         dates(mtm, &dir);
+        naming(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
         moving(mtm, &dir);
@@ -251,15 +252,18 @@ pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifi
 }
 
 fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
-    let s = NSString::from_str(chars);
-    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
-    );
-    if let Some(e) = event {
+    if let Some(e) = key_event(&window, code, chars, flags) {
         autoreleasepool(|_| window.sendEvent(&e));
     }
     drop(window);
     spin(mtm, 0.02);
+}
+
+fn key_event(window: &NSWindow, code: u16, chars: &str, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+    let s = NSString::from_str(chars);
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+    )
 }
 
 /// A drawing that looks like a screenshot, as `kind` data.
@@ -2016,6 +2020,267 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     spin(mtm, 0.05);
 }
 
+// MARK: Names
+
+/// Types in the field that has the keyboard, as an input method does.
+fn write(s: &str) {
+    if let Some(e) = name_field().and_then(|f| f.currentEditor()) {
+        // SAFETY: a method of every text view. No range means where the caret is.
+        let _: () = unsafe {
+            msg_send![&*e, insertText: &*NSString::from_str(s), replacementRange: NSRange::new(NSNotFound as usize, 0)]
+        };
+    }
+}
+
+fn name_field() -> Option<Retained<NSTextField>> {
+    app().with_panel(|p| p.name_field()).flatten()
+}
+
+/// Gives clips a name, in the list.
+fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let command = NSEventModifierFlags::Command;
+    let rename = || press(mtm, 15, "r", command);
+    let enter = || press(mtm, 36, "\r", none);
+    let escape = || press(mtm, 53, "\u{1b}", none);
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let name = |id: i64| app().store().clip(id).expect("clip").expect("exists").name;
+    let named = |id: i64, n: &str| name(id).as_deref() == Some(n);
+    let written = || name_field().map(|f| f.stringValue().to_string());
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let shown = |s: &str| clips(&page()).iter().any(|c| says(c, s));
+    let selected = || app().with_panel(|p| p.selected()).flatten();
+    let searching = || {
+        let field = find::<NSSearchField>(&page()).remove(0);
+        name_field().is_none() && field.currentEditor().is_some()
+    };
+    let select = |nth: usize| {
+        app().with_panel(|p| p.select_first());
+        (0..nth).for_each(|_| press(mtm, 125, "\u{F701}", none));
+    };
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let iban = "IT60 X054 2811 1010 0000 0123 456";
+    let png = painting(1600, 1000, 5, NSBitmapImageFileType::PNG);
+    let page_of = |url: &'static str| (uti::CHROMIUM_SOURCE, url.as_bytes());
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, b"file:///tmp/scan.pdf")]]);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), page_of("https://one.example/")]]);
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"https://example.com/a")]]);
+    copy(mtm, board, "Mail", &[&[(uti::TEXT, iban.as_bytes()), (uti::HTML, b"<b>IT60</b>")]]);
+    let all: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+
+    app().open_panel(false);
+    rename();
+    check!("command-R waits for a choice", name_field().is_none() && is_open());
+    let menu = app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+    let item = items(&menu).iter().position(|i| i.0 == tr().rename).expect("in the menu of a clip");
+    menu.performActionForItemAtIndex(item as isize);
+    check!("the menu of a clip opens a field", written().as_deref() == Some("") && selected() == Some(all[0]));
+    let field = name_field().expect("a field");
+    check!("which shows the title it would replace", {
+        field.placeholderString().is_some_and(|s| s.to_string() == iban) && field.currentEditor().is_some()
+    });
+    let title = find::<NSTextField>(&clips(&page())[0]).into_iter().find(|l| says(l, "")).expect("the title");
+    let at = |v: &NSView| v.convertRect_toView(v.bounds(), None);
+    check!("right where that was", at(&field) == at(&title));
+    let usual = frame();
+    let wide = NSRect::new(usual.origin, NSSize::new(usual.size.width + 90.0, usual.size.height));
+    app().with_panel(|p| p.windows().0.setFrame_display(wide, true));
+    check!("also when the panel is resized", {
+        at(&field) == at(&title) && at(&field).size.width > 380.0 && name_field().is_some()
+    });
+    app().with_panel(|p| p.windows().0.setFrame_display(usual, true));
+    arranged(mtm);
+    write("I");
+    write("BAN");
+    check!(
+        "typing does not search",
+        written().as_deref() == Some("IBAN") && app().with_panel(|p| p.count()) == Some(4)
+    );
+    enter();
+    check!("return gives the name", named(all[0], "IBAN") && shown("IBAN") && !shown(iban));
+    check!("the panel stays, and one can search again", is_open() && searching() && selected() == Some(all[0]));
+    app().with_panel(|p| p.type_text("iban"));
+    check!("the name is found", selected() == Some(all[0]) && app().with_panel(|p| p.count()) == Some(1));
+    app().with_panel(|p| p.type_text("x054"));
+    check!("and so is what is in the clip", selected() == Some(all[0]));
+
+    // With something in the search.
+    rename();
+    check!("the name is there to be changed", written().as_deref() == Some("IBAN"));
+    write("Conto");
+    escape();
+    check!("escape leaves it as it was", named(all[0], "IBAN") && shown("IBAN") && is_open() && searching());
+    let search = find::<NSSearchField>(&page()).remove(0);
+    let caret = search.currentEditor().map(|e| e.selectedRange());
+    check!("and the search too", search.stringValue().to_string() == "x054" && caret == Some(NSRange::new(4, 0)));
+    app().with_panel(|p| p.type_text(""));
+
+    // Every other type.
+    for (nth, n) in [(1, "Orari"), (2, "Logo"), (3, "Contratto")] {
+        select(nth);
+        rename();
+        write(n);
+        press(mtm, 48, "\t", none);
+        check!(format!("{n}: tab gives the name too"), named(all[nth], n) && shown(n) && searching());
+    }
+    check!("the filter stays the same", app().with_panel(|p| p.count()) == Some(4));
+    app().close_panel();
+
+    // What gets pasted.
+    app().use_clip(all[0], false, true);
+    let board_has = |t: &str| board.dataForType(&NSString::from_str(t)).map(|d| d.to_vec());
+    check!("the clip itself is pasted", {
+        board_has(uti::TEXT).as_deref() == Some(iban.as_bytes())
+            && board_has(uti::HTML).as_deref() == Some(&b"<b>IT60</b>"[..])
+    });
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, iban.as_bytes())]]);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), page_of("https://two.example/")]]);
+    check!("copied again they keep their names", named(all[0], "IBAN") && named(all[2], "Logo"));
+    check!("and are found by them", titles("iban").len() == 1 && titles("logo two.example").len() == 1);
+
+    // An input method, whose Return ends a word and not the name.
+    app().open_panel(false);
+    select(0);
+    rename();
+    let compose = |s: &str| {
+        let e = name_field().and_then(|f| f.currentEditor()).expect("a field");
+        // SAFETY: a method of every text view, called as an input method does.
+        let _: () = unsafe {
+            msg_send![
+                &*e,
+                setMarkedText: &*NSString::from_str(s),
+                selectedRange: NSRange::new(NSString::from_str(s).length(), 0),
+                replacementRange: NSRange::new(NSNotFound as usize, 0)
+            ]
+        };
+    };
+    compose("じゅうしょ");
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let left = |code, chars: &str| {
+        let event = key_event(&window, code, chars, none).expect("an event");
+        app().with_panel(|p| p.key(&event)) == Some(false)
+    };
+    check!("while a word is composed, its keys go to the input method", {
+        left(36, "\r") && left(53, "\u{1b}") && left(48, "\t") && left(125, "\u{F701}") && name_field().is_some()
+    });
+    write("住所");
+    enter();
+    check!("then return gives the name", named(all[2], "住所") && shown("住所"));
+    rename();
+    compose("なまえ");
+    app().close_panel();
+    check!("closing the panel keeps what was written", named(all[2], "なまえ"));
+
+    // While a name is written, the rest waits.
+    app().open_panel(false);
+    select(1);
+    rename();
+    write("Banca");
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"arrivata adesso")]]);
+    check!("a new copy waits", written().as_deref() == Some("Banca") && app().with_panel(|p| p.count()) == Some(4));
+    press(mtm, 35, "p", command);
+    press(mtm, 51, "\u{7f}", command);
+    let clip = app().store().clip(all[0]).expect("clip").expect("still there");
+    check!("no key does anything to the clip", !clip.pinned && written().as_deref() == Some(""));
+    write("Banca");
+    app().with_panel(|p| p.hover(3));
+    enter();
+    check!("then it is in the list, and the same clip is selected", {
+        app().with_panel(|p| p.count()) == Some(5) && selected() == Some(all[0]) && named(all[0], "Banca")
+    });
+
+    // Clicks go straight to what is under the mouse: a hidden window has no keyboard,
+    // and macOS would take them as a request for it.
+    let click = |v: &NSView| {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let from = at(v).mid();
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, from, none, 0.0, window.windowNumber(), None, 0, 1, 1.0,
+            )
+            .expect("an event")
+        };
+        NSApplication::sharedApplication(mtm).postEvent_atStart(&event(NSEventType::LeftMouseUp), false);
+        page().hitTest(from).expect("something there").mouseDown(&event(NSEventType::LeftMouseDown));
+        spin(mtm, 0.2);
+    };
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    let last = pasted();
+    rename();
+    let field = name_field().expect("a field");
+    click(&field);
+    let caret = name_field().and_then(|f| f.currentEditor()).map(|e| e.selectedRange());
+    check!("a click in the field moves the caret", caret == Some(NSRange::new(5, 0)));
+    write(" mia");
+    click(&clips(&page())[3]);
+    check!("one on another clip ends the name, and does nothing else", {
+        named(all[0], "Banca mia") && is_open() && searching() && pasted() == last && selected() == Some(all[0])
+    });
+    rename();
+    write("Banca");
+    app().with_panel(|p| p.windows().0.makeFirstResponder(Some(&find::<NSSearchField>(&page())[0])));
+    spin(mtm, 0.1);
+    check!("so does going to the search", named(all[0], "Banca") && searching());
+    rename();
+    write("Conto");
+    app().with_panel(|p| p.set_filter(1));
+    check!("and another filter", named(all[0], "Conto") && searching());
+    app().with_panel(|p| p.set_filter(0));
+
+    // Without a name.
+    select(2);
+    check!("the clip with a name is selected", selected() == Some(all[0]));
+    rename();
+    press(mtm, 0, "a", command);
+    press(mtm, 51, "\u{7f}", none);
+    enter();
+    check!("an empty field gives the title back", name(all[0]).is_none() && shown(iban));
+    app().close_panel();
+
+    // In every look, and with the field out of sight.
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..app().settings() });
+            app().open_panel(false);
+            select(2);
+            rename();
+            write("Ågjy");
+            let field = name_field().expect("a field");
+            let needed = field.sizeThatFits(NSSize::new(1000.0, 1000.0)).height;
+            let row = clips(&page()).into_iter().find(|c| at(c).origin.y <= at(&field).origin.y).expect("its row");
+            // SAFETY: the superview is alive as long as the field.
+            let around = unsafe { field.superview() }.expect("a box");
+            let fits = needed <= field.frame().size.height && inside(at(&around), at(&row));
+            check!(format!("{lines} lines at {text_size}%: the field fits its row"), fits);
+            escape();
+            app().close_panel();
+        }
+    }
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    (1..=30).for_each(|i| copy(mtm, board, "Notes", &[&[(uti::TEXT, format!("nota {i}").as_bytes())]]));
+    app().open_panel(false);
+    select(0);
+    let first = selected().expect("a clip");
+    rename();
+    write("Lontano");
+    let list = page().subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+    let scroll = |y: f64| {
+        list.contentView().scrollToPoint(NSPoint::new(0.0, y));
+        list.reflectScrolledClipView(&list.contentView());
+        spin(mtm, 0.2);
+    };
+    scroll(800.0);
+    scroll(0.0);
+    write("!");
+    enter();
+    check!("scrolling loses nothing", name(first).is_some_and(|n| n.starts_with("Lontano")) && searching());
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
 // MARK: Look
 
 /// The views of a kind that are on show, wherever they are.
@@ -2585,6 +2850,45 @@ fn editors(mtm: MainThreadMarker) {
     println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
     check!(format!("under {MAX_USED_MB} MB after changing fifteen texts"), after < MAX_USED_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
+    names(mtm);
+}
+
+/// Every name takes the keyboard from the search, and gives it back.
+fn names(mtm: MainThreadMarker) {
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let cycle = |n: u32| {
+        autoreleasepool(|_| {
+            app().open_panel(false);
+            app().with_panel(|p| p.select_first());
+            press(mtm, 15, "r", NSEventModifierFlags::Command);
+            write(&format!("Nome {n}"));
+            press(mtm, 36, "\r", NSEventModifierFlags::empty());
+        });
+        spin(mtm, 0.15);
+        autoreleasepool(|_| app().close_panel());
+        spin(mtm, 0.15);
+    };
+    // The pictures shown before go away one at a time, and would hide a growth.
+    let mut written = 0;
+    let mut five = || {
+        (written..written + 5).for_each(cycle);
+        written += 5;
+        in_use()
+    };
+    let (mut before, mut held) = (in_use(), five());
+    for _ in 0..12 {
+        if held > before - 0.1 {
+            break;
+        }
+        (before, held) = (held, five());
+    }
+    let steady = held > before - 0.1;
+    five();
+    let growth = five() - held;
+    println!("     in use: {held:.1} MB, and {growth:.2} MB more after 10 names, {written} in all");
+    check!("the last name is there", titles(&format!("nome {}", written - 1)).len() == 1);
+    check!("the memory is steady before measuring names", steady);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 names"), growth < MAX_GROWTH_MB);
 }
 
 // MARK: Languages
@@ -2868,6 +3172,31 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.2);
     }
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    // Two names, and one being written.
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    app().rename(ids[0], "Email signature");
+    app().rename(ids[1], "Dashboard, before the summer");
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        for (state, typed) in [("empty", ""), ("written", "Work address")] {
+            app().open_panel(false);
+            app().with_panel(|p| p.select_first());
+            [0; 4].iter().for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty()));
+            press(mtm, 15, "r", NSEventModifierFlags::Command);
+            write(typed);
+            spin(mtm, 0.6);
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                let path = dir.join(format!("name-{name}-{state}.png"));
+                check!(format!("screenshot: name, {state}, {name}"), shoot(&windows, &path));
+            }
+            press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
+            app().close_panel();
+            spin(mtm, 0.2);
+        }
+    }
+    ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    ids.iter().for_each(|id| app().rename(*id, ""));
     // More clips than the panel can show at once.
     let more = [
         ("Notes", "Passport, charger, headphones, the book for Anna"),
