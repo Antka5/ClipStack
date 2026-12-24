@@ -25,6 +25,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, es
 - **Cerca** ignorando maiuscole e accenti.
 - **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
+- **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.

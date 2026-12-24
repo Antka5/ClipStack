@@ -13,20 +13,22 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle,
     NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
-    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardWriting,
-    NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSTableCellView,
-    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
-    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
+    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
+    NSScrollView, NSSearchField, NSSearchFieldDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
     NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSIndexSet, NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming,
+    NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming,
     NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 pub const WIDTH: f64 = 420.0;
@@ -91,6 +93,34 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
         out.push(Entry::Clip { id: r.id, nth: n as u32 + 1 });
     }
     out
+}
+
+/// The rows of the pinned clips on show, which are always at the top.
+fn pinned(entries: &[Entry]) -> Range<usize> {
+    if entries.first() != Some(&Entry::Header(Section::Pinned)) {
+        return 0..0;
+    }
+    1..1 + entries[1..].iter().take_while(|e| matches!(e, Entry::Clip { .. })).count()
+}
+
+/// Where a pinned clip goes when it is dropped above a row, or on it: the row that will
+/// be under it, and the clip whose place it takes. On another clip, it takes its place.
+/// Nothing unless it is pinned and so is what is around there.
+fn place(entries: &[Entry], id: i64, row: usize, on: bool) -> Option<(usize, i64)> {
+    let rows = pinned(entries);
+    let from = rows.clone().find(|r| matches!(entries[*r], Entry::Clip { id: i, .. } if i == id))?;
+    let gap = match row {
+        // The title is part of the first place.
+        0 => 1,
+        r if on && r > from && r < rows.end => r + 1,
+        r => r,
+    };
+    // The end of the section is a place too.
+    let to = if gap > from { gap - 1 } else { gap };
+    match entries.get(to).filter(|_| gap <= rows.end)? {
+        Entry::Clip { id, .. } => Some((gap, *id)),
+        Entry::Header(_) => None,
+    }
 }
 
 /// Seconds that the selection rests on a clip before its preview comes.
@@ -207,6 +237,10 @@ struct Opening {
     from_icon: bool,
 }
 
+/// What a pinned clip with nothing to give to other apps is dragged as, only to put it
+/// in another place. No other app knows this type.
+pub const PLACE_ONLY: &str = "io.github.antka5.clipstack.place";
+
 /// Something that can be dragged into another app.
 type Writer = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
 
@@ -232,6 +266,8 @@ pub struct Ivars {
     resting: Cell<NSPoint>,
     /// What is being dragged besides the first file, until the drag begins.
     also_dragged: RefCell<Vec<Writer>>,
+    /// The clip being dragged. By name and not by row: a new copy may move the rows.
+    in_hand: Cell<Option<i64>>,
     opening: Opening,
     /// Without the changes of the user.
     usual_size: Cell<NSSize>,
@@ -258,11 +294,52 @@ define_class!(
 
         /// A row can only give one thing. The other files of a clip join it here.
         #[unsafe(method(tableView:draggingSession:willBeginAtPoint:forRowIndexes:))]
-        fn drag_begins(&self, _: &NSTableView, session: &NSDraggingSession, _: NSPoint, _: &NSIndexSet) {
+        fn drag_begins(&self, _: &NSTableView, session: &NSDraggingSession, _: NSPoint, rows: &NSIndexSet) {
             self.drag_others(&session.draggingPasteboard());
+            self.take(rows.firstIndex() as NSInteger);
             // The clip leaves with the mouse, maybe for a place behind a large preview.
             self.ignore_mouse();
             self.resize_preview();
+        }
+
+        #[unsafe(method(tableView:draggingSession:endedAtPoint:operation:))]
+        fn drag_ended(&self, _: &NSTableView, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
+            self.ivars().in_hand.set(None);
+        }
+
+        /// Only called when the row changes, or whether the mouse is on it or between it
+        /// and the next.
+        #[unsafe(method(tableView:validateDrop:proposedRow:proposedDropOperation:))]
+        fn drag_moves(
+            &self,
+            table: &NSTableView,
+            _: &ProtocolObject<dyn NSDraggingInfo>,
+            row: NSInteger,
+            how: NSTableViewDropOperation,
+        ) -> NSDragOperation {
+            match self.landing(row, how) {
+                Some((_, gap, _)) => {
+                    // The line that macOS draws is always between two clips.
+                    table.setDropRow_dropOperation(gap as NSInteger, NSTableViewDropOperation::Above);
+                    NSDragOperation::Move
+                }
+                None => NSDragOperation::None,
+            }
+        }
+
+        #[unsafe(method(tableView:acceptDrop:row:dropOperation:))]
+        fn dropped(
+            &self,
+            _: &NSTableView,
+            _: &ProtocolObject<dyn NSDraggingInfo>,
+            row: NSInteger,
+            how: NSTableViewDropOperation,
+        ) -> bool {
+            let landing = self.landing(row, how);
+            if let Some((id, _, to)) = landing {
+                self.move_pinned(id, to);
+            }
+            landing.is_some()
         }
     }
 
@@ -482,6 +559,7 @@ impl Panel {
             pointed: Cell::new(None),
             resting: Cell::default(),
             also_dragged: RefCell::default(),
+            in_hand: Cell::new(None),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
                 mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
@@ -577,6 +655,10 @@ impl Panel {
         t.setAllowsEmptySelection(true);
         t.setFocusRingType(NSFocusRingType::None);
         t.setDraggingSourceOperationMask_forLocal(NSDragOperation::Copy, false);
+        // What clips are dragged as. Those of other apps are refused later.
+        // SAFETY: the constants are AppKit's own.
+        let kinds = unsafe { [NSPasteboardTypeString, NSPasteboardTypeFileURL, ns_string!(PLACE_ONLY)] };
+        t.registerForDraggedTypes(&NSArray::from_slice(&kinds));
         // SAFETY: all of these point to this object, which outlives its views,
         // and it implements the action.
         unsafe {
@@ -902,7 +984,19 @@ impl Panel {
         let mut all = self.dragged(row).into_iter();
         let first = all.next();
         self.ivars().also_dragged.replace(all.collect());
-        first
+        first.or_else(|| self.place_only(row))
+    }
+
+    /// Formatted text may come with no plain one. It cannot leave the panel, but if it
+    /// is pinned it still has a place.
+    fn place_only(&self, row: NSInteger) -> Option<Writer> {
+        let row = usize::try_from(row).ok()?;
+        if !pinned(&self.ivars().entries.borrow()).contains(&row) {
+            return None;
+        }
+        let item = NSPasteboardItem::new();
+        item.setData_forType(&NSData::new(), ns_string!(PLACE_ONLY));
+        Some(ProtocolObject::from_retained(item))
     }
 
     fn drag_others(&self, board: &NSPasteboard) {
@@ -939,6 +1033,41 @@ impl Panel {
         }
     }
 
+    // MARK: Order of the pinned clips
+
+    /// A row leaves with the mouse.
+    fn take(&self, row: NSInteger) {
+        let clip = self.entry(row).and_then(|e| if let Entry::Clip { id, .. } = e { Some(id) } else { None });
+        self.ivars().in_hand.set(clip);
+    }
+
+    /// The clip being dragged and where it goes if it is dropped there, as in `place`.
+    fn landing(&self, row: NSInteger, how: NSTableViewDropOperation) -> Option<(i64, usize, i64)> {
+        let id = self.ivars().in_hand.get()?;
+        let on = how == NSTableViewDropOperation::On;
+        let (gap, to) = place(&self.ivars().entries.borrow(), id, usize::try_from(row).ok()?, on)?;
+        Some((id, gap, to))
+    }
+
+    /// Moves the selected clip to the place of the one above or below, if both are pinned.
+    fn nudge(&self, by: isize) {
+        let to = self.selected().and_then(|id| {
+            let row = (self.row_of(id)? + by) as usize;
+            Some((id, place(&self.ivars().entries.borrow(), id, row, true)?.1))
+        });
+        if let Some((id, to)) = to {
+            self.move_pinned(id, to);
+        }
+    }
+
+    fn move_pinned(&self, id: i64, to: i64) {
+        self.ignore_mouse();
+        app().move_pinned(id, to);
+        if let Some(row) = self.row_of(id) {
+            self.show_row(row);
+        }
+    }
+
     // MARK: Selection
 
     fn select(&self, row: NSInteger) {
@@ -947,6 +1076,14 @@ impl Panel {
         let set = NSIndexSet::indexSetWithIndex(row as usize);
         t.selectRowIndexes_byExtendingSelection(&set, false);
         t.scrollRowToVisible(row);
+    }
+
+    /// The same, with the title above it when it is the first clip.
+    fn show_row(&self, row: NSInteger) {
+        self.select(row);
+        if row == 1 {
+            self.ivars().table.scrollRowToVisible(0);
+        }
     }
 
     /// Back to the top of the list. Nothing is selected until the user points at a
@@ -975,11 +1112,7 @@ impl Panel {
         self.ignore_mouse();
         self.ivars().table.scrollRowToVisible(0);
         match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.is_clip(*r)) {
-            // Row 0 is a title: keep it visible above the first clip.
-            Some(r) => {
-                self.select(r);
-                self.ivars().table.scrollRowToVisible(0);
-            }
+            Some(r) => self.show_row(r),
             None => self.schedule_preview(0.0),
         }
     }
@@ -1105,8 +1238,11 @@ impl Panel {
         let command = flags.contains(NSEventModifierFlags::Command);
         let shift = flags.contains(NSEventModifierFlags::Shift);
         let control = flags.contains(NSEventModifierFlags::Control);
+        let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
         match event.keyCode() {
+            126 if command && option => self.nudge(-1),
+            125 if command && option => self.nudge(1),
             126 if command => self.select_first(),
             125 if command => self.step(isize::MAX / 2),
             126 => self.step(-1),
@@ -1420,6 +1556,40 @@ mod tests {
             ]
         );
         assert!(sections(&[], now).is_empty());
+    }
+
+    #[test]
+    fn pinned_clips_land_among_themselves() {
+        let clip = |id| Entry::Clip { id, nth: id as u32 };
+        let list = [
+            Entry::Header(Section::Pinned),
+            clip(1),
+            clip(2),
+            clip(3),
+            Entry::Header(Section::Today),
+            clip(4),
+            clip(5),
+        ];
+        assert_eq!(pinned(&list), 1..4);
+        // From the first title to under the last clip.
+        let all = |id, on| (0..=list.len()).map(|row| place(&list, id, row, on)).collect::<Vec<_>>();
+        let [one, two, three] = [1, 2, 3].map(|id| move |gap| Some((gap, id)));
+        // Between two rows.
+        assert_eq!(all(1, false), [one(1), one(1), one(2), two(3), three(4), None, None, None]);
+        assert_eq!(all(2, false), [one(1), one(1), two(2), two(3), three(4), None, None, None]);
+        assert_eq!(all(3, false), [one(1), one(1), two(2), three(3), three(4), None, None, None]);
+        // On a row.
+        assert_eq!(all(1, true), [one(1), one(1), two(3), three(4), three(4), None, None, None]);
+        assert_eq!(all(2, true), [one(1), one(1), two(2), three(4), three(4), None, None, None]);
+        assert_eq!(all(3, true), [one(1), one(1), two(2), three(3), three(4), None, None, None]);
+        for id in [4, 99] {
+            assert_eq!([all(id, true), all(id, false)], [vec![None; 8], vec![None; 8]], "not pinned, or gone");
+        }
+
+        assert_eq!(place(&list[..4], 1, 4, false), three(4), "with nothing else in the list");
+        assert_eq!(pinned(&list[4..]), 0..0);
+        assert_eq!(place(&list[4..], 4, 2, false), None, "with nothing pinned");
+        assert_eq!(place(&[], 1, 0, false), None);
     }
 
     #[test]

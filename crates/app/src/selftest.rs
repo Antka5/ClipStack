@@ -21,30 +21,33 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, IconButton};
+use crate::views::{self, ClipCell, HoverTable, IconButton};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, ClassType, DowncastTarget, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel,
+    AnyThread, ClassType, DefinedClass, DowncastTarget, MainThreadMarker, MainThreadOnly, available, define_class,
+    msg_send, sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
-    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSDragOperation, NSDraggingContext,
+    NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem, NSDraggingItemEnumerationOptions,
+    NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext,
+    NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem,
+    NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSSpringLoadingHighlight,
+    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, ns_string,
+    NSString, NSURL, ns_string,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +62,8 @@ const MAX_LARGE_MB: f64 = 25.0;
 thread_local! {
     static FAILED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// The drag that began last, if nobody has looked at it yet.
+    static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
 
 macro_rules! check {
@@ -130,6 +135,7 @@ pub fn run(mtm: MainThreadMarker) {
     } else {
         behaviour(mtm, &board, &dir);
         odd_copies(mtm, &board);
+        by_hand(|| ordering(mtm, &board, &dir));
         other_keyboards(mtm, &board);
         updates(mtm, &dir);
         menus(mtm);
@@ -574,6 +580,403 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and a title gives nothing", dragged(0) == Some(0));
     app().close_panel();
     spin(mtm, 0.05);
+}
+
+// MARK: Order of the pinned clips
+
+pub struct HandIvars {
+    table: Retained<HoverTable>,
+    board: Retained<NSPasteboard>,
+    /// In the window.
+    at: Cell<NSPoint>,
+}
+
+define_class!(
+    // SAFETY: only what is overridden here is used, and Hand has no Drop.
+    #[unsafe(super(NSDraggingSession))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchHand"]
+    #[ivars = HandIvars]
+    /// Stands for macOS from when a row begins to be dragged until it is let go. The
+    /// real thing would follow the pointer of whoever is using the Mac.
+    struct Hand;
+
+    unsafe impl NSObjectProtocol for Hand {}
+
+    #[allow(deprecated)]
+    unsafe impl NSDraggingInfo for Hand {
+        #[unsafe(method_id(draggingDestinationWindow))]
+        fn window(&self) -> Option<Retained<NSWindow>> {
+            self.ivars().table.window()
+        }
+
+        #[unsafe(method(draggingSourceOperationMask))]
+        fn allowed(&self) -> NSDragOperation {
+            self.mask(NSDraggingContext::WithinApplication)
+        }
+
+        #[unsafe(method(draggingLocation))]
+        fn location(&self) -> NSPoint {
+            self.ivars().at.get()
+        }
+
+        #[unsafe(method(draggedImageLocation))]
+        fn image_location(&self) -> NSPoint {
+            self.ivars().at.get()
+        }
+
+        #[unsafe(method_id(draggedImage))]
+        fn image(&self) -> Option<Retained<NSImage>> {
+            None
+        }
+
+        #[unsafe(method_id(draggingPasteboard))]
+        fn board(&self) -> Retained<NSPasteboard> {
+            self.ivars().board.clone()
+        }
+
+        #[unsafe(method_id(draggingSource))]
+        fn source(&self) -> Option<Retained<AnyObject>> {
+            Some(self.ivars().table.clone().into())
+        }
+
+        #[unsafe(method(draggingSequenceNumber))]
+        fn number(&self) -> isize {
+            1
+        }
+
+        #[unsafe(method(slideDraggedImageTo:))]
+        fn slide(&self, _: NSPoint) {}
+
+        #[unsafe(method_id(namesOfPromisedFilesDroppedAtDestination:))]
+        fn promised(&self, _: &NSURL) -> Option<Retained<NSArray<NSString>>> {
+            None
+        }
+
+        #[unsafe(method(draggingFormation))]
+        fn formation(&self) -> NSDraggingFormation {
+            NSDraggingFormation::Default
+        }
+
+        #[unsafe(method(setDraggingFormation:))]
+        fn set_formation(&self, _: NSDraggingFormation) {}
+
+        #[unsafe(method(animatesToDestination))]
+        fn animates(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(setAnimatesToDestination:))]
+        fn set_animates(&self, _: bool) {}
+
+        #[unsafe(method(numberOfValidItemsForDrop))]
+        fn valid_items(&self) -> isize {
+            1
+        }
+
+        #[unsafe(method(setNumberOfValidItemsForDrop:))]
+        fn set_valid_items(&self, _: isize) {}
+
+        #[unsafe(method(enumerateDraggingItemsWithOptions:forView:classes:searchOptions:usingBlock:))]
+        fn enumerate(
+            &self,
+            _: NSDraggingItemEnumerationOptions,
+            _: Option<&NSView>,
+            _: &AnyObject,
+            _: &AnyObject,
+            _: &AnyObject,
+        ) {
+        }
+
+        #[unsafe(method(springLoadingHighlight))]
+        fn highlight(&self) -> NSSpringLoadingHighlight {
+            NSSpringLoadingHighlight::None
+        }
+
+        #[unsafe(method(resetSpringLoading))]
+        fn reset_spring(&self) {}
+    }
+);
+
+impl Hand {
+    /// What macOS asks the list when the drag is over another app, or over this one.
+    fn mask(&self, context: NSDraggingContext) -> NSDragOperation {
+        self.ivars().table.draggingSession_sourceOperationMaskForDraggingContext(self, context)
+    }
+
+    /// Whether it could be let go there, a point of the list.
+    fn over(&self, at: NSPoint) -> bool {
+        let v = self.ivars();
+        v.at.set(v.table.convertPoint_toView(at, None));
+        v.table.draggingUpdated(ProtocolObject::from_ref(self)) == NSDragOperation::Move
+    }
+
+    /// Lets it go where it is. True when the list takes it.
+    fn release(&self) -> bool {
+        let (table, info) = (&self.ivars().table, ProtocolObject::from_ref(self));
+        let taken = table.draggingUpdated(info) != NSDragOperation::None
+            && table.prepareForDragOperation(info)
+            && table.performDragOperation(info);
+        if taken {
+            table.concludeDragOperation(Some(info))
+        } else {
+            table.draggingExited(Some(info))
+        }
+        let done = if taken { NSDragOperation::Move } else { NSDragOperation::None };
+        table.draggingSession_endedAtPoint_operation(self, NSPoint::ZERO, done);
+        taken
+    }
+
+    /// Everything another app would receive.
+    fn gives(&self) -> Vec<Vec<(String, Vec<u8>)>> {
+        let data = |i: &NSPasteboardItem| {
+            let all = i.types();
+            all.iter().map(|t| (t.to_string(), i.dataForType(&t).map_or(Vec::new(), |d| d.to_vec()))).collect()
+        };
+        self.ivars().board.pasteboardItems().map_or(Vec::new(), |all| all.iter().map(|i| data(&i)).collect())
+    }
+}
+
+/// The list of the open panel.
+fn list() -> Retained<HoverTable> {
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("the panel is open");
+    find::<HoverTable>(&page).remove(0)
+}
+
+/// Runs `f` while every drag ends up in a `Hand`, also those that begin with the mouse.
+fn by_hand(f: impl FnOnce()) {
+    extern "C-unwind" fn begin(
+        _: &NSView,
+        _: Sel,
+        items: &NSArray<NSDraggingItem>,
+        _: &NSEvent,
+        source: &NSTableView,
+    ) -> *mut NSDraggingSession {
+        let name = format!("copylatch-self-test-drag-{}", std::process::id());
+        let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+        board.clearContents();
+        let writers: Vec<Retained<AnyObject>> = items.iter().map(|i| i.item()).collect();
+        // SAFETY: the list only drags what can be written on a pasteboard.
+        let _: bool = unsafe { msg_send![&*board, writeObjects: &*NSArray::from_retained_slice(&writers)] };
+        let ivars = HandIvars { table: list(), board, at: Cell::default() };
+        let hand = Hand::alloc(source.mtm()).set_ivars(ivars);
+        // SAFETY: NSObject's initializer.
+        let hand: Retained<Hand> = unsafe { msg_send![super(hand), init] };
+        source.draggingSession_willBeginAtPoint(&hand, NSPoint::ZERO);
+        HAND.set(Some(hand.clone()));
+        Retained::autorelease_ptr(Retained::into_super(hand))
+    }
+    type Begin =
+        extern "C-unwind" fn(&NSView, Sel, &NSArray<NSDraggingItem>, &NSEvent, &NSTableView) -> *mut NSDraggingSession;
+    let method = HoverTable::class().instance_method(sel!(beginDraggingSessionWithItems:event:source:));
+    let method = method.expect("a method");
+    // SAFETY: `Imp` stands for a function of any type, and this one has the right type.
+    let real = unsafe { method.set_implementation(std::mem::transmute::<Begin, Imp>(begin)) };
+    f();
+    // SAFETY: the implementation it had.
+    unsafe { method.set_implementation(real) };
+    HAND.take();
+}
+
+/// Presses the mouse on a row, moves it down by some points and lets it go. The drag
+/// that begins, if one does, is still going on.
+fn pull_row(mtm: MainThreadMarker, row: isize, by: f64) -> Option<Retained<Hand>> {
+    let table = list();
+    hold(mtm, table.convertRect_toView(table.rectOfRow(row), None).mid(), NSSize::new(0.0, -by));
+    // From there on a real drag takes them.
+    let rest = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+    NSApplication::sharedApplication(mtm).discardEventsMatchingMask_beforeEvent(rest, None);
+    HAND.take()
+}
+
+/// A point of the list that is `part` of the way down a row.
+fn down_row(row: isize, part: f64) -> NSPoint {
+    let r = list().rectOfRow(row);
+    NSPoint::new(r.origin.x + 60.0, r.origin.y + r.size.height * part)
+}
+
+/// Puts the pinned clips in another order, with the mouse and with the keyboard.
+fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let (option, command) = (NSEventModifierFlags::Option, NSEventModifierFlags::Command);
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let rows = |q: &str| -> Vec<i64> {
+        app().store().rows(&Query::parse(q), None).expect("rows").iter().map(|r| r.id).collect()
+    };
+    let png = painting(300, 200, 3, NSBitmapImageFileType::PNG);
+    let files = ["file:///tmp/uno.pdf", "file:///tmp/due.pdf"].map(|f| [(uti::FILE_URL, f.as_bytes())]);
+    let clips: [&[Item]; 8] = [
+        &[&[(uti::TEXT, b"nota zero")]],
+        &[&[(uti::TEXT, b"https://example.com/uno")]],
+        &[&[(uti::TEXT, b"nota due"), (uti::HTML, b"<b>nota</b> due")]],
+        &[&[(uti::PNG, &png)]],
+        &files.each_ref().map(|i| &i[..]),
+        // Formatted, with no plain text: nothing that other apps could take.
+        &[&[(uti::HTML, b"<i>cinque</i>")]],
+        &[&[(uti::TEXT, b"nota sei")]],
+        &[&[(uti::TEXT, b"nota sette")]],
+    ];
+    const PINNED: usize = 6;
+    let v = clips.map(|items| {
+        copy(mtm, board, "Notes", items);
+        rows("").into_iter().max().expect("a clip")
+    });
+    v[..PINNED].iter().for_each(|id| app().toggle_pin(*id));
+    // By number, as they are above. The ones that are not pinned come last.
+    let order = || -> Vec<usize> { rows("").iter().filter_map(|id| v.iter().position(|i| i == id)).collect() };
+    let selected = || app().with_panel(|p| p.selected()).flatten().and_then(|id| v.iter().position(|i| *i == id));
+    let is = |pinned: [usize; PINNED]| order() == [&pinned[..], &[7, 6]].concat();
+    let is_open = || app().with_panel(|_| ()).is_some();
+    check!("the pinned clips are in the order they were pinned", is([0, 1, 2, 3, 4, 5]));
+
+    // A title, the pinned ones from row 1 to 6, another title and two more clips.
+    const TODAY: isize = PINNED as isize + 1;
+    app().open_panel(false);
+    let before = (board.changeCount(), app().pastes());
+    let hand = pull_row(mtm, 1, 12.0);
+    check!("pulling a clip drags it", hand.is_some());
+    let Some(hand) = hand else { return };
+    let kept = || is_open() && (board.changeCount(), app().pastes()) == before;
+    check!("without using it", kept());
+    check!("this app lets it move", hand.mask(NSDraggingContext::WithinApplication).contains(NSDragOperation::Move));
+    // On itself macOS sends it back, which is the same as leaving it there.
+    let parts = [0.1, 0.4, 0.6, 0.9];
+    let places = |rows: std::ops::Range<isize>| -> Vec<bool> {
+        rows.flat_map(|r| parts.map(|part| hand.over(down_row(r, part)))).collect()
+    };
+    check!("it can be let go between the pinned clips, and on both titles", {
+        places(0..1).iter().chain(&places(2..TODAY + 1)).all(|p| *p)
+    });
+    check!("and nowhere else", !places(TODAY + 1..TODAY + 3).iter().any(|p| *p));
+    hand.over(down_row(3, 0.8));
+    check!("letting it go puts it there", hand.release() && is([1, 2, 0, 3, 4, 5]));
+    check!("selected, in a panel that stays open", selected() == Some(0) && kept());
+    check!("nothing is in hand after that", !hand.over(down_row(1, 0.2)));
+
+    let carry = |row: isize, to: NSPoint| {
+        let hand = pull_row(mtm, row, 12.0).expect("a drag");
+        hand.over(to);
+        hand.release()
+    };
+    check!("up works too, on the title", carry(5, down_row(0, 0.2)) && is([4, 1, 2, 0, 3, 5]));
+    check!("and down to the end, on the next one", carry(2, down_row(TODAY, 0.2)) && is([4, 2, 0, 3, 5, 1]));
+    check!("what cannot leave the panel has a place too", carry(5, down_row(2, 0.2)) && is([4, 5, 2, 0, 3, 1]));
+    let stays = [down_row(2, 0.8), down_row(3, 0.7), down_row(4, 0.2)].map(|to| {
+        carry(3, to);
+        is([4, 5, 2, 0, 3, 1])
+    });
+    check!("let go where it was, it stays there", stays == [true; 3]);
+    check!("let go among the others, too", !carry(3, down_row(TODAY + 1, 0.5)) && is([4, 5, 2, 0, 3, 1]));
+    check!("other clips find no place among the pinned ones", {
+        let hand = pull_row(mtm, TODAY + 1, 12.0).expect("a drag");
+        !(0..=TODAY + 2).any(|r| hand.over(down_row(r, 0.5))) && !hand.release() && is([4, 5, 2, 0, 3, 1])
+    });
+    let late = pull_row(mtm, 1, 12.0).expect("a drag");
+    app().toggle_pin(v[5]);
+    late.over(down_row(3, 0.8));
+    check!("the list may change under a drag", late.release() && order()[..5] == [2, 0, 4, 3, 1]);
+    app().toggle_pin(v[5]);
+    check!("a new pin goes last", is([2, 0, 4, 3, 1, 5]));
+
+    // The keyboard.
+    let reopen = || {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(false);
+    };
+    let up = || press(mtm, 126, "\u{F700}", option | command);
+    let down = || press(mtm, 125, "\u{F701}", option | command);
+    let arrow = || press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    reopen();
+    down();
+    check!("the keys wait for a choice", is([2, 0, 4, 3, 1, 5]) && selected().is_none());
+    arrow();
+    down();
+    check!("option-command-down moves a pinned clip down", is([0, 2, 4, 3, 1, 5]) && selected() == Some(2));
+    down();
+    up();
+    up();
+    check!("option-command-up moves it up", is([2, 0, 4, 3, 1, 5]) && selected() == Some(2));
+    up();
+    check!("the first one stays first", is([2, 0, 4, 3, 1, 5]) && selected() == Some(2));
+    (0..9).for_each(|_| down());
+    check!("and the last one last", is([0, 4, 3, 1, 5, 2]) && selected() == Some(2));
+    arrow();
+    down();
+    up();
+    check!("the others do not move", is([0, 4, 3, 1, 5, 2]) && selected() == Some(7));
+
+    // Command and a number, then the next launch.
+    press(mtm, 19, "2", command);
+    let used: Option<Vec<String>> = board.pasteboardItems().map(|i| {
+        i.iter().filter_map(|i| i.stringForType(&NSString::from_str(uti::FILE_URL))).map(|s| s.to_string()).collect()
+    });
+    check!(
+        "command-2 follows the new order",
+        used.is_some_and(|u| u == ["file:///tmp/uno.pdf", "file:///tmp/due.pdf"])
+    );
+    check!("and using a clip does not move it", is([0, 4, 3, 1, 5, 2]));
+    let again = Store::open(&dir.join("history.sqlite")).expect("the history");
+    let again: Vec<i64> = again.rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    check!("the order is there after a restart", again == rows(""));
+
+    // Only some of the pinned clips are on show.
+    app().open_panel(false);
+    app().with_panel(|p| p.type_text("nota"));
+    check!(
+        "a search shows two of the pinned clips",
+        app().with_panel(|p| p.count()) == Some(4) && selected() == Some(0)
+    );
+    check!("one is put after the other", carry(1, down_row(2, 0.8)) && order()[..6] == [4, 3, 1, 5, 2, 0]);
+    check!("still selected", selected() == Some(0));
+    up();
+    check!("or before, past the hidden ones that follow it", order()[..6] == [4, 3, 1, 5, 0, 2]);
+    app().with_panel(|p| p.type_text(""));
+    app().with_panel(|p| p.set_filter(1));
+    let shown = app().with_panel(|p| p.count());
+    check!(
+        "the same with a filter",
+        shown == Some(5) && {
+            carry(1, down_row(3, 0.8));
+            order()[..6] == [4, 3, 1, 0, 2, 5]
+        }
+    );
+
+    // Out of the panel nothing changes: what a clip gives does not depend on the pin.
+    reopen();
+    let row = |clip: usize| 1 + order().iter().position(|i| *i == clip).expect("a row") as isize;
+    for (clip, name) in ["a text", "a link", "a formatted text", "a picture", "two files"].iter().enumerate() {
+        let hand = pull_row(mtm, row(clip), 12.0).expect("a drag");
+        let copies = hand.mask(NSDraggingContext::OutsideApplication) == NSDragOperation::Copy;
+        let pinned = hand.gives();
+        hand.release();
+        app().toggle_pin(v[clip]);
+        // One more title above it.
+        let hand = pull_row(mtm, row(clip) + 1, 12.0).expect("a drag");
+        let free = hand.gives();
+        hand.release();
+        app().toggle_pin(v[clip]);
+        let whole =
+            pinned.len() == if clip == 4 { 2 } else { 1 } && pinned.iter().flatten().any(|(_, d)| !d.is_empty());
+        check!(format!("{name} is dragged into other apps as before"), copies && whole && pinned == free);
+    }
+    let hand = pull_row(mtm, row(5), 12.0).expect("a drag");
+    let kinds: Vec<String> = hand.gives().into_iter().flatten().map(|(kind, _)| kind).collect();
+    check!("a clip that other apps cannot take gives them nothing", kinds == [crate::panel::PLACE_ONLY]);
+    hand.release();
+    app().toggle_pin(v[5]);
+    check!("without a pin it does not even move", pull_row(mtm, row(5) + 1, 12.0).is_none());
+
+    // A click whose hand shakes. Last, because it closes the panel.
+    reopen();
+    let first = row(1);
+    check!("a few points are still a click", pull_row(mtm, first, 2.0).is_none() && !is_open());
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("which uses the clip", text.as_deref() == Some("https://example.com/uno"));
+    app().close_panel();
+    v.iter().for_each(|id| app().delete(*id));
+    spin(mtm, 0.05);
+    app().apply(Settings::default());
 }
 
 /// Whether the preview says where a clip came from.
@@ -1161,27 +1564,28 @@ fn arranged(mtm: MainThreadMarker) -> NSRect {
 
 /// Presses the mouse at a point of the panel, moves it and lets it go. Only the
 /// panel sees these events: the real pointer stays where it is.
-fn hold(mtm: MainThreadMarker, from: NSPoint, by: f64) {
+fn hold(mtm: MainThreadMarker, from: NSPoint, by: NSSize) {
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let event = |kind, by: f64| {
+    let event = |kind, part: f64| {
+        let at = NSPoint::new(from.x + by.width * part, from.y + by.height * part);
         NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            kind, NSPoint::new(from.x + by, from.y), NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
+            kind, at, NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
         )
         .expect("an event")
     };
     // Queued first: from the press on, macOS follows the mouse until it is let go.
     let ns = NSApplication::sharedApplication(mtm);
     for step in 1..=5 {
-        ns.postEvent_atStart(&event(NSEventType::LeftMouseDragged, by * f64::from(step) / 5.0), false);
+        ns.postEvent_atStart(&event(NSEventType::LeftMouseDragged, f64::from(step) / 5.0), false);
     }
-    ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, by), false);
+    ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, 1.0), false);
     window.sendEvent(&event(NSEventType::LeftMouseDown, 0.0));
 }
 
 /// Pulls the panel by a point, and says where it ends up.
 fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
     let before = frame();
-    hold(mtm, from, by);
+    hold(mtm, from, NSSize::new(by, 0.0));
     (0..20).map(|_| arranged(mtm)).find(|now| *now != before).unwrap_or(before)
 }
 
@@ -1727,7 +2131,7 @@ fn buttons(mtm: MainThreadMarker) {
 
     // Real clicks, and one that changes its mind.
     let click = |b: &IconButton, slip: f64| {
-        hold(mtm, b.frame().mid(), slip);
+        hold(mtm, b.frame().mid(), NSSize::new(slip, 0.0));
         spin(mtm, 0.2);
     };
     click(pause, 0.0);
@@ -2246,6 +2650,29 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().close_panel();
     }
     app().apply(before.clone());
+    by_hand(|| {
+        let texts =
+            ["https://example.com/calendar", "Via Garibaldi 12, second floor", "IT60 X054 2811 1010 0000 0123 456"];
+        let pins = texts.map(|text| {
+            copy(mtm, board, if text.starts_with("https") { "Safari" } else { "Notes" }, &[&[(uti::TEXT, t(text))]]);
+            let rows = app().store().rows(&Query::default(), None).expect("rows");
+            let id = rows.iter().find(|r| !r.pinned).expect("the new clip").id;
+            app().toggle_pin(id);
+            id
+        });
+        app().open_panel(false);
+        app().with_panel(|p| p.point_at_row(4));
+        spin(mtm, 0.6);
+        let hand = pull_row(mtm, 4, 12.0).expect("a drag");
+        hand.over(down_row(2, 0.4));
+        spin(mtm, 0.6);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            check!("screenshot: moving a pinned clip", shoot(&[main], &dir.join("panel-order.png")));
+        }
+        hand.release();
+        app().close_panel();
+        pins.iter().for_each(|id| app().delete(*id));
+    });
     // More clips than the panel can show at once.
     let more = [
         ("Notes", "Passport, charger, headphones, the book for Anna"),
