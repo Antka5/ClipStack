@@ -43,8 +43,9 @@ use objc2_app_kit::{
     NSWorkspace,
 };
 use objc2_app_kit::{
-    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSControlStateValueOn, NSEventTrackingRunLoopMode,
-    NSMenuDidBeginTrackingNotification, NSPopUpButton, NSProgressIndicator, NSTableView,
+    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
+    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
+    NSProgressIndicator, NSRunningApplication, NSTableView,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -1822,11 +1823,20 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().close_panel();
     spin(mtm, 0.05);
 
-    // The windows of the tests before made the app active, which the panel never does.
+    // As in everyday use: the panel opens over another app. Leaving the front is not
+    // enough, because with nobody there macOS gives it back.
     let ns = NSApplication::sharedApplication(mtm);
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication();
+    let behind = || !ns.isActive() && front().is_some_and(|a| a.processIdentifier() != std::process::id() as i32);
+    let name = || front().and_then(|a| a.localizedName()).map_or("nobody".into(), |n| n.to_string());
     if !HIDDEN.with(Cell::get) {
-        ns.deactivate();
-        check!("the app is in the background", wait(mtm, &|| !ns.isActive()));
+        let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.finder"));
+        if let Some(finder) = finder.firstObject().filter(|_| !behind()) {
+            ns.yieldActivationToApplication(&finder);
+            finder.activateWithOptions(NSApplicationActivationOptions::empty());
+        }
+        let there = wait(mtm, &behind);
+        check!(format!("another app is in front: {}", name()), there);
     }
     heard::listen(true);
     app().open_panel(false);
@@ -1838,7 +1848,7 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let panel = app().with_panel(|p| p.windows().0).expect("the panel is open");
         let speaks = std::ptr::eq(Retained::as_ptr(&voice::speaker()).cast(), Retained::as_ptr(&panel));
         check!("the panel is the one that speaks", speaks);
-        check!("and the app stays in the background", !ns.isActive());
+        check!(format!("and the other app stays in front: {}", name()), behind());
     }
     down();
     check!("down reads the clip", said(&[&note]));
