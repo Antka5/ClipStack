@@ -98,13 +98,16 @@ jobs:
         # Installed copies look for the zip by name.
         run: |
           tag="$GITHUB_REF_NAME" version="${GITHUB_REF_NAME#v}"
-          case "$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1)" in
+          # The list has the drafts too.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases") || exit 1
+          draft=$(jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag) | .draft' <<< "$releases")
+          case "$draft" in
             false) echo "$tag is already published"; exit ;;
             true) echo "Going on with the draft" ;;
-            "release not found")
+            "")
               awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
               gh release create "$tag" --draft --verify-tag --title "Copylatch $version" --notes-file notes.md ;;
-            *) echo "GitHub does not say whether $tag is there. Run this job again."; exit 1 ;;
+            *) echo "There is more than one $tag. Delete the drafts that are not needed."; exit 1 ;;
           esac
           gh release upload "$tag" "dist/Copylatch-$version".{dmg,zip} --clobber
           gh release edit "$tag" --draft=false
