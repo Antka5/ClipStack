@@ -1338,6 +1338,25 @@ fn says(view: &NSView, text: &str) -> bool {
         || view.subviews().iter().any(|v| says(&v, text))
 }
 
+/// The date that takes the most room, in the language in use.
+fn widest_date(mtm: MainThreadMarker) -> String {
+    const A_DAY_IN_JANUARY: i64 = 1_769_256_000_000;
+    // One in each month, with two digits for the day and for the hour.
+    let day = |month: i32| system::day_start(A_DAY_IN_JANUARY, -30 * month);
+    let dates = (0..12).flat_map(|m| [644, 1364].map(|minute| views::full_date(day(m) + minute * 60_000)));
+    let width = |s: &String| views::label(mtm, s, 12.0, &NSColor::labelColor()).intrinsicContentSize().width;
+    dates.max_by(|a, b| width(a).total_cmp(&width(b))).expect("a date")
+}
+
+/// Puts a date in place of others. False when there is none.
+fn redate(view: &NSView, others: &[String], date: &str) -> bool {
+    let label = view.downcast_ref::<NSTextField>().filter(|l| others.contains(&l.stringValue().to_string()));
+    if let Some(l) = label {
+        l.setStringValue(&NSString::from_str(date));
+    }
+    view.subviews().iter().fold(label.is_some(), |found, v| redate(&v, others, date) || found)
+}
+
 /// Opens every window in every language. With `dir` it also saves them.
 fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
     app().store().clear().expect("cleared");
@@ -1361,7 +1380,12 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         };
         app().set_language(Some(l));
         app().open_panel(false);
-        spin(mtm, 0.15);
+        preview(mtm, 0.0);
+        // With the date of today, whether it fits would depend on when this runs.
+        let clip = app().store().clip(id).expect("clip").expect("exists");
+        let (shown, widest) = ([clip.first_at, clip.last_at].map(views::full_date), widest_date(mtm));
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        let dated = page.is_some_and(|p| redate(&p, &shown, &widest));
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().set_paused(paused);
@@ -1414,7 +1438,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             app().updates().close();
         }
         spin(mtm, 0.05);
-        check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
+        check!(format!("{} fits, up to {widest} {}", l.name(), wrong.join(", ")), dated && wrong.is_empty());
     }
 
     // The menu in the settings changes the texts right away.
