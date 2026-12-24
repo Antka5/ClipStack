@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+- Find an image by the text inside it, and copy that text from its menu or its preview. macOS reads it on your Mac, a moment after you copy the image, and the images already in the history follow while you are not using the Mac. You can turn it off in the settings.
+- Select several clips with ⌘-click or ⇧↑ ⇧↓, and paste, pin, drag or delete them together. Texts and links are pasted one under the other, images and files as files.
+- Paste several clips one by one: choose them, press ⌥↩, and each ⌘V gives the next. A number next to the menu bar icon says how many are left.
+- Edit a text or a link before pasting it: press ⌘E, change it, then paste it or save it in place of the old one.
+- Give a clip a name: choose **Rename** from its menu or press ⌘R. The name takes the place of the title in the list, and the search finds both the name and the contents.
+- Put your pinned clips in the order you like: drag them up or down, or press ⌥⌘↑ and ⌥⌘↓. ⌘1 … ⌘9 follow the new order.
+- The shortcut also works like ⌘Tab: keep ⇧⌘ down, press C again to go back one copy at a time, and let go to choose.
+- Search by day: the magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`.
+- After a search, the words found are marked in the list, so you can tell similar clips apart at a glance.
+- Pause for the next copy only, for 15 minutes, for an hour or until tomorrow morning: Copylatch starts saving again by itself, and the panel says when. A pause now lasts also when the Mac restarts.
+- Share a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
+- Color codes such as `#FF8800` show their color in the list, and larger in the preview.
+- Copylatch works with VoiceOver: the arrows read each clip, a search says how many there are, and pinning, deleting and copying say that they happened. ⌃↩ opens the menu of the selected clip from the keyboard.
+- Export your settings to a file and import them again, on this Mac or another one: the two buttons are at the end of **General** in the settings.
+- Uninstall Copylatch from **About** in the settings: it moves to the Trash, and you choose whether to delete the history and the settings too.
+
 ## 0.4.1
 
 - Choosing a clip from the panel now confirms that it was copied, just like a new copy: with the sound, the notification and the blink of the icon, whichever you turned on under **On copy** in the settings.

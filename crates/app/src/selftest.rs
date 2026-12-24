@@ -1852,17 +1852,23 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let again = Store::open(&history).expect("the history");
     check!("and a new installation finds them", again.settings().is_ok_and(|s| s.max_mb == 250));
 
-    // Preferences under a made-up name, and a process that has already ended.
+    // Preferences and caches under a made-up name, and a process that has already ended.
     let id = format!("test.copylatch.{}", std::process::id());
     let defaults = |args: &[&str]| std::process::Command::new("/usr/bin/defaults").args(args).output();
     let written = defaults(&["write", &id, "AppleLanguages", "-array", "it"]).is_ok_and(|o| o.status.success());
     let mut ended = std::process::Command::new("/usr/bin/true").spawn().expect("a process");
     ended.wait().expect("ended");
-    let file = PathBuf::from(std::env::var_os("HOME").expect("home")).join(format!("Library/Preferences/{id}.plist"));
-    uninstall::forget_preferences(&id, ended.id());
+    let library = PathBuf::from(std::env::var_os("HOME").expect("home")).join("Library");
+    let (file, caches) = (library.join(format!("Preferences/{id}.plist")), library.join("Caches").join(&id));
+    let known = || defaults(&["read", &id]).is_ok_and(|o| o.status.success());
+    std::fs::create_dir_all(caches.join("model")).expect("made-up caches");
+    uninstall::clean_up(&id, ended.id(), Keep { settings: true, ..Keep::default() });
+    spin(mtm, 1.0);
+    check!("the caches go, and the preferences stay if asked", !caches.exists() && known());
+    std::fs::create_dir_all(&caches).expect("made-up caches");
+    uninstall::clean_up(&id, ended.id(), Keep::default());
     spin(mtm, 2.5);
-    let known = defaults(&["read", &id]).is_ok_and(|o| o.status.success());
-    check!("the preferences go too, with their file", written && !known && !file.exists());
+    check!("the preferences go too, with their file", written && !known() && !file.exists() && !caches.exists());
 }
 
 // MARK: Pictures

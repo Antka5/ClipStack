@@ -50,8 +50,8 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
     if let Err(why) = app().erase(keep) {
         explain(tr().not_all_deleted, &why);
     }
-    if let Some(id) = id.filter(|_| !keep.settings) {
-        forget_preferences(&id, std::process::id());
+    if let Some(id) = id {
+        clean_up(&id, std::process::id(), keep);
     }
     Ok(trashed)
 }
@@ -168,10 +168,13 @@ fn trash(bundle: &Path) -> Result<PathBuf, String> {
     Ok(now.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default())
 }
 
-/// The language is in the preferences macOS keeps for the app, with a few notes of
-/// its own. It may still write some while the app quits, so they go after that.
-/// The command leaves an empty file behind.
-pub fn forget_preferences(id: &str, pid: u32) {
-    let commands = "defaults delete \"$2\"; sleep 1; rm -f \"$HOME/Library/Preferences/$2.plist\"";
-    system::after_quitting(pid, commands, &[OsStr::new(id)]);
+/// What macOS keeps for the app. The caches, from reading text in images, always go.
+/// The preferences hold the language, with a few notes of its own. It may still
+/// write some while the app quits, so they go after that, and the command that
+/// deletes them leaves an empty file behind. `:?` stops at an empty name.
+pub fn clean_up(id: &str, pid: u32, keep: Keep) {
+    let caches = "rm -rf \"${HOME:?}/Library/Caches/${2:?}\";";
+    let preferences = "defaults delete \"$2\"; sleep 1; rm -f \"$HOME/Library/Preferences/$2.plist\"";
+    let commands = if keep.settings { caches.into() } else { format!("{caches} {preferences}") };
+    system::after_quitting(pid, &commands, &[OsStr::new(id)]);
 }
