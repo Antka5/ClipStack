@@ -55,6 +55,8 @@ Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Le altre sono nel [README inglese](README.md#shortcuts).
 
+Dalla versione 0.6.0 puoi controllare che un download sia stato creato da GitHub a partire da questo codice, con la [CLI di GitHub](https://cli.github.com): `gh attestation verify Copylatch-*.dmg --repo Antka5/Copylatch`.
+
 ### Incollare senza ⌘V
 
 Copylatch può premere ⌘V al posto tuo: attiva **Incolla nell'app attiva** nelle impostazioni e premi **Consenti…**. macOS non ha un permesso piccolo per questo, quindi avvisa che l'app potrebbe controllare tutto il Mac. Copylatch lo usa solo per premere ⌘V.
@@ -73,4 +75,4 @@ Quello che copi non esce mai dal Mac, a meno che non sia tu a condividerlo, e an
 
 ## Contribuire
 
-Le istruzioni per compilare e provare il codice sono in [CONTRIBUTING.md](CONTRIBUTING.md), in inglese.
+Le istruzioni per compilare e provare il codice sono in [CONTRIBUTING.md](CONTRIBUTING.md), in inglese. Per segnalare in privato un problema di sicurezza leggi [SECURITY.md](SECURITY.md).

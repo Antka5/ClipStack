@@ -80,10 +80,16 @@ The self-tests write down what would be said and never turn VoiceOver on. How it
 ## Release
 
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
-2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name.
+2. Once that is on `main`, push a tag such as `v0.4.0`. It cannot be moved or deleted afterwards, so if something is wrong the fix is a new version.
+3. `release.yml` builds the universal app, without the certificate. Then it waits: a maintainer opens the run on GitHub, checks that the tag is on `main` and approves the job `sign`.
+4. The app is signed and published as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name. The version appears once both files are there, and then GitHub lets nobody change it. If a job fails, nothing is published and it can be run again. If the runner itself died while publishing, a draft may be left: delete it.
+
+`gh attestation verify <file> --repo Antka5/Copylatch` says whether a file was made by this workflow, and from which commit. There are no `.sha256` files because they only prove that a file is the one next to them: whoever changes one can change the other.
 
 The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
 
 Releases are signed with a self-signed certificate, kept in the `release` environment of the repository. It does not avoid the first-launch warning, which takes a paid Apple account, but it lets installed copies recognize a genuine update and macOS recognize the app after it. **Installed copies refuse updates signed with any other certificate**, so changing it means asking everyone to download the app again.
+
+Actions are pinned to a commit and the compiler to a version. Dependabot proposes the updates of actions and crates once a month. The compiler in `rust-toolchain.toml` is raised by hand.
 
 Changes to `main` go through a pull request, with both checks passing. The maintainers can merge their own; everyone else needs one approval.
