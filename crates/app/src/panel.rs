@@ -503,6 +503,8 @@ impl Panel {
         unsafe { t.setMenu(Some(&menu)) };
         scroll.setDocumentView(Some(t));
         page.addSubview(&scroll);
+        // Scroll bars that always show, as with a mouse, take some of the width.
+        t.sizeLastColumnToFit();
 
         v.empty.setAlignment(NSTextAlignment::Center);
         v.empty.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 10.0, WIDTH - 40.0, 20.0));

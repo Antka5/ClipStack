@@ -44,6 +44,7 @@ target/release/clipstack --self-test --keys        # real key presses, needs Acc
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
+- `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
 - `--keys` always needs the screen and the keyboard for a few seconds, and CI does not run it.
 
 `./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.

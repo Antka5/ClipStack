@@ -945,14 +945,13 @@ fn clips(view: &NSView) -> Vec<Retained<ClipCell>> {
     }
 }
 
-/// The color a view has near its left edge, from 0 to 255.
+/// The color a view is filled with, from 0 to 255. Its layer knows: how a view
+/// comes out in a picture changes from one macOS to another.
 fn painted(view: &NSView) -> Option<[i32; 3]> {
-    let all = view.bounds();
-    let picture = view.bitmapImageRepForCachingDisplayInRect(all)?;
-    view.cacheDisplayInRect_toBitmapImageRep(all, &picture);
-    let points = picture.pixelsWide() as f64 / all.size.width;
-    let color = picture.colorAtX_y((3.0 * points) as isize, picture.pixelsHigh() / 2)?;
-    parts(&color)
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = unsafe { msg_send![&*view.layer()?, backgroundColor] };
+    parts(&*NSColor::colorWithCGColor(color?)?)
 }
 
 fn parts(color: &NSColor) -> Option<[i32; 3]> {
@@ -1003,6 +1002,8 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
         let chosen = clips(page).into_iter().find(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized);
         chosen.and_then(|c| painted(&c))
     };
+    // Colors get to the screen a moment later.
+    let shows = |page: &NSView, color| wait(mtm, &|| alike(selected(page), color));
     let (_, _, page) = open();
     check!("rows are as high as ever", height(&page) == 44.0);
     app().close_panel();
@@ -1018,19 +1019,19 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     prefs.select_tab(1);
     wait(mtm, &fits);
     let before = window.frame().size.height;
-    let mac = selected(&prefs.sample());
-    check!("a sample shows the color of the Mac", alike(mac, parts(&views::color(Tint::Mac))));
+    let mac = parts(&views::color(Tint::Mac));
+    check!("a sample shows the color of the Mac", shows(&prefs.sample(), mac));
     prefs.choose_look(2, 7, 2, 4);
     let look = Look { theme: Theme::Dark, tint: Tint::Green, lines: 3, text_size: 150 };
     check!("the look is chosen in the settings", app().look() == look);
     check!("which become dark at once", is_dark(&window));
     let green = parts(&views::color(Tint::Green));
-    check!("with a sample in the new color", alike(selected(&prefs.sample()), green) && !alike(mac, green));
+    check!("with a sample in the new color", shows(&prefs.sample(), green) && !alike(mac, green));
     check!("and room for it", wait(mtm, &fits) && window.frame().size.height > before);
     window.close();
     let (panel, side, page) = open();
     check!("the panel and its preview are dark too", is_dark(&panel) && side.is_some_and(|w| is_dark(&w)));
-    check!("the selected clip has that color", alike(selected(&page), green));
+    check!("the selected clip has that color", shows(&page, green));
     let all = page.subviews().iter().find_map(|v| v.downcast::<NSButton>().ok()).expect("the filters");
     check!("and so does the filter", all.title().to_string() == tr().all && alike(painted(&all), green));
     app().with_panel(|p| p.set_filter(1));
@@ -1053,6 +1054,15 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("no text is cut, in rows from {} to {} points", heights[0], heights[14]), wrong.is_empty());
     wrong.iter().for_each(|w| println!("     {w}"));
     check!("larger text takes more room", heights.chunks(5).all(|h| h.is_sorted_by(|a, b| a < b)));
+    // The last look is the largest: with two more clips the list has to scroll.
+    ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let (_, _, page) = open();
+    let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+    let room = list.contentView().bounds().size;
+    let scrolls = list.documentView().is_some_and(|rows| rows.frame().size.height > room.height);
+    let clear = clips(&page).iter().all(|c| c.frame().size.width == room.width);
+    check!("the bar of a long list does not cover its clips", scrolls && clear);
+    app().close_panel();
 
     app().open_settings();
     if let Some(p) = app().prefs() {
