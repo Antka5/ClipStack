@@ -37,8 +37,8 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
     NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
-    NSTabViewController, NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -119,7 +119,11 @@ pub fn run(mtm: MainThreadMarker) {
     if let Some(shots) = &shots {
         std::fs::create_dir_all(shots).expect("screenshot folder");
     }
-    if memory {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() && (memory || has("--languages")) {
+        println!("skipped: this branch only looks at the mouse");
+    } else if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        follow_mouse(mtm, &board, shots.as_deref());
+    } else if memory {
         measure(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
@@ -142,6 +146,9 @@ pub fn run(mtm: MainThreadMarker) {
         looks(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
+        }
+        if std::env::var_os("DRY_MOUSE").is_some() {
+            follow_mouse(mtm, &board, None);
         }
     }
     // SAFETY: gives the private pasteboard back to the system.
@@ -2370,4 +2377,174 @@ struct CgImage {
 // SAFETY: matches the encoding of CGImageRef.
 unsafe impl objc2::RefEncode for CgImage {
     const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
+}
+
+// MARK: Temporary, to see what macOS says about a real mouse
+
+static REAL_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn real_mouse() -> bool {
+    REAL_MOUSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    static SAID: std::cell::RefCell<std::collections::HashMap<&'static str, String>> = Default::default();
+    static START: std::time::Instant = std::time::Instant::now();
+}
+
+/// Says what happens, once until it changes.
+pub fn trace(who: &'static str, what: String) {
+    if real_mouse() && SAID.with(|s| s.borrow_mut().insert(who, what.clone())) != Some(what.clone()) {
+        println!("  {:>7.0} ms  {who}: {what}", START.with(|s| s.elapsed()).as_secs_f64() * 1000.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Do {
+    Mouse(u32, NSPoint),
+    Key(u16),
+    Wait(u64),
+}
+
+fn act(what: Do, dry: bool) {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, at: NSPoint, button: u32) -> *mut c_void;
+        fn CGEventPost(tap: u32, event: *mut c_void);
+        fn CFRelease(object: *mut c_void);
+    }
+    match what {
+        Do::Wait(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        _ if dry => {}
+        Do::Key(code) => system::press_key(code, 0),
+        // SAFETY: the event is checked for null and released once.
+        Do::Mouse(kind, at) => unsafe {
+            let e = CGEventCreateMouseEvent(std::ptr::null_mut(), kind, at, u32::from(kind == 3 || kind == 4));
+            if !e.is_null() {
+                CGEventPost(0, e);
+                CFRelease(e);
+            }
+        },
+    }
+}
+
+fn follow_mouse(mtm: MainThreadMarker, board: &NSPasteboard, shots: Option<&Path>) {
+    unsafe extern "C" {
+        fn CGPreflightPostEventAccess() -> bool;
+    }
+    const MOVED: u32 = 5;
+    const DRAGGED: u32 = 6;
+    let dry = std::env::var_os("GITHUB_ACTIONS").is_none();
+    // SAFETY: only asks.
+    println!("REAL MOUSE: may post events {}", unsafe { CGPreflightPostEventAccess() });
+    // Whatever happens, it neither hangs nor fails the tests that came before.
+    let failed = FAILED.with(Cell::get);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(90));
+        println!("REAL MOUSE: gave up");
+        std::process::exit(i32::from(failed > 0));
+    });
+    let pinned = |r: &clipstack_core::Row| r.pinned.then_some(r.id);
+    let all: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().filter_map(pinned).collect();
+    all.into_iter().for_each(|id| app().toggle_pin(id));
+    app().store().clear().expect("cleared");
+    app().apply(Settings {
+        panel: Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() },
+        ..Settings::default()
+    });
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Una riga")]]);
+    for seed in [8, 9] {
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, seed, NSBitmapImageFileType::PNG))]]);
+    }
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame();
+    println!("     screen {:?}, clips {:?}", screen.size, titles(""));
+    let up = |p: NSPoint| NSPoint::new(p.x, screen.size.height - p.y);
+    // Under the panel and the preview, on the desktop.
+    let away = NSPoint::new(100.0, screen.size.height - 150.0);
+    let below = NSPoint::new(600.0, away.y);
+    let here = Cell::new(away);
+    let state = |name: &str, expected: Option<bool>| {
+        let now = app().with_panel(|p| (p.selected(), p.preview()));
+        let (selected, preview) = now.unwrap_or_default();
+        let large = preview.as_ref().map(|p| p.is_large());
+        let frame = preview.as_ref().map(|p| p.window().frame());
+        let mouse = up(NSEvent::mouseLocation());
+        if let (Some(dir), Some((main, side))) = (shots, app().with_panel(|p| p.windows())) {
+            let windows: Vec<_> = [Some(main), side].into_iter().flatten().collect();
+            shoot(&windows, &dir.join(format!("mouse {}.png", name.replace([',', '.'], ""))));
+        }
+        let as_expected = if large == expected.map(Some) { "AS EXPECTED" } else { "UNEXPECTED" };
+        println!(
+            "  == {as_expected}: {name}: selected {selected:?}, large {large:?}, preview {frame:?}, mouse {mouse:?}"
+        );
+    };
+    let go = |name: &str, expected: Option<bool>, steps: Vec<Do>| {
+        println!("  -- {name}");
+        let hand = std::thread::spawn(move || steps.into_iter().for_each(|s| act(s, dry)));
+        while !hand.is_finished() {
+            spin(mtm, 0.01);
+        }
+        spin(mtm, 0.9);
+        state(name, expected);
+    };
+    // As a hand does it: in small steps, 12 points every 8 thousandths of a second.
+    let path = |to: NSPoint, kind: u32| -> Vec<Do> {
+        let from = here.replace(to);
+        let steps = ((to.x - from.x).hypot(to.y - from.y) / 12.0).ceil().max(1.0);
+        let at = |i: f64| NSPoint::new(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
+        (1..=steps as u32).flat_map(|i| [Do::Mouse(kind, at(f64::from(i))), Do::Wait(8)]).collect()
+    };
+    let main = || app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let row = |n: isize| {
+        let page = main().contentView().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        let table = list.documentView().and_then(|v| v.downcast::<NSTableView>().ok()).expect("a table");
+        let on_screen = main().convertRectToScreen(table.convertRect_toView(table.rectOfRow(n), None));
+        up(on_screen.mid())
+    };
+    let side = || app().with_panel(|p| p.preview()).flatten();
+    let in_side = |x: f64, y: f64| {
+        side().map_or(away, |p| {
+            let f = p.window().frame();
+            up(NSPoint::new(f.origin.x + x, f.origin.y + y))
+        })
+    };
+    let picture = || side().and_then(|p| p.content()).map_or(away, |c| in_side(c.mid().x, c.mid().y));
+
+    REAL_MOUSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    go("far away", None, vec![Do::Mouse(MOVED, away)]);
+    app().open_panel(false);
+    spin(mtm, 0.5);
+    state("open", None);
+    go("1. onto the first picture", Some(true), path(row(1), MOVED));
+    go("2. onto the second one", Some(true), path(row(2), MOVED));
+    let across = NSPoint::new(in_side(60.0, 0.0).x, row(2).y);
+    go("3. straight into the preview", Some(true), path(across, MOVED));
+    go("4. onto its buttons", Some(true), path(in_side(30.0, 20.0), MOVED));
+    go("5. down and out", Some(false), path(NSPoint::new(here.get().x, away.y), MOVED));
+    path(below, MOVED);
+    go("6. onto the small picture", Some(true), [vec![Do::Mouse(MOVED, below)], path(picture(), MOVED)].concat());
+    go("7. out again", Some(false), path(below, MOVED));
+    path(away, MOVED);
+    go("8. back to the first row", Some(true), [vec![Do::Mouse(MOVED, away)], path(row(1), MOVED)].concat());
+    let at = here.get();
+    let mut menu = vec![Do::Mouse(3, at), Do::Wait(60), Do::Mouse(4, at), Do::Wait(700)];
+    menu.extend(path(away, MOVED));
+    menu.extend([Do::Wait(500), Do::Key(53), Do::Wait(100)]);
+    go("9. its menu, left open while the mouse goes away", Some(false), menu);
+    go("10. back again", Some(true), path(row(1), MOVED));
+    let at = here.get();
+    let mut drag = vec![Do::Mouse(1, at), Do::Wait(120)];
+    drag.extend(path(away, DRAGGED));
+    drag.extend([Do::Wait(1200), Do::Mouse(2, away), Do::Wait(50)]);
+    go("11. dragged away", Some(false), drag);
+    go("12. back once more", Some(true), path(row(1), MOVED));
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    spin(mtm, 0.9);
+    state("13. an arrow, with the mouse still", Some(false));
+    let near = NSPoint::new(here.get().x + 30.0, here.get().y);
+    go("14. the mouse moves a little", Some(true), path(near, MOVED));
+    app().close_panel();
+    REAL_MOUSE.store(false, std::sync::atomic::Ordering::Relaxed);
+    println!("REAL MOUSE: done");
 }

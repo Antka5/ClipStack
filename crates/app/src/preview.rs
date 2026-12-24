@@ -246,7 +246,11 @@ impl Preview {
             self.arrange(shown, g.from.towards(g.to, 1.0 - (1.0 - time).powi(3)));
             time == 1.0
         };
+        #[cfg(feature = "self-test")]
+        crate::selftest::trace("step", format!("{:?}", self.window.frame().size));
         if arrived {
+            #[cfg(feature = "self-test")]
+            crate::selftest::trace("arrived", format!("{:?}, at once {at_once}", self.window.frame().size));
             self.growth.take();
         }
     }
