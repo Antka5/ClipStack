@@ -4502,6 +4502,9 @@ fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
             empty();
             check!(format!("{how} empties the search"), typed().is_empty() && titles("") == all);
             point(1);
+            // One pressed before, that arrives late, does not make the pause shorter.
+            hit(code, none, -0.8, false);
+            hit(code, none, 0.9, false);
             (0..6).for_each(|_| tap(code));
             keep(code);
             check!(format!("{key} right after {how} deletes no clip"), titles("") == all && is("uno"));
