@@ -247,6 +247,7 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "你拷贝的项目已被移动、重新命名或删除。",
     update_not_installed: "更新未能安装",
     cannot_look: "Copylatch 无法检查更新",
+    check_connection: "请检查互联网连接，然后重试。",
     bad_answer: "GitHub 的响应无效。",
     not_genuine: "下载的文件不是正版 Copylatch 更新，因此已被删除。",
     cannot_replace: "macOS 不允许 Copylatch 替换自身。",

@@ -50,10 +50,10 @@ use objc2_app_kit::{
     NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageView,
-    NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
-    NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight, NSStringDrawing,
-    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel, NSPasteboard, NSPasteboardItem,
+    NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight,
+    NSStringDrawing, NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView,
+    NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
@@ -67,10 +67,11 @@ use objc2_foundation::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Memory promised in the README. Tests fail above these.
@@ -85,6 +86,9 @@ const MAX_READING_MB: f64 = 10.0;
 
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
+
+/// The last folder an update was downloaded to. macOS does not let anyone list them.
+pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 thread_local! {
     /// What the next processes that share something have to do.
@@ -187,6 +191,7 @@ pub fn run(mtm: MainThreadMarker) {
         menus(mtm);
         sharing(mtm, &board, &dir);
         replacing(&dir);
+        downloading(mtm, &dir);
         old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
@@ -1524,6 +1529,8 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     unsafe { std::env::set_var("COPYLATCH_FEED", "file:///nowhere.json") };
     u.check(true);
     check!("a failed check says so", wait(&|| !u.told.borrow().is_empty()) && window().is_none());
+    let expected = format!("{}\n{}", tr().cannot_look, tr().check_connection);
+    check!("and what to do, not what curl printed", *u.told.borrow() == expected);
     u.told.take();
     u.check(false);
     spin(mtm, 0.5);
@@ -1767,58 +1774,207 @@ fn share_menu(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("it leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
 }
 
-/// Swaps small made-up apps, signed on the spot.
-fn replacing(dir: &Path) {
-    let tool = |program: &str, args: &[&str]| {
-        std::process::Command::new(program).args(args).output().is_ok_and(|o| o.status.success())
-    };
-    let path = |p: &Path| p.to_string_lossy().into_owned();
-    let make = |at: &Path, id: &str, version: &str| {
-        let contents = at.join("Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleIdentifier</key><string>{id}</string>
-            <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
-        );
-        std::fs::write(contents.join("Info.plist"), plist).expect("plist");
-        assert!(tool("/usr/bin/codesign", &["--force", "--sign", "-", &path(at)]), "signing");
-    };
-    let version_of = |at: &Path| {
-        let plist = std::fs::read_to_string(at.join("Contents/Info.plist")).unwrap_or_default();
-        plist.contains("<string>2.0.0</string>")
-    };
+fn tool(program: &str, args: &[&OsStr]) -> bool {
+    std::process::Command::new(program).args(args).output().is_ok_and(|o| o.status.success())
+}
 
+/// A small made-up app, signed on the spot.
+fn make_app(at: &Path, id: &str, version: &str) {
+    let contents = at.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
+    std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleIdentifier</key><string>{id}</string>
+        <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
+    );
+    std::fs::write(contents.join("Info.plist"), plist).expect("plist");
+    let sign = ["--force", "--sign", "-"].map(OsStr::new);
+    assert!(tool("/usr/bin/codesign", &[&sign[..], &[at.as_os_str()]].concat()), "signing");
+}
+
+fn zip_app(app: &Path, zip: &Path) {
+    let pack = ["-c", "-k", "--keepParent"].map(OsStr::new);
+    assert!(tool("/usr/bin/ditto", &[&pack[..], &[app.as_os_str(), zip.as_os_str()]].concat()), "zip");
+}
+
+/// Whether a made-up app is the new one, and whole.
+fn is_two(at: &Path) -> bool {
+    let plist = std::fs::read_to_string(at.join("Contents/Info.plist")).unwrap_or_default();
+    plist.contains("<string>2.0.0</string>") && at.join("Contents/MacOS/Copylatch").exists()
+}
+
+/// Swaps made-up apps.
+fn replacing(dir: &Path) {
     let root = dir.join("updates");
     let installed = root.join("Applications/Copylatch.app");
-    make(&installed, "test.copylatch", "1.0.0");
+    make_app(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
     let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
+    let begin = Cell::new(true);
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
         let source = root.join(name).join("Copylatch.app");
-        make(&source, id, version);
+        make_app(&source, id, version);
         if damage {
             std::fs::write(source.join("Contents/MacOS/Copylatch"), "something else").expect("damage");
         }
         let zip = root.join(format!("{name}.zip"));
-        assert!(tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &path(&source), &path(&zip)]), "zip");
+        zip_app(&source, &zip);
         let work = update::work_dir(&installed).expect("work folder");
-        let done = update::replace(&zip, &work, two, &place);
+        let done = update::replace(&zip, &work, two, &place, &|| begin.get());
         let _ = std::fs::remove_dir_all(&work);
         done
     };
-    let untouched = || installed.exists() && !version_of(&installed);
+    let untouched = || installed.exists() && !is_two(&installed);
     check!("someone else's app is refused", attempt("other", "test.other", "2.0.0", false).is_err() && untouched());
     check!("a damaged app is refused", attempt("damaged", "test.copylatch", "2.0.0", true).is_err() && untouched());
     check!(
         "an unexpected version is refused",
         attempt("old", "test.copylatch", "0.9.0", false).is_err() && untouched()
     );
+    begin.set(false);
+    check!("so is any, once cancelled", attempt("late", "test.copylatch", "2.0.0", false).is_err() && untouched());
+    begin.set(true);
     check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
-    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/Copylatch").exists());
+    check!("and is complete", is_two(&installed));
+}
+
+/// A server on this Mac that answers once. It can then leave the line open, as a stalled
+/// one does, and says when the other side has hung up.
+fn serve(answer: Vec<u8>, stall: bool) -> (String, std::sync::mpsc::Receiver<()>) {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a server");
+    let url = format!("http://{}/Copylatch-2.0.0.zip", server.local_addr().expect("its address"));
+    let (send, gone) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut line, _)) = server.accept() else { return };
+        let (mut asked, mut some) = (Vec::new(), [0; 1024]);
+        while !asked.ends_with(b"\r\n\r\n") {
+            match line.read(&mut some) {
+                Ok(n) if n > 0 => asked.extend_from_slice(&some[..n]),
+                _ => return,
+            }
+        }
+        let _ = line.write_all(&answer);
+        while stall && line.read(&mut some).is_ok_and(|n| n > 0) {}
+        let _ = send.send(());
+    });
+    (url, gone)
+}
+
+/// Downloads made-up updates from this Mac, in all the ways it can end.
+fn downloading(mtm: MainThreadMarker, dir: &Path) {
+    use std::time::{Duration, Instant};
+    let root = dir.join("downloads");
+    let installed = root.join("Applications/Copylatch.app");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let zipped = |name: &str, id: &str| {
+        let (app, zip) = (root.join(name).join("Copylatch.app"), root.join(format!("{name}.zip")));
+        make_app(&app, id, "2.0.0");
+        zip_app(&app, &zip);
+        std::fs::read(zip).expect("zip")
+    };
+    let (good, other) = (zipped("good", "test.copylatch"), zipped("other", "test.other"));
+    let answer = |whole: &[u8], sent: usize| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", whole.len());
+        [head.as_bytes(), &whole[..sent]].concat()
+    };
+    // Large enough for `curl` to write what has come so far.
+    let large = format!("{} ", std::process::id()).repeat(50_000).into_bytes();
+    let half = || answer(&large, large.len() / 2);
+    let work = || WORK.lock().expect("a folder").clone();
+    let cleared = || work().is_some_and(|w| !w.exists());
+    let started = || work().is_some_and(|w| std::fs::metadata(w.join("update.zip")).is_ok_and(|m| m.len() > 0));
+
+    let u = app().updates();
+    let begin = |answer: Vec<u8>, stall: bool| {
+        let (url, gone) = serve(answer, stall);
+        let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place.clone()), true);
+        u.told.take();
+        WORK.lock().expect("a folder").take();
+        let window = u.window().expect("the update");
+        window.click(2);
+        (window, gone)
+    };
+    let waits = |what: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !what() && start.elapsed().as_secs() < 30 {
+            spin(mtm, 0.05);
+        }
+        what()
+    };
+    let untouched = || installed.exists() && !is_two(&installed);
+    let failures = [
+        ("a download cut short", half(), false, tr().check_connection),
+        ("a stalled download", half(), true, tr().check_connection),
+        ("a server that does not even answer", Vec::new(), true, tr().check_connection),
+        (
+            "a file that is not there",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+            false,
+            tr().bad_answer,
+        ),
+        ("an update signed by others", answer(&other, other.len()), false, tr().not_genuine),
+    ];
+    for (what, answer, stall, why) in failures {
+        let (window, _gone) = begin(answer, stall);
+        if stall {
+            let there = !window.cancel_button().isHiddenOrHasHiddenAncestor();
+            check!(format!("{what} can be cancelled"), there && window.cancel_button().isEnabled());
+        }
+        let start = Instant::now();
+        let said = waits(&|| !u.told.borrow().is_empty());
+        println!("     over after {:.1} s", start.elapsed().as_secs_f64());
+        check!(format!("{what} says why"), said && *u.told.borrow() == format!("{}\n{why}", tr().update_not_installed));
+        check!(format!("{what} leaves the app as it was"), untouched() && cleared());
+        let back = window.cancel_button().isHiddenOrHasHiddenAncestor() && u.window().is_some();
+        check!(format!("{what} can be tried again"), back);
+        window.click(1);
+        spin(mtm, 0.1);
+    }
+
+    let escape = |w: &NSWindow| {
+        let event = key_event(w, 53, "\u{1b}", NSEventModifierFlags::empty(), false);
+        event.is_some_and(|e| w.performKeyEquivalent(&e))
+    };
+    for how in ["Cancel", "the close button", "Escape"] {
+        let (window, gone) = begin(half(), true);
+        check!(format!("{how}: half a file is there"), waits(&started));
+        if HIDDEN.with(Cell::get) {
+            println!("skip: hidden windows are below all others");
+        } else {
+            check!("a busy window does not stay above the others", window.window().level() == NSNormalWindowLevel);
+        }
+        if how == "Cancel" {
+            // SAFETY: a click with no sender is allowed.
+            unsafe { window.cancel_button().performClick(None) };
+        } else if how == "Escape" {
+            escape(&window.window());
+        } else {
+            window.window().performClose(None);
+        }
+        check!(format!("{how} closes the window"), waits(&|| u.window().is_none()));
+        check!(format!("{how} ends the download"), gone.recv_timeout(Duration::from_secs(2)).is_ok());
+        check!(format!("{how} leaves nothing behind"), waits(&cleared) && untouched());
+        spin(mtm, 0.3);
+        check!(format!("{how} is no error"), u.told.borrow().is_empty());
+    }
+
+    let (window, _gone) = begin(answer(&good, good.len()), false);
+    check!("after a cancelled one, an update can be installed", waits(&|| is_two(&installed)));
+    let cancel = window.cancel_button();
+    check!("once the app is replaced it is too late to cancel", waits(&|| !cancel.isEnabled()) && !u.cancel());
+    let close = window.window().standardWindowButton(NSWindowButton::CloseButton);
+    check!("or to close the window", close.is_some_and(|b| !b.isEnabled()) && u.window().is_some());
+    check!("no error either", u.told.borrow().is_empty());
+    u.close();
+    spin(mtm, 0.1);
+    // In the real app the next one deletes it.
+    std::fs::remove_dir_all(work().expect("a folder")).expect("the old version");
 }
 
 /// Settings go to a file and come back, as they would on another Mac.

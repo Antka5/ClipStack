@@ -240,6 +240,7 @@ pub struct Strings {
     pub nothing_to_share_detail: &'static str,
     pub update_not_installed: &'static str,
     pub cannot_look: &'static str,
+    pub check_connection: &'static str,
     pub bad_answer: &'static str,
     pub not_genuine: &'static str,
     pub cannot_replace: &'static str,

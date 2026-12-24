@@ -249,6 +249,7 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Was du kopiert hast, wurde bewegt, umbenannt oder gelöscht.",
     update_not_installed: "Das Update wurde nicht installiert",
     cannot_look: "Copylatch konnte nicht nach Updates suchen",
+    check_connection: "Prüfe deine Internetverbindung und versuche es erneut.",
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",

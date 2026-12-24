@@ -82,7 +82,7 @@ The self-tests write down what would be said and never turn VoiceOver on. How it
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
 2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name.
 
-The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
+The section of `CHANGELOG.md` becomes the text of the update window, so write it for users: at most five points of at most 15 words, first what one can now do and last the fixes. Anything longer goes under a line `### Details`, where the window stops.
 
 Releases are signed with a self-signed certificate, kept in the `release` environment of the repository. It does not avoid the first-launch warning, which takes a paid Apple account, but it lets installed copies recognize a genuine update and macOS recognize the app after it. **Installed copies refuse updates signed with any other certificate**, so changing it means asking everyone to download the app again.
 
