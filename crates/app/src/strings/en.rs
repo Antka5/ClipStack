@@ -38,6 +38,8 @@ pub const STRINGS: Strings = Strings {
     key_plain: "plain text",
     key_pin: "pin",
     paused: "Paused: copies are not saved",
+    // In its place, while clips are being pasted one by one. Also over the menu bar icon.
+    still_to_paste: |n| format!("Still to paste: {n}"),
     pause: "Pause",
     resume: "Resume",
     // For how long to pause, in the menus, and then at the bottom of the panel.
@@ -83,6 +85,8 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
     delete_clips: |n| format!("Delete {n} clips"),
     delete_again: "Press ⌘⌫ again to delete them. This cannot be undone.",
+    // A button for them, also in their menu: from then on each ⌘V gives the next one.
+    one_by_one: "Paste one by one",
 
     // Right click on a clip. "Rename" is the word of the Finder. "Copy text" is for an
     // image with a text in it, and is a button of the preview too, next to "Save…".
@@ -107,6 +111,8 @@ pub const STRINGS: Strings = Strings {
     keep_editing: "Keep Editing",
 
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
+    // The first one is there while clips are being pasted one by one.
+    stop_one_by_one: "Stop pasting one by one",
     open_history: "Open history",
     clear_history: "Clear history…",
     about_copylatch: "About Copylatch",

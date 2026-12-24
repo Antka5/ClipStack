@@ -26,6 +26,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "sin formato",
     key_pin: "fijar",
     paused: "En pausa: las copias no se guardan",
+    still_to_paste: |n| format!("Quedan por pegar: {n}"),
     pause: "Pausa",
     resume: "Reanudar",
     for_next_copy: "Solo para la próxima copia",
@@ -64,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Juntos superan {size}: demasiado para una sola copia."),
     delete_clips: |n| format!("Eliminar {n} elementos"),
     delete_again: "Pulsa ⌘⌫ otra vez para eliminarlos. Esta acción no se puede deshacer.",
+    one_by_one: "Pegar uno por uno",
 
     paste: "Pegar",
     paste_plain: "Pegar sin formato",
@@ -83,6 +85,7 @@ pub const STRINGS: Strings = Strings {
     discard: "Descartar",
     keep_editing: "Seguir editando",
 
+    stop_one_by_one: "Dejar de pegar uno por uno",
     open_history: "Abrir historial",
     clear_history: "Borrar historial…",
     about_copylatch: "Acerca de Copylatch",

@@ -29,6 +29,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, es
 - **Correggi prima di incollare:** ⌘E apre un testo o un link in una piccola finestra. Lo modifichi, poi lo incolli o lo salvi al posto di quello vecchio.
 - **Testo nelle immagini.** La ricerca trova una schermata dal testo che contiene, e quel testo si può copiare. Lo legge macOS sul tuo Mac, e si può disattivare.
 - **Più elementi insieme.** Sceglili con ⌘-clic o con ⇧↑ ⇧↓ e incollali in una volta, nell'ordine in cui li hai scelti. Testi e link vanno uno sotto l'altro, immagini e file come se li avessi copiati insieme nel Finder. I due tipi non si mescolano.
+- **Oppure uno alla volta.** Sceglili e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare al pannello. Qui testi, immagini e file si possono mescolare. Un numero accanto all'icona nella barra dei menu dice quanti ne mancano.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
 - **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
 - **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.

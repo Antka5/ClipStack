@@ -26,6 +26,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "sem formatação",
     key_pin: "fixar",
     paused: "Em pausa: as cópias não são salvas",
+    still_to_paste: |n| format!("Ainda por colar: {n}"),
     pause: "Pausar",
     resume: "Retomar",
     for_next_copy: "Só para a próxima cópia",
@@ -64,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Juntos passam de {size}: é demais para uma só cópia."),
     delete_clips: |n| format!("Apagar {n} itens"),
     delete_again: "Pressione ⌘⌫ novamente para apagá-los. Esta ação não pode ser desfeita.",
+    one_by_one: "Colar um por um",
 
     paste: "Colar",
     paste_plain: "Colar sem formatação",
@@ -83,6 +85,7 @@ pub const STRINGS: Strings = Strings {
     discard: "Descartar",
     keep_editing: "Continuar",
 
+    stop_one_by_one: "Parar de colar um por um",
     open_history: "Abrir histórico",
     clear_history: "Limpar histórico…",
     about_copylatch: "Sobre o Copylatch",

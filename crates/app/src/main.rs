@@ -9,6 +9,7 @@ mod panel;
 mod pasteboard;
 mod prefs;
 mod preview;
+mod queue;
 mod reader;
 #[cfg(feature = "self-test")]
 mod selftest;

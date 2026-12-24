@@ -4,10 +4,11 @@ use crate::editor::{self, Editor};
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
+use crate::queue::Queue;
 use crate::reader::Reader;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
-use crate::system::{self, RegisteredHotkey};
+use crate::system::{self, Moment, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
 use copylatch_core::classify::is_image;
@@ -21,14 +22,14 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
-    NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
-    NSWorkspaceDidActivateApplicationNotification,
+    NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSCellImagePosition, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication,
+    NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace,
+    NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol,
+    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -38,6 +39,7 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 const CHECK_EVERY: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
@@ -87,6 +89,11 @@ pub struct Ivars {
     reader: Reader,
     prepared: (Sender<Prepared>, Receiver<Prepared>),
     pending: Cell<u32>,
+    queue: Queue,
+    /// Since when the app in front is there.
+    in_front: Cell<Moment>,
+    /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
+    pressed: Cell<Option<(u32, Instant)>>,
     purged: Cell<i64>,
     asked: Cell<bool>,
     pastes: Cell<u32>,
@@ -109,7 +116,8 @@ define_class!(
             self.resume_if_due();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS {
+            // The oldest clips may be waiting to be pasted one by one.
+            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && self.ivars().queue.left() == 0 {
                 self.purge();
             }
             self.ivars().updates.check_if_due();
@@ -119,6 +127,7 @@ define_class!(
         /// Attributes a copy made just before switching apps to the right one.
         #[unsafe(method(appActivated:))]
         fn app_activated(&self, note: &NSNotification) {
+            self.ivars().in_front.set(Moment::now());
             let previous = self.ivars().front.borrow().clone();
             self.check_pasteboard(previous);
             // SAFETY: the notification carries the application under this key.
@@ -180,7 +189,17 @@ define_class!(
         }
 
         #[unsafe(method(pressPaste:))]
-        fn press_paste(&self, _: Option<&AnyObject>) { system::press_paste() }
+        fn press_paste(&self, _: Option<&AnyObject>) {
+            self.ivars().pressed.set(Some((1, Instant::now())));
+            system::press_paste();
+        }
+
+        #[unsafe(method(stopPasting:))]
+        fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
+
+        /// Nobody will be there to keep a promise.
+        #[unsafe(method(leaving:))]
+        fn leaving(&self, _: &NSNotification) { self.ivars().queue.stop() }
 
         #[unsafe(method(reap:))]
         fn reap(&self, _: Option<&AnyObject>) {
@@ -305,6 +324,9 @@ impl App {
             reader: Reader::new(),
             prepared: channel(),
             pending: Cell::new(0),
+            queue: Queue::default(),
+            in_front: Cell::new(Moment::now()),
+            pressed: Cell::new(None),
             purged: Cell::new(0),
             asked: Cell::new(false),
             pastes: Cell::new(0),
@@ -361,6 +383,12 @@ impl App {
             // Lets macOS group our wake-ups with others and save energy.
             timer.setTolerance(CHECK_EVERY / 5.0);
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(leaving:),
+                Some(NSApplicationWillTerminateNotification),
+                None,
+            );
         }
     }
 
@@ -368,6 +396,7 @@ impl App {
 
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
+        v.queue.check();
         let count = v.board.changeCount();
         let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
@@ -563,9 +592,7 @@ impl App {
 
     fn put(&self, reps: &[Representation], plain: bool, ids: &[i64], paste: bool) {
         let v = self.ivars();
-        let written = pasteboard::write(&v.board, reps, plain);
-        // Our own copy is not a new one.
-        v.seen.set(v.board.changeCount());
+        let written = self.write(reps, plain);
         check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
         self.close_panel();
         // The panel is gone either way: only a copy that worked is confirmed, and once
@@ -625,9 +652,7 @@ impl App {
     pub fn use_text(&self, id: i64, text: &str) {
         let v = self.ivars();
         let Some((capture, kind)) = self.changed(id, text) else { return };
-        pasteboard::write(&v.board, &capture.reps, false);
-        // Our own copy is not a new one.
-        v.seen.set(v.board.changeCount());
+        self.write(&capture.reps, false);
         if !self.paused() {
             self.keep(&capture, kind, None, system::now());
         }
@@ -653,14 +678,22 @@ impl App {
         let v = self.ivars();
         let Some(text) = check("cannot read a clip", v.store.borrow().image_text(id)).flatten() else { return };
         let text = Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() };
-        let written = pasteboard::write(&v.board, &[text], true);
-        // Our own copy is not a new one.
-        v.seen.set(v.board.changeCount());
+        let written = self.write(&[text], true);
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
         self.close_panel();
         if written {
             self.signal(id);
         }
+    }
+
+    /// False if macOS did not take the contents.
+    fn write(&self, reps: &[Representation], plain: bool) -> bool {
+        let v = self.ivars();
+        let written = pasteboard::write(&v.board, reps, plain);
+        // Our own copy is not a new one.
+        v.seen.set(v.board.changeCount());
+        v.queue.end();
+        written
     }
 
     pub fn sum(&self, ids: &[i64]) -> Sum {
@@ -731,6 +764,7 @@ impl App {
     }
 
     pub fn delete(&self, ids: &[i64]) {
+        self.ivars().queue.forget(ids);
         check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
         let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
         self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
@@ -739,6 +773,7 @@ impl App {
 
     /// Empties the history, keeping what is pinned.
     pub fn clear(&self) {
+        self.ivars().queue.stop();
         check("cannot clear the history", self.ivars().store.borrow().clear());
         self.remove_dragged(|_| true);
     }
@@ -807,6 +842,91 @@ impl App {
         let images = reps.iter().filter(|r| is_image(&r.uti)).enumerate();
         let dir = self.drag_dir().join(id.to_string());
         images.filter_map(|(n, r)| check("cannot write a picture", export(&dir, first + n, r))).collect()
+    }
+
+    // MARK: One by one
+
+    /// The other way to use several clips, whatever they are. The first goes like any
+    /// other, and each time one is pasted the next takes its place on the pasteboard.
+    pub fn use_in_turn(&self, ids: &[i64], plain: bool, paste: bool) -> bool {
+        let v = self.ivars();
+        if let [id] = ids {
+            self.use_clip(*id, plain, paste);
+            return true;
+        }
+        self.close_panel();
+        v.queue.start(ids, plain);
+        // Once, like several clips together: the others come when they are pasted.
+        if let Some(id) = ids.first().filter(|_| v.queue.left() > 0) {
+            self.signal(*id);
+        }
+        if paste && v.settings.borrow().paste_directly {
+            self.paste();
+        }
+        true
+    }
+
+    pub fn queue(&self) -> &Queue {
+        &self.ivars().queue
+    }
+
+    pub fn board(&self) -> &NSPasteboard {
+        &self.ivars().board
+    }
+
+    /// What a clip puts on the pasteboard. Nothing if it was deleted.
+    pub fn contents(&self, id: i64) -> Vec<Representation> {
+        let reps = check("cannot read a clip", self.store().representations(id)).unwrap_or_default();
+        pasteboard::without_lost_file(reps)
+    }
+
+    /// The pasteboard has a clip of the queue.
+    pub fn wrote(&self, count: isize) {
+        self.ivars().seen.set(count);
+        self.ivars().pressed.set(None);
+    }
+
+    /// The same clip, but no longer for the time of a paste.
+    pub fn put_for_good(&self, id: i64, plain: bool) {
+        self.write(&self.contents(id), plain);
+    }
+
+    /// How many pastes the app that asks for a clip has to do. None if it is only looking.
+    pub fn pastes_due(&self, since: Moment) -> u32 {
+        let v = self.ivars();
+        match v.pressed.get() {
+            // Where nothing can be pasted, ⌘V does nothing. Later it does not count any more.
+            Some((times, when)) if when.elapsed().as_secs_f64() < 1.0 => times,
+            _ if v.live => system::pastes(since, v.in_front.get()),
+            _ => 0,
+        }
+    }
+
+    /// Whether an app that was behind then may still be: nobody has gone to another one, or
+    /// opened a menu, for which some apps have a look.
+    pub fn still_behind(&self, since: Moment) -> bool {
+        let v = self.ivars();
+        v.in_front.get().ago() > since.ago() && !(v.live && system::menu_opened(since))
+    }
+
+    pub fn pasted(&self, id: i64) {
+        check("cannot update a clip", self.store().touch(id, system::now()));
+        self.with_panel(Panel::reload);
+    }
+
+    pub fn queue_changed(&self) {
+        self.draw_icon(false);
+        self.with_panel(Panel::update_footer);
+        if self.ivars().queue.left() == 0 {
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.0) };
+        }
+    }
+
+    /// How many clips are still to be pasted one by one, if any.
+    pub fn still_to_paste(&self) -> Option<String> {
+        let left = self.ivars().queue.left();
+        (left > 0).then(|| (tr().still_to_paste)(left as u64))
     }
 
     // MARK: Settings
@@ -1002,9 +1122,18 @@ impl App {
     fn draw_icon(&self, active: bool) {
         if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
             b.setImage(Some(&views::menu_icon(active)));
+            // How many clips are still to be pasted, next to the icon.
+            let left = self.ivars().queue.left();
+            b.setTitle(&NSString::from_str(&if left > 0 { left.to_string() } else { String::new() }));
+            b.setImagePosition(if left > 0 {
+                NSCellImagePosition::ImageLeading
+            } else {
+                NSCellImagePosition::ImageOnly
+            });
             let paused = self.paused_text();
             b.setAppearsDisabled(paused.is_some());
-            let tip = paused.map_or("Copylatch".into(), |p| format!("Copylatch\n{p}"));
+            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), paused];
+            let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
             b.setToolTip(Some(&NSString::from_str(&tip)));
         }
     }
@@ -1012,6 +1141,10 @@ impl App {
     /// The menu of the icon. It ends like the one in the panel.
     pub fn icon_menu(&self) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
+        if self.ivars().queue.left() > 0 {
+            self.add_item(&menu, tr().stop_one_by_one, "stop.circle", sel!(stopPasting:));
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        }
         self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
         if self.paused() {
             self.add_item(&menu, tr().resume, "play.circle", sel!(resume:));
@@ -1115,6 +1248,12 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn prefs(&self) -> Option<Retained<Prefs>> {
         self.ivars().prefs.borrow().clone()
+    }
+
+    /// Whether whoever asks for the pasteboard is pasting.
+    #[cfg(feature = "self-test")]
+    pub fn set_pressing(&self, times: u32) {
+        self.ivars().pressed.set((times > 0).then(|| (times, Instant::now())));
     }
 
     #[cfg(feature = "self-test")]

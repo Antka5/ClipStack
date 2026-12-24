@@ -26,6 +26,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "zonder opmaak",
     key_pin: "zet vast",
     paused: "Gepauzeerd: kopieën worden niet bewaard",
+    still_to_paste: |n| format!("Nog te plakken: {n}"),
     pause: "Pauzeer",
     resume: "Hervat",
     for_next_copy: "Alleen voor de volgende kopie",
@@ -64,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Samen zijn ze groter dan {size}: te veel voor één kopie."),
     delete_clips: |n| format!("Verwijder {n} onderdelen"),
     delete_again: "Druk nogmaals op ⌘⌫ om ze te verwijderen. Dit kan niet ongedaan worden gemaakt.",
+    one_by_one: "Plak een voor een",
 
     paste: "Plak",
     paste_plain: "Plak zonder opmaak",
@@ -83,6 +85,7 @@ pub const STRINGS: Strings = Strings {
     discard: "Niet bewaren",
     keep_editing: "Ga door",
 
+    stop_one_by_one: "Stop met een voor een plakken",
     open_history: "Open geschiedenis",
     clear_history: "Wis geschiedenis…",
     about_copylatch: "Over Copylatch",

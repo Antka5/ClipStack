@@ -26,6 +26,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "書式なし",
     key_pin: "固定",
     paused: "一時停止中: コピーは保存されません",
+    still_to_paste: |n| format!("残り{n}個をペースト"),
     pause: "一時停止",
     resume: "再開",
     for_next_copy: "次のコピーのみ",
@@ -64,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("合計が{size}を超えるため、一度にコピーできません。"),
     delete_clips: |n| format!("{n}項目を削除"),
     delete_again: "削除するには、もう一度⌘⌫を押してください。この操作は取り消せません。",
+    one_by_one: "順番にペースト",
 
     paste: "ペースト",
     paste_plain: "書式なしでペースト",
@@ -83,6 +85,7 @@ pub const STRINGS: Strings = Strings {
     discard: "破棄",
     keep_editing: "編集を続ける",
 
+    stop_one_by_one: "順番にペーストするのをやめる",
     open_history: "履歴を開く",
     clear_history: "履歴を消去…",
     about_copylatch: "Copylatchについて",

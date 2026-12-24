@@ -26,6 +26,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "纯文本",
     key_pin: "置顶",
     paused: "已暂停：不会存储拷贝的内容",
+    still_to_paste: |n| format!("还有 {n} 项待粘贴"),
     pause: "暂停",
     resume: "继续",
     for_next_copy: "仅下一次拷贝",
@@ -64,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("总大小超过 {size}，无法一次拷贝。"),
     delete_clips: |n| format!("删除 {n} 个项目"),
     delete_again: "再按一次 ⌘⌫ 即可删除。此操作无法撤销。",
+    one_by_one: "逐个粘贴",
 
     paste: "粘贴",
     paste_plain: "粘贴为纯文本",
@@ -83,6 +85,7 @@ pub const STRINGS: Strings = Strings {
     discard: "放弃",
     keep_editing: "继续编辑",
 
+    stop_one_by_one: "停止逐个粘贴",
     open_history: "打开历史记录",
     clear_history: "清除历史记录…",
     about_copylatch: "关于 Copylatch",
