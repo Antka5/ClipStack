@@ -1,0 +1,57 @@
+name: Compare memory
+
+# Copylatch and Maccy with the same made-up history, for docs/comparison.md. It starts by
+# hand, or when a branch whose name begins with "compare/" is pushed.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["compare/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.clips }} clips, ${{ matrix.images }} images, run ${{ matrix.run }}
+    runs-on: macos-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { clips: 200, images: 0, run: 1 }
+          - { clips: 999, images: 100, run: 1 }
+          - { clips: 999, images: 100, run: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/bundle.sh
+      - name: Get the latest Maccy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/maccy"
+          gh release download -R p0deje/Maccy -p '*.zip' -O "$RUNNER_TEMP/maccy.zip"
+          ditto -x -k "$RUNNER_TEMP/maccy.zip" "$RUNNER_TEMP/maccy"
+          codesign --verify --strict "$RUNNER_TEMP/maccy/Maccy.app"
+      - name: Compare
+        # Said in full, a failure before the pipe counts.
+        shell: bash
+        run: |
+          swiftc -O scripts/compare-memory.swift -o "$RUNNER_TEMP/compare-memory"
+          clang -fobjc-arc -framework AppKit scripts/retina-screen.m -o "$RUNNER_TEMP/retina-screen"
+          {
+            echo "macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string)"
+            for app in dist/Copylatch.app "$RUNNER_TEMP/maccy/Maccy.app"; do
+              echo "$(basename "$app" .app) $(defaults read "$(realpath "$app")/Contents/Info" CFBundleShortVersionString)"
+            done
+            "$RUNNER_TEMP/retina-screen" "$RUNNER_TEMP/compare-memory" dist/Copylatch.app "$RUNNER_TEMP/maccy/Maccy.app" \
+              ${{ matrix.clips }} ${{ matrix.images }} pictures
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # To see that both were really open.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.clips }}-${{ matrix.run }}
+          path: pictures
+          if-no-files-found: ignore
