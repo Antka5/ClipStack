@@ -3,9 +3,17 @@
 
 use crate::{Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, text};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
+use std::cell::Cell;
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const DAY_MS: i64 = 86_400_000;
+/// More than this between two checks of the limits, and the clock may be wrong.
+const LONGEST_GAP_MS: i64 = 30 * DAY_MS;
+/// How long a damaged history is kept.
+const DAMAGED_MS: i64 = 30 * DAY_MS;
 /// An image that could not be read this many times is left alone.
 const MAX_TRIES: u32 = 3;
 
@@ -66,6 +74,10 @@ CREATE TABLE texts(
 
 pub struct Store {
     db: Connection,
+    /// Since when the clock looks wrong.
+    jumped: Cell<Option<Instant>>,
+    /// Whether what was deleted may still be in the log, because somebody was reading.
+    log_left: Cell<bool>,
 }
 
 /// Small preview made when the image was copied.
@@ -140,6 +152,12 @@ pub struct Keep {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
+        // Only for the user, also in a copy of the folder. SQLite gives the same
+        // permissions to the files it adds.
+        let _ = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        for (_, file) in beside(path, ".") {
+            let _ = std::fs::set_permissions(file, Permissions::from_mode(0o600));
+        }
         Store::prepare(Connection::open(path)?)
     }
 
@@ -173,6 +191,7 @@ impl Store {
             "PRAGMA auto_vacuum = INCREMENTAL;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA checkpoint_fullfsync = ON;
              PRAGMA foreign_keys = ON;
              PRAGMA secure_delete = ON;
              PRAGMA cache_size = -1024;
@@ -180,7 +199,7 @@ impl Store {
         )?;
         upgrade(&mut db)?;
         db.set_prepared_statement_cache_capacity(12);
-        Ok(Store { db })
+        Ok(Store { db, jumped: Cell::new(None), log_left: Cell::new(false) })
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
@@ -189,7 +208,7 @@ impl Store {
     pub fn insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
-        let tx = self.db.transaction()?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old: Option<i64> =
             tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
         let id = match old {
@@ -253,7 +272,7 @@ impl Store {
     pub fn rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
-        let tx = self.db.transaction()?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another clip with that same text leaves its pin and its name, and goes.
         tx.execute(
             "UPDATE clips SET pin = COALESCE(clips.pin, twin.pin), name = COALESCE(clips.name, twin.name),
@@ -540,16 +559,49 @@ impl Store {
         tx.commit()
     }
 
-    /// Empties the history, keeping what is pinned.
+    /// Empties the history, keeping what is pinned. Damaged histories go too.
     pub fn clear(&self) -> Result<usize> {
+        // First, and whatever happens to the rest: it works also with a full disk.
+        let damaged = self.delete_damaged(i64::MAX);
         let n = self.db.execute("DELETE FROM clips WHERE pin IS NULL", [])?;
         self.reclaim()?;
-        Ok(n)
+        damaged.map(|()| n)
     }
 
-    /// Applies the limits and returns how many clips were removed.
-    pub fn enforce(&self, r: &Retention, now: i64) -> Result<usize> {
+    /// Deletes the histories set aside before a moment, with their `-wal` and `-shm`.
+    fn delete_damaged(&self, before: i64) -> Result<()> {
+        let mut failed = None;
+        for (name, file) in beside(Path::new(self.db.path().unwrap_or_default()), ".damaged-") {
+            let at = name.split('.').next().and_then(|at| at.parse::<i64>().ok());
+            if at.is_some_and(|at| at < before) {
+                failed = failed.or(std::fs::remove_file(file).err());
+            }
+        }
+        let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_DELETE);
+        failed.map_or(Ok(()), |e| Err(rusqlite::Error::SqliteFailure(code, Some(e.to_string()))))
+    }
+
+    /// Whether to believe the clock when it says that something is old. After a jump,
+    /// only once the app has been in use for an hour: until then the last check stays
+    /// the one before the jump, so a clock that is put right is believed at once, and
+    /// opening the app again starts the hour over.
+    fn trusts_clock(&self, now: i64, at: Instant) -> Result<bool> {
+        let last: Option<i64> = self
+            .db
+            .query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_limits_check'", [], |r| r.get(0))
+            .optional()?;
+        let usual = last.is_none_or(|last| (0..=LONGEST_GAP_MS).contains(&now.saturating_sub(last)));
+        let since = self.jumped.get().unwrap_or(at);
+        let trusted = usual || at.duration_since(since) >= Duration::from_secs(3600);
+        self.jumped.set((!trusted).then_some(since));
+        Ok(trusted)
+    }
+
+    /// Applies the limits and returns how many clips were removed. `at` is the same
+    /// moment as `now`, for a clock that nobody can change.
+    pub fn enforce(&self, r: &Retention, now: i64, at: Instant) -> Result<usize> {
         let mut n = 0;
+        let trusted = self.trusts_clock(now, at)?;
         let ages = [
             (Kind::Text, r.text_days),
             (Kind::Link, r.text_days),
@@ -557,7 +609,7 @@ impl Store {
             (Kind::File, r.file_days),
         ];
         for (kind, days) in ages {
-            if let Some(d) = days {
+            if let Some(d) = days.filter(|_| trusted) {
                 n += self.db.execute(
                     "DELETE FROM clips WHERE pin IS NULL AND kind = ?1 AND last_at < ?2",
                     [kind as i64, now - i64::from(d) * DAY_MS],
@@ -575,6 +627,15 @@ impl Store {
         }
         if n > 0 {
             self.reclaim()?;
+        } else {
+            self.empty_log_left()?;
+        }
+        if trusted {
+            self.db.execute(
+                "INSERT INTO settings VALUES('last_limits_check', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                [now.to_string()],
+            )?;
+            self.delete_damaged(now - DAMAGED_MS)?;
         }
         Ok(n)
     }
@@ -596,7 +657,7 @@ impl Store {
     }
 
     pub fn save_settings(&mut self, s: &Settings) -> Result<()> {
-        let tx = self.db.transaction()?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (k, v) in s.to_pairs() {
             tx.execute("INSERT INTO settings VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", [k, &v])?;
         }
@@ -642,6 +703,7 @@ impl Store {
     /// Hands SQLite's caches back. Called when the panel closes.
     pub fn release_memory(&self) {
         self.db.flush_prepared_statement_cache();
+        let _ = self.empty_log_left();
         let _ = self.db.execute_batch("PRAGMA shrink_memory");
     }
 
@@ -652,8 +714,31 @@ impl Store {
         let mut rows = st.query([])?;
         while rows.next()?.is_some() {}
         drop(rows);
-        self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).optional().map(drop)
+        self.log_left.set(true);
+        self.empty_log_left()
     }
+
+    /// Empties the log, if a deletion left something in it. When somebody else is using
+    /// the history it does not wait: the next call tries again.
+    fn empty_log_left(&self) -> Result<()> {
+        if !self.log_left.get() {
+            return Ok(());
+        }
+        self.db.busy_timeout(Duration::ZERO)?;
+        let busy = self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
+        self.db.busy_timeout(Duration::from_secs(5))?;
+        self.log_left.set(busy?);
+        Ok(())
+    }
+}
+
+/// The files next to a history that have its name followed by `start`, and what comes
+/// after that.
+fn beside(history: &Path, start: &str) -> Vec<(String, PathBuf)> {
+    let (Some(dir), Some(name)) = (history.parent(), history.file_stem()) else { return Vec::new() };
+    let start = format!("{}{start}", name.to_string_lossy());
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files.filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(&start)?.to_string(), f.path()))).collect()
 }
 
 /// Writes the contents of a clip.
@@ -679,4 +764,15 @@ fn upgrade(db: &mut Connection) -> Result<()> {
     }
     tx.pragma_update(None, "user_version", STEPS.len() as u32)?;
     tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_waits_for_the_disk() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.db.query_row("PRAGMA checkpoint_fullfsync", [], |r| r.get::<_, i64>(0)), Ok(1));
+    }
 }

@@ -517,7 +517,7 @@ impl App {
         let now = system::now();
         self.ivars().purged.set(now);
         let limits = Retention::from(&*self.ivars().settings.borrow());
-        check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
+        check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now, Instant::now()));
         // Files made for the other apps are only needed for a moment. Those on the
         // pasteboard may be pasted at any time.
         let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());

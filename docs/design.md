@@ -10,7 +10,13 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Rust with AppKit, through [`objc2`](https://github.com/madsmtm/objc2).** The interface uses the system's own controls, already loaded by macOS. A web view would add whole processes, and a custom renderer would lose the native look. The price is that AppKit code is wordier than in Swift.
 
-**SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk.
+**SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk. If somebody else is reading at that moment, what was deleted stays in SQLite's log: nobody waits, and it is emptied when the panel closes or at the next check of the limits.
+
+**A clock can be wrong.** After a flat battery, or in a virtual machine, a date years ahead would make every clip too old, and there is no way back. So the settings keep the time of the last check of the limits. If it is in the future, or more than 30 days ago, limits by age wait for an hour of use, counted by a clock that nobody can set. If the date is put right meanwhile, nothing was lost. After a month of holiday, old clips stay an hour longer. The limit on space does not wait.
+
+**A damaged history is kept for 30 days.** It is set aside, because something may still be recovered from it. But it is full of clips, so clearing the history deletes it as well. All the files of the history can be read only by the user, whatever happens to the folder around them.
+
+**What is written is on the disk.** macOS may leave a write in the memory of the disk, and a power cut while SQLite moves its log into the history could damage it. `checkpoint_fullfsync` waits for the disk itself: a few milliseconds, at a deletion and every few MB of copies.
 
 **The history is upgraded where it is.** Each version of it adds a step to the one before, and the missing steps run together when the app opens: either all of them are done, or nothing has changed. They only add things that older versions of the app do not look at, so one can go back to them and lose nothing. The name of a clip has columns of its own for this reason, and because the text for the search is written again when the contents change.
 
