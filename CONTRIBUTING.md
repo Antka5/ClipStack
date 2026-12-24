@@ -11,6 +11,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
 | `crates/app/src/prefs.rs` | Settings window |
+| `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
 | `crates/app/src/sounds.rs` | The sounds of a copy, made by `scripts/make-sounds.py` |

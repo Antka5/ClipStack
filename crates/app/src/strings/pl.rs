@@ -109,6 +109,12 @@ pub const STRINGS: Strings = Strings {
     startup: "Uruchamianie",
     open_at_login: "Otwieraj podczas logowania",
     change_refused: "macOS odrzucił zmianę",
+    settings: "Ustawienia",
+    export: "Eksportuj…",
+    import: "Importuj…",
+    import_note: "Ustawienia z pliku zastąpią obecne. Nowe limity historii zaczną działać po kilku minutach.",
+    not_settings: "Ten plik nie zawiera ustawień Copylatch",
+    settings_not_exported: "Ustawienia nie zostały wyeksportowane",
     sounds: SoundNames {
         modern: "Nowoczesne",
         natural: "Naturalne",

@@ -10,6 +10,7 @@ mod prefs;
 mod preview;
 #[cfg(feature = "self-test")]
 mod selftest;
+mod settings_file;
 mod sounds;
 mod strings;
 mod system;

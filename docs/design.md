@@ -44,6 +44,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Languages are part of the code, and macOS keeps the choice.** Each language is a constant with the same fields, so a missing text is a compile error and no file is read at launch. The choice is saved as `AppleLanguages` in the preferences of the app, where System Settings puts the language of a single app: the two always agree, and from the next launch dates and the system's own dialogs follow too. The texts of Copylatch change right away, because its windows are built every time they open.
 
+**An imported file changes only what it says.** The file holds the same pairs of names and values that are kept next to the history, plus the language and opening at login, which macOS keeps for the app. When something is missing, unknown or damaged, that setting stays as it is, so files from older and newer versions work too. Limits and shortcuts are taken only if the settings window could have chosen them: a limit of two days, which is in no menu, would delete clips while the window shows something else, and a shortcut without modifiers would stop a letter from being typed. The last check for updates and the skipped version stay out, because they are about one copy of the app.
+
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested. Some apps add the marker a moment after the contents, so the list is checked again after reading, before anything is stored.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.
