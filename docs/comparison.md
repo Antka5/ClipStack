@@ -1,6 +1,6 @@
-# Copylatch and Maccy
+# Copylatch, Maccy and Spotlight
 
-[Maccy](https://github.com/p0deje/Maccy) is an excellent app, and the one that inspired Copylatch. This page is for people choosing between the two.
+[Maccy](https://github.com/p0deje/Maccy) is an excellent app, and the one that inspired Copylatch. Since version 26, macOS has a clipboard history too. This page is for people choosing between the three.
 
 ## Memory
 
@@ -15,7 +15,7 @@
 | Window open | 37 MB | 78 MB |
 | Closed again, after 10 openings | 35 MB | 80 MB |
 
-Measured on 23 December 2026 with Copylatch 0.1.2, then called ClipStack, and Maccy 2.8.0, on an M3 Pro with macOS 27.3. Lower is better.
+**These numbers are of version 0.1.2 of Copylatch**, then called ClipStack, and of Maccy 2.8.0. They were measured on 23 December 2026 on an M3 Pro with macOS 27.3. Lower is better.
 
 ### How it was measured
 
@@ -25,16 +25,42 @@ Measured on 23 December 2026 with Copylatch 0.1.2, then called ClipStack, and Ma
 - **Default settings**, except for the size of Maccy's history. Both apps were started once before measuring, so that any one-time work was done.
 - Both were copies signed again under another name, so that they could run next to the real ones with a history of their own. Maccy's copy ran without the sandbox. Nothing else was changed.
 
-"Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while Copylatch never went over 41 MB. Copylatch's numbers are a little higher than in the [README](../README.md#memory), which comes from a different test.
+"Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while Copylatch never went over 41 MB.
 
 Memory varies by a few MB from one run to the next, and with other Macs, screens and histories. If you get different results, please [open an issue](https://github.com/Antka5/Copylatch/issues).
+
+The workflow [Compare memory](../.github/workflows/compare-memory.yml) does the same on GitHub with the latest Maccy, and [one script](../scripts/compare-memory.swift) has all the steps. The next measurements will come from there, so that anyone can repeat them.
 
 ### Why they differ
 
 Maccy loads the whole history when it starts and keeps it in memory. Copylatch keeps it on disk and reads a clip when its row appears. [design.md](design.md) has the details.
 
+### Copylatch alone
+
+These are only of Copylatch, on an M3 Pro with macOS 27.3. The history holds 1,000 clips, 100 of them 2560 × 1440 images.
+
+| | |
+| --- | ---: |
+| Running, panel never opened | 15 MB |
+| Panel open | 33 MB |
+| Panel closed, after 10 to 40 openings | 26-30 MB |
+
+Every pull request repeats this test. It fails if memory grows from one opening to the next.
+
+- **A longer history takes hardly any more.** With 1,000 texts, version 0.5.2 was at 36 MB after a lot of use, with the panel closed again. With 100,000 it was at 43.
+- **Right after a very large copy it takes much more, for a while:** 267 MB after a text of 90 MB. We did not measure Maccy in that case.
+- **The text in images is read by another process**, which lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
+
+## The history in Spotlight
+
+It is already on your Mac, from macOS 26 on: [press ⌘Space, then ⌘4](https://support.apple.com/guide/mac-help/search-your-clipboard-history-mchl40d5b86b/mac). It keeps texts, links, images and files, and you can search them. Since macOS 26.1 it keeps them [for 30 minutes, 8 hours or 7 days](https://www.macrumors.com/2025/11/04/more-spotlight-clipboard-settings-macos-26-1/), and then they are gone. We did not measure its memory: it is a part of Spotlight, not an app of its own.
+
 ## Which one to choose
 
-**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also searches with regular expressions and has actions for the Shortcuts app, and Copylatch does neither yet. Maccy speaks more than 30 languages, Copylatch ten.
+**Choose Spotlight** if you only need what you copied today or this week. There is nothing to install.
 
-**Choose Copylatch** if you want the lightest one, or a history with no fixed number of clips. It also shows the website a copy came from, when the browser provides it, filters by type and by app, and can keep text, images and files for different lengths of time.
+Maccy and Copylatch both find an image by the text in it.
+
+**Choose Maccy** if you want an app that many people have used for years, notarized by Apple and installable with Homebrew. It also searches with regular expressions and has actions for the Shortcuts app, and Copylatch does neither. Maccy speaks more than 30 languages, Copylatch ten.
+
+**Choose Copylatch** if you want less memory in use than with Maccy, or a history with no fixed number of clips. It also pastes several clips one by one, shows the website a copy came from, when the browser provides it, filters by type and by app, and can keep text, images and files for different lengths of time.

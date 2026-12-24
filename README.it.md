@@ -1,59 +1,43 @@
 <div align="center">
   <img src="assets/icon.png" width="112" alt="">
   <h1>Copylatch</h1>
-  <p>Un gestore di appunti leggero e nativo per la barra dei menu del Mac.</p>
-  <p><a href="README.md">English</a> · <a href="https://github.com/Antka5/Copylatch/releases/latest">Scarica</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+  <p><b>La cronologia degli appunti sta sul disco, non in memoria.</b><br>Mille copie restano leggere, e una schermata si trova dalle parole che contiene.</p>
+  <p><a href="https://github.com/Antka5/Copylatch/releases/latest"><b>Scarica</b></a> · Gratuita · Da macOS 14 in poi · <a href="README.md">English</a></p>
 </div>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="800" alt="Copylatch si apre con una scorciatoia: un'immagine viene scelta e incollata in una nota, poi si cerca un testo e si incolla anche quello">
+  <img src="docs/images/demo.gif" width="800" alt="Scrivendo «platform» Copylatch trova l'immagine di un biglietto del treno, che viene incollata in una nota. Poi tre elementi vengono scelti insieme e incollati uno alla volta in un modulo">
 </p>
 
-Copylatch ricorda quello che copi e te lo ridà con una scorciatoia. È scritto in Rust con l'interfaccia nativa del Mac e segue una regola: **la cronologia sta sul disco, non in memoria**. Con 1.000 elementi salvati occupa circa 15 MB di RAM; [Maccy](https://github.com/p0deje/Maccy), con la stessa cronologia, 61 MB. Qui trovi [come sono stati confrontati e quando conviene Maccy](docs/comparison.md), in inglese.
+Premi ⇧⌘C, trova quello che hai copiato, incollalo.
 
-Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, esci da ClipStack, eliminala da Applicazioni e [installa Copylatch](#installazione): cronologia e impostazioni restano.
+- **Leggera.** Con 999 elementi, 100 dei quali immagini, la versione 0.1.2 occupava circa 35 MB dopo un uso normale, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 ne occupava 80. Da 1.000 testi a 100.000, la 0.5.2 ne occupava circa 7 in più. [Come sono state misurate, e quando conviene Maccy](docs/comparison.md), in inglese.
+- **Trova le schermate dalle parole che contengono.** Le legge macOS, sul tuo Mac.
+- **Incolla uno alla volta.** Scegli più elementi e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare all'elenco.
+- **Non chiede permessi**, a meno che tu non voglia farle premere ⌘V al posto tuo.
+- **Privata.** Nessun account, nessuna statistica. Le password non vengono salvate quando l'app da cui le copi le segna come riservate, ma le estensioni dei browser spesso non lo fanno. La cronologia non è cifrata. [Di più sulla privacy](#privacy).
+- **Nativa.** Rust e AppKit, nessuna pagina web al suo interno. Dieci lingue, e VoiceOver.
 
-## Cosa fa
+> [!NOTE]
+> **La prima volta che la apri, macOS blocca Copylatch**, perché non è autenticata da Apple. Serve un abbonamento a pagamento, che questo progetto gratuito non ha. [Come aprirla](#installazione).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="746" alt="Il pannello di Copylatch con l'anteprima di un'immagine copiata">
-</picture>
-
-- **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
-- **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.
-- **Cerca per giorno:** la lente ha un menu con oggi, ieri, gli ultimi 7 e gli ultimi 30 giorni. Puoi anche scrivere una data, come `data:24/12`, e aggiungere altre parole.
-- **Cerca** ignorando maiuscole e accenti: le parole trovate sono evidenziate.
-- **Dà un nome alle cose.** Con ⌘R un elemento diventa «IBAN» o «Indirizzo ufficio», e la lista lo mostra al posto delle prime parole. La ricerca trova sia il nome sia il contenuto, e ciò che incolli non cambia.
-- **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
-- **Correggi prima di incollare:** ⌘E apre un testo o un link in una piccola finestra. Lo modifichi, poi lo incolli o lo salvi al posto di quello vecchio.
-- **Testo nelle immagini.** La ricerca trova una schermata dal testo che contiene, e quel testo si può copiare. Lo legge macOS sul tuo Mac, e si può disattivare.
-- **Più elementi insieme.** Sceglili con ⌘-clic o con ⇧↑ ⇧↓ e incollali in una volta, nell'ordine in cui li hai scelti. Testi e link vanno uno sotto l'altro, immagini e file come se li avessi copiati insieme nel Finder. I due tipi non si mescolano.
-- **Oppure uno alla volta.** Sceglili e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare al pannello. Qui testi, immagini e file si possono mescolare. Un numero accanto all'icona nella barra dei menu dice quanti ne mancano.
-- **Colori.** Il codice di un colore, come `#FF8800`, mostra il suo colore nell'elenco, e più grande nell'anteprima.
-- **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
-- **Condivisione** con AirDrop, Messaggi, Mail e le altre app del menu di condivisione del Mac: fai clic destro su un elemento e scegli **Condividi…**
-- **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù.
-- **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
-- **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.
-- **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
-- **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
-- **Non disturba:** l'icona lampeggia a ogni copia, anche quando ne riprendi una vecchia. Suono e notifiche ci sono, ma partono spenti. Se ti piacciono i suoni, ne scegli uno da un menu, moderno o naturale, sempre breve.
-- **VoiceOver.** Le frecce leggono ogni elemento, una ricerca dice quanti ce ne sono e ogni riga offre quello che ci puoi fare.
-- **Dieci lingue:** italiano, inglese, tedesco, spagnolo, francese, portoghese brasiliano, olandese, polacco, giapponese e cinese semplificato. Copylatch segue quella del Mac, oppure la scegli nelle impostazioni.
-- **Impostazioni da portare con te.** Le esporti in un file e le importi di nuovo, su questo Mac o su un altro.
-- **Come piace a te:** chiara, scura o come il Mac, con il colore, le righe per elemento e la dimensione del testo che preferisci. Mentre scegli, le impostazioni mostrano un esempio.
+[Tutte le funzioni](docs/features.it.md) · In inglese: [scorciatoie](README.md#shortcuts), [roadmap](docs/roadmap.md), [com'è fatta](docs/design.md)
 
 ## Installazione
 
 Serve macOS 14 o successivo, con Apple Silicon o Intel.
 
 1. Scarica il `.dmg` dall'[ultima versione](https://github.com/Antka5/Copylatch/releases/latest), aprilo e trascina Copylatch su Applicazioni.
-2. Apri Copylatch da Applicazioni. L'app non è ancora autenticata da Apple, quindi la prima volta macOS la blocca: vai in **Impostazioni di Sistema → Privacy e sicurezza** e scegli **Apri comunque**.
+2. Apri Copylatch da Applicazioni. macOS dice che non può verificarla: chiudi il messaggio, senza spostare l'app nel Cestino.
+3. Vai in **Impostazioni di Sistema → Privacy e sicurezza**, scorri fino a Sicurezza e premi **Apri comunque** accanto a Copylatch. Serve la password di un amministratore, e si fa una volta sola.
 
-Tutto qui. Premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
+L'avviso serve a proteggerti, quindi vai avanti solo se ti fidi di chi ha fatto l'app. Puoi leggere il codice, o [compilarla da te](README.md#build).
+
+Poi premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Le altre sono nel [README inglese](README.md#shortcuts).
+
+Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, esci da ClipStack, eliminala da Applicazioni e installa Copylatch: cronologia e impostazioni restano.
 
 ### Incollare senza ⌘V
 
@@ -69,7 +53,13 @@ Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Appl
 
 ## Privacy
 
-Quello che copi non esce mai dal Mac, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto lì. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Copylatch non invia da nessuna parte quello che copi, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto sul tuo Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che un'app segna come riservati, come fanno i gestori di password, non vengono letti né salvati. **Le estensioni dei browser per le password spesso non lo fanno**, e allora la password viene salvata come qualsiasi testo: copiala dall'app del gestore di password, oppure metti in pausa Copylatch per la prossima copia. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+
+## Come nasce
+
+Copylatch è fatta da due persone, con molto aiuto da Claude, l'intelligenza artificiale di Anthropic, che firma quasi ogni modifica come coautore.
+
+I test usano l'app vera. Copiano, aprono il pannello, premono i suoi tasti e guardano che cosa viene incollato, con appunti e cronologia tutti loro. Altri aprono ogni finestra nelle dieci lingue per trovare i testi che non ci stanno, e misurano la memoria con mille elementi. Partono a ogni pull request, e [puoi lanciarli anche tu](CONTRIBUTING.md#checks).
 
 ## Contribuire
 

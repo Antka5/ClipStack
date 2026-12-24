@@ -1,73 +1,41 @@
 <div align="center">
   <img src="assets/icon.png" width="112" alt="">
   <h1>Copylatch</h1>
-  <p>A light, native clipboard manager for the macOS menu bar.</p>
-  <p><a href="README.it.md">Italiano</a> · <a href="https://github.com/Antka5/Copylatch/releases/latest">Download</a> · <a href="docs/roadmap.md">Roadmap</a></p>
+  <p><b>Your clipboard history, on the disk and not in memory.</b><br>A thousand copies stay light, and a screenshot is found by the words in it.</p>
+  <p><a href="https://github.com/Antka5/Copylatch/releases/latest"><b>Download</b></a> · Free · macOS 14 or later · <a href="README.it.md">Italiano</a></p>
 </div>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="800" alt="Opening Copylatch with a shortcut, choosing an image and pasting it into a note, then searching for a text and pasting that too">
+  <img src="docs/images/demo.gif" width="800" alt="Typing “platform” in Copylatch finds a picture of a train ticket, which is pasted into a note. Then three clips are chosen together and pasted one by one into a form">
 </p>
 
-Copylatch remembers what you copy and gives it back with a shortcut. It is written in Rust on top of AppKit, with no web view, and it is built around one rule: **the history stays on disk, not in memory**.
+Press ⇧⌘C, find what you copied, paste it.
 
-Up to version 0.3.0 it was called ClipStack. To move from one of those, quit ClipStack, delete it from Applications and [install Copylatch](#install): your history and settings stay.
+- **Light.** With 999 clips, 100 of them images, version 0.1.2 took about 35 MB after normal use, and [Maccy](https://github.com/p0deje/Maccy) 2.8.0 took 80. From 1,000 texts to 100,000, version 0.5.2 took about 7 MB more. [How they were measured, and when Maccy is the better choice](docs/comparison.md).
+- **Finds screenshots by the words in them.** macOS reads them, on your Mac.
+- **Pastes one by one.** Choose several clips and press ⌥↩: each ⌘V gives the next, so you can fill in a form without going back to the list.
+- **Asks for no permission**, unless you want it to press ⌘V for you.
+- **Private.** No account, no statistics. Passwords are not saved when the app you copy them from marks them as confidential, but browser extensions often do not. The history is not encrypted. [More about privacy](#privacy).
+- **Native.** Rust and AppKit, no web view. Ten languages, and VoiceOver.
 
-## Memory
+> [!NOTE]
+> **macOS blocks Copylatch the first time you open it**, because it is not notarized by Apple. That takes a paid membership, which this free project does not have. [How to open it](#install).
 
-Measured with `footprint`, the number Activity Monitor shows, on an M3 Pro with macOS 27.3. The history holds 1,000 clips, 100 of them 2560 × 1440 images.
-
-| | |
-| --- | ---: |
-| Running, panel never opened | 15 MB |
-| Panel open | 33 MB |
-| Panel closed, after 10 to 40 openings | 26-30 MB |
-
-Every pull request repeats this test. It fails if memory grows from one opening to the next.
-
-The text in images is read by a separate process that lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
-
-In a separate test, with the same history and the same use, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 takes 61 MB before it is opened and 80 MB after, Copylatch 15 MB and 35 MB. See [how they were compared, and when Maccy is the better choice](docs/comparison.md).
-
-## Features
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="746" alt="The Copylatch panel, with the preview of a copied image next to it">
-</picture>
-
-- **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
-- **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
-- **Search by day.** The magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
-- **Search** that ignores case and accents, and marks the words it finds.
-- **Names.** Call a clip "IBAN" or "Office address" with ⌘R, and the list shows that in place of its first words. The search finds both, and what you paste stays the same.
-- **Images** grow when you point at them, and can be dragged into other apps or saved as files.
-- **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
-- **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
-- **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
-- **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
-- **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
-- **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
-- **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
-- **Pinned clips** stay at the top, in the order you like: drag them up or down.
-- **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
-- **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
-- **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
-- **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
-- **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
-- **VoiceOver.** The arrows read each clip, a search says how many there are, and every row offers what can be done with it.
-- **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.
-- **Settings that move.** Export them to a file and import them again, on this Mac or another one.
-- **Your look.** Light, dark or like the Mac, with the color, the lines per clip and the text size you prefer. The settings show a sample while you choose.
+[All the features](docs/features.md) · [Shortcuts](#shortcuts) · [Roadmap](docs/roadmap.md) · [How it is built](docs/design.md)
 
 ## Install
 
 Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
 1. Download the `.dmg` from the [latest release](https://github.com/Antka5/Copylatch/releases/latest), open it and drag Copylatch onto Applications.
-2. Open Copylatch from Applications. The app is not notarized by Apple yet, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+2. Open Copylatch from Applications. macOS says that it cannot verify it: close the message, without moving the app to the Trash.
+3. Go to **System Settings → Privacy & Security**, scroll down to Security and press **Open Anyway** next to Copylatch. It takes the password of an administrator, and you do it only once.
 
-That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
+The warning is there to protect you, so go on only if you trust where the app comes from. You can read the code, or [build it yourself](#build).
+
+Then press ⇧⌘C, choose a clip and paste it with ⌘V.
+
+Up to version 0.3.0 it was called ClipStack. To move from one of those, quit ClipStack, delete it from Applications and install Copylatch: your history and settings stay.
 
 ### Pasting without ⌘V
 
@@ -110,8 +78,9 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 
 ## Privacy
 
-- Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
-- Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
+- Copylatch never sends your clips anywhere, unless you share one yourself, and the text in images is read on your Mac too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Content that an app marks as confidential, as password managers do, is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
+- **Password extensions in the browser often do not mark what they copy**, and then it is saved like any other text. Copy passwords from the app of your password manager, or pause Copylatch for the next copy.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.
 
@@ -127,6 +96,12 @@ open dist/Copylatch.app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
+
+## How it is made
+
+Copylatch is made by two people with a lot of help from Claude, the AI by Anthropic, which signs almost every change as co-author.
+
+The tests drive the real app. They copy, open the panel, press its keys and look at what gets pasted, on a pasteboard and with a history of their own. Others open every window in all ten languages to find texts that do not fit, and measure the memory with a thousand clips. They run on every pull request, and [you can run them too](CONTRIBUTING.md#checks).
 
 ## Thanks
 
