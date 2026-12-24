@@ -8,7 +8,6 @@ Numbers link to similar requests made to Maccy, which are a good hint of what pe
 - Recognize keys and codes, hide them in the list and delete them after a few minutes.
 - Remove tracking parameters from links ([#1332](https://github.com/p0deje/Maccy/issues/1332)).
 - Text recognition in images.
-- Paste several clips in sequence, one at a time.
 - Import the history from Maccy.
 - Signing and notarization, so macOS opens the app without warnings. It needs a paid Apple Developer account.
 

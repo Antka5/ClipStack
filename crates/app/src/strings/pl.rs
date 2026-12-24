@@ -32,6 +32,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "bez formatu",
     key_pin: "przypnij",
     paused: "Wstrzymano: kopie nie są zachowywane",
+    still_to_paste: |n| format!("Zostało do wklejenia: {n}"),
     pause: "Wstrzymaj",
     resume: "Wznów",
     settings_and_more: "Ustawienia i nie tylko",
@@ -63,6 +64,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Razem zajmują ponad {size}: to za dużo na jedną kopię."),
     delete_clips: |n| format!("Usuń {n} {}", plural(n, "element", "elementy", "elementów")),
     delete_again: "Naciśnij ponownie ⌘⌫, aby je usunąć. Tej czynności nie można cofnąć.",
+    one_by_one: "Wklejaj po kolei",
 
     paste: "Wklej",
     paste_plain: "Wklej bez formatowania",
@@ -72,6 +74,7 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Nigdy nie zachowuj z: {app}"),
     delete: "Usuń",
 
+    stop_one_by_one: "Przestań wklejać po kolei",
     open_history: "Otwórz historię",
     clear_history: "Wyczyść historię…",
     about_copylatch: "Copylatch…",

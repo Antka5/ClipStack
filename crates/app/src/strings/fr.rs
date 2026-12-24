@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "texte brut",
     key_pin: "épingler",
     paused: "En pause\u{a0}: les copies ne sont pas gardées",
+    still_to_paste: |n| format!("Encore à coller\u{a0}: {n}"),
     pause: "Pause",
     resume: "Reprendre",
     settings_and_more: "Réglages et plus",
@@ -55,6 +56,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Ensemble, ils dépassent {size}\u{a0}: c’est trop pour une seule copie."),
     delete_clips: |n| format!("Supprimer {n} éléments"),
     delete_again: "Appuyez de nouveau sur ⌘⌫ pour les supprimer. Cette action est irréversible.",
+    one_by_one: "Coller un par un",
 
     paste: "Coller",
     paste_plain: "Coller en texte brut",
@@ -64,6 +66,7 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Ne plus rien garder de {app}"),
     delete: "Supprimer",
 
+    stop_one_by_one: "Ne plus coller un par un",
     open_history: "Ouvrir l’historique",
     clear_history: "Effacer l’historique…",
     about_copylatch: "À propos de Copylatch",
