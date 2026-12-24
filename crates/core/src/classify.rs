@@ -2,6 +2,7 @@
 
 use crate::{Kind, text};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// Uniform type identifiers ClipStack knows about.
 pub mod uti {
@@ -64,10 +65,12 @@ impl Capture {
         }
         self.reps.retain(|r| uti::STORED.contains(&r.uti.as_str()) && !r.data.is_empty());
 
-        let has_text = self.text().is_some_and(|t| !t.trim().is_empty());
+        let text = self.text();
+        let has_text = text.as_ref().is_some_and(|t| !t.trim().is_empty());
         let has_image = self.image().is_some();
         // Safari adds the address as text when you copy an image.
-        let text_is_link = self.text().is_some_and(text::is_link);
+        let text_is_link = text.as_ref().is_some_and(|t| text::is_link(t));
+        let only_rich = text.is_none() && self.first(uti::RTF).is_some();
         let picture = self.is_picture_file();
 
         let kind = if self.first(uti::FILE_URL).is_some() && !picture {
@@ -76,17 +79,19 @@ impl Capture {
             Kind::Image
         } else if text_is_link {
             Kind::Link
-        } else if has_text || self.markup_text().is_some_and(|t| !t.is_empty()) {
+        } else if has_text || only_rich || self.markup_text().is_some_and(|t| !t.is_empty()) {
             Kind::Text
         } else {
             return None;
         };
 
         match kind {
-            // Keep a single image format, the best one.
+            // Keep a single image format for each item, the best one.
             Kind::Image => {
-                let best = self.image().map(|r| r.uti.clone())?;
-                self.reps.retain(|r| !is_image(&r.uti) || r.uti == best);
+                let rank = |r: &Representation| uti::IMAGES.iter().position(|t| *t == r.uti);
+                let all: Vec<_> = self.reps.iter().filter_map(|r| Some((r.item, rank(r)?))).collect();
+                let beaten = |item, mine| all.iter().any(|(i, other)| *i == item && *other < mine);
+                self.reps.retain(|r| rank(r).is_none_or(|mine| !beaten(r.item, mine)));
             }
             // Spreadsheets and Finder also add a picture of the content.
             Kind::Text | Kind::Link | Kind::File => self.reps.retain(|r| !is_image(&r.uti)),
@@ -108,12 +113,21 @@ impl Capture {
         self.image().is_some() && matches!(self.files().as_slice(), [path] if is_picture(path))
     }
 
-    pub fn text(&self) -> Option<&str> {
-        std::str::from_utf8(&self.first(uti::TEXT)?.data).ok()
+    /// The texts of all the items, one under the other. There is nearly always one.
+    pub fn text(&self) -> Option<Cow<'_, str>> {
+        let texts = self.reps.iter().filter(|r| r.uti == uti::TEXT);
+        let texts: Vec<&str> = texts.filter_map(|r| std::str::from_utf8(&r.data).ok()).collect();
+        match texts[..] {
+            [] => None,
+            [one] => Some(Cow::Borrowed(one)),
+            _ => Some(Cow::Owned(texts.join("\n"))),
+        }
     }
 
+    /// The best image, of the first item that has one.
     pub fn image(&self) -> Option<&Representation> {
-        uti::IMAGES.iter().find_map(|t| self.first(t))
+        let item = self.reps.iter().find(|r| is_image(&r.uti))?.item;
+        uti::IMAGES.iter().find_map(|t| self.reps.iter().find(|r| r.item == item && r.uti == *t))
     }
 
     /// Paths of the copied files.
@@ -142,7 +156,7 @@ impl Capture {
                     .join(", "),
             ),
             Kind::Text | Kind::Link => match self.text() {
-                Some(t) => text::title(t),
+                Some(t) => text::title(&t),
                 None => text::title(&self.markup_text().unwrap_or_default()),
             },
         }
@@ -154,7 +168,7 @@ impl Capture {
             Kind::Image => self.source_url.iter().cloned().chain(self.files()).collect::<Vec<_>>().join("\n"),
             Kind::File => self.files().join("\n"),
             Kind::Text | Kind::Link => match self.text() {
-                Some(t) => text::prefix(t, text::SEARCH_CHARS).to_string(),
+                Some(t) => text::prefix(&t, text::SEARCH_CHARS).to_string(),
                 None => self.markup_text().unwrap_or_default(),
             },
         };
@@ -168,9 +182,7 @@ impl Capture {
         match kind {
             Kind::Image => {
                 h.update(b"image\0");
-                if let Some(r) = self.image() {
-                    h.update(&r.data);
-                }
+                self.reps.iter().filter(|r| is_image(&r.uti)).for_each(|r| h.update(&r.data));
             }
             Kind::File => {
                 h.update(b"file\0");
@@ -400,6 +412,42 @@ mod tests {
         let b = cap(&[(uti::TEXT, "ciao"), (uti::HTML, "<b>ciao</b>")]);
         assert_eq!(a.fingerprint(Kind::Text), b.fingerprint(Kind::Text));
         assert_ne!(a.fingerprint(Kind::Text), cap(&[(uti::TEXT, "Ciao")]).fingerprint(Kind::Text));
+    }
+
+    /// One format per item, as when several things are copied together.
+    fn items(list: &[(&str, &str)]) -> Capture {
+        let mut c = cap(list);
+        c.reps.iter_mut().enumerate().for_each(|(i, r)| r.item = i as u32);
+        c
+    }
+
+    #[test]
+    fn several_texts_are_one_clip_with_all_of_them() {
+        let (c, k) = items(&[(uti::TEXT, "Uno"), (uti::TEXT, "Due")]).normalize().unwrap();
+        assert_eq!((k, c.title(k).as_str(), c.search_text(k).as_str()), (Kind::Text, "Uno Due", "uno\ndue"));
+        // The first one alone does not tell two copies apart.
+        assert_ne!(c.fingerprint(k), items(&[(uti::TEXT, "Uno"), (uti::TEXT, "Tre")]).fingerprint(k));
+        let links = [(uti::TEXT, "https://example.com/a"), (uti::TEXT, "https://example.com/b")];
+        assert_eq!(items(&links).normalize().unwrap().1, Kind::Text);
+    }
+
+    #[test]
+    fn several_pictures_are_all_kept() {
+        let (mut c, k) = items(&[(uti::JPEG, "one"), (uti::PNG, "two")]).normalize().unwrap();
+        assert_eq!((k, types(&c)), (Kind::Image, vec![uti::JPEG, uti::PNG]));
+        // The list and the preview show the same one.
+        assert_eq!(c.image().unwrap().data, b"one");
+        let before = c.fingerprint(k);
+        c.reps[1].data = b"three".to_vec();
+        assert_ne!(c.fingerprint(k), before);
+    }
+
+    #[test]
+    fn rich_text_alone_is_kept() {
+        let (c, k) = cap(&[(uti::RTF, "{\\rtf1 ciao}")]).normalize().unwrap();
+        assert_eq!((k, c.title(k).as_str()), (Kind::Text, ""));
+        // Next to a text, the text decides.
+        assert!(cap(&[(uti::RTF, "{\\rtf1  }"), (uti::TEXT, " ")]).normalize().is_none());
     }
 
     #[test]

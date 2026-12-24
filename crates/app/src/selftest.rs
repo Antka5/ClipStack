@@ -22,19 +22,23 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
 use crate::views::ClipCell;
-use clipstack_core::{Arrangement, Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
+use clipstack_core::{
+    Arrangement, Capture, Hotkey, Kind, PanelPosition, Query, Representation, Settings, Store, Version,
+    settings::modifier, uti,
+};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, available, msg_send};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, available, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSApplication, NSApplicationActivationPolicy,
     NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor,
     NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu,
-    NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSScreen, NSScrollView, NSTextField, NSView,
-    NSWindow, NSWindowStyleMask,
+    NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen,
+    NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -117,14 +121,17 @@ pub fn run(mtm: MainThreadMarker) {
     } else if keys {
         real_keys(mtm, &board);
     } else if has("--languages") {
-        languages(mtm, &board, shots.as_deref());
+        languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        odd_copies(mtm, &board);
+        other_keyboards(mtm, &board);
         updates(mtm, &dir);
         menus(mtm);
         replacing(&dir);
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
+        selecting(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -318,6 +325,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().open_panel(false);
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
+    app().with_panel(|p| p.select_first());
     check!("preview is shown", preview(mtm, 0.0).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
@@ -374,6 +382,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     app().open_panel(false);
     spin(mtm, 0.1);
+    app().with_panel(|p| p.select_first());
     press(mtm, 125, "\u{F701}", none);
     press(mtm, 35, "p", command);
     let pinned =
@@ -437,6 +446,120 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     spin(mtm, 0.1);
     check!("settings are freed when closed", app().prefs().is_none());
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and SlowApp has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackSlowApp"]
+    /// Hands over a password when asked, and only then says that it is one.
+    struct SlowApp;
+
+    unsafe impl NSObjectProtocol for SlowApp {}
+
+    unsafe impl NSPasteboardItemDataProvider for SlowApp {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
+            if let Some(b) = board {
+                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.ConcealedType"));
+            }
+        }
+    }
+);
+
+/// Copies made of several steps or several things.
+fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let kinds = |id: i64| -> Vec<(u32, String)> {
+        app().store().representations(id).expect("contents").into_iter().map(|r| (r.item, r.uti)).collect()
+    };
+    let newest = || app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id);
+
+    // Only the first step changes the count of the pasteboard.
+    board.clearContents();
+    app().check_pasteboard(origin("Notes"));
+    board.setString_forType(ns_string!("in due tempi"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
+    board.clearContents();
+    app().set_paused(true);
+    board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    app().set_paused(false);
+    app().check_pasteboard(origin("Notes"));
+    check!("unless ClipStack is paused", titles("pausa").is_empty());
+
+    // SAFETY: plain initializer.
+    let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
+    let item = NSPasteboardItem::new();
+    let text = NSArray::from_retained_slice(&[NSString::from_str(uti::TEXT)]);
+    item.setDataProvider_forTypes(objc2::runtime::ProtocolObject::from_ref(&*slow), &text);
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+    app().check_pasteboard(origin("Safari"));
+    let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("the slow app was asked", read.as_deref() == Some("hunter3"));
+    check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
+
+    let [one, two] = [1, 2].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::TIFF));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
+    let both = newest().expect("a clip");
+    let png = |item| (item, uti::PNG.to_string());
+    check!("two pictures are kept, both compressed", kinds(both) == [png(0), png(1)]);
+    app().use_clip(both, false, false);
+    check!("and pasted back", board.pasteboardItems().is_some_and(|i| i.len() == 2));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)]]);
+    check!("the first one alone is another clip", newest() != Some(both));
+
+    let id = newest().expect("a clip");
+    let files: Vec<PathBuf> = [both, id].iter().filter_map(|id| app().image_file(*id)).collect();
+    let year = |f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().contains(" 20"));
+    check!("dragged pictures are named after the date", files.len() == 2 && files.iter().all(year));
+    app().delete(id);
+    check!("deleting a clip deletes its file too", files[0].exists() && !files[1].exists());
+    app().clear();
+    check!("and so does clearing the history", titles("").is_empty() && !files[0].exists());
+}
+
+/// Whether the preview says where a clip came from.
+fn previewed(mtm: MainThreadMarker, app_name: &str) -> bool {
+    (0..20).any(|_| {
+        spin(mtm, 0.05);
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        page.is_some_and(|p| says(&p, app_name))
+    })
+}
+
+/// Shortcuts on keyboards that type something else, and the preview after them.
+fn other_keyboards(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let command = NSEventModifierFlags::Command;
+    app().store().clear().expect("cleared");
+    for (name, text) in [("Notes", "uno"), ("Mail", "due"), ("Safari", "tre"), ("Terminal", "quattro")] {
+        copy(mtm, board, name, &[&[(uti::TEXT, text.as_bytes())]]);
+    }
+    let pinned = || app().store().rows(&Query::default(), None).expect("rows")[0].pinned;
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    check!("the preview shows the first clip", previewed(mtm, "Terminal"));
+    press(mtm, 35, "з", command);
+    check!("command-P pins on a Russian keyboard", pinned());
+    press(mtm, 35, "з", command);
+    check!("and unpins", !pinned());
+    press(mtm, 51, "\u{7f}", command);
+    check!("deleting a clip shows the next one", previewed(mtm, "Safari"));
+    app().with_panel(|p| p.type_text("uno"));
+    check!("searching shows what is found", previewed(mtm, "Notes"));
+    app().with_panel(|p| p.type_text(""));
+    // French keyboards type digits only with Shift.
+    press(mtm, 19, "é", command);
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    let closed = app().with_panel(|_| ()).is_none();
+    check!("command-2 uses the second clip on a French keyboard", closed && text.as_deref() == Some("due"));
+    app().close_panel();
+    spin(mtm, 0.05);
 }
 
 /// Nothing is heard: the self-tests stop just before playing.
@@ -770,6 +893,7 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let show = |items: &[Item]| {
         copy(mtm, board, "CleanShot X", items);
         app().open_panel(false);
+        app().with_panel(|p| p.select_first());
         let preview = preview(mtm, 0.0).expect("the preview is open");
         let fits = beside(preview, frame()) && on_screen(mtm, preview);
         app().close_panel();
@@ -800,6 +924,15 @@ fn preview(mtm: MainThreadMarker, width: f64) -> Option<NSRect> {
 /// Where the panel is.
 fn frame() -> NSRect {
     app().with_panel(|p| p.windows().0.frame()).expect("the panel is open")
+}
+
+/// Whether the filters are all there, one after the other, in the middle of the
+/// panel like the search field.
+fn centered() -> bool {
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let (left, right) = (filters[0].origin.x, frame().size.width - filters[filters.len() - 1].max().x);
+    // Screens that are not Retina have only whole points: the left edge moves by less than one.
+    (left - right).abs() < 2.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
 }
 
 /// Not over each other.
@@ -866,6 +999,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().close_panel();
         spin(mtm, 0.05);
         app().open_panel(from_icon);
+        app().with_panel(|p| p.select_first());
         spin(mtm, 0.05);
         frame()
     };
@@ -898,10 +1032,12 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     ["uno", "due"].iter().for_each(|s| text(s));
     copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, 6, NSBitmapImageFileType::PNG))]]);
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.05);
     let first = frame();
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
     check!("and its list fills it", filled());
+    check!("the filters are in the middle", centered());
     preview(mtm, 0.0);
     drag(moved(first, 3.0, -2.0));
     check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
@@ -917,10 +1053,24 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
         page.hitTest(NSPoint::new(x, height - from_top)).expect("something there").mouseDownCanMoveWindow()
     };
-    check!("its empty spots move it", moves(width - 20.0, 58.0) && moves(30.0, height - 18.0));
-    check!("what can be used does not", ![24.0, 58.0, 125.0].iter().any(|y| moves(40.0, *y)));
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let around = [20.0, (filters[0].max().x + filters[1].origin.x) / 2.0, width - 20.0];
+    check!("its empty spots move it", around.iter().all(|x| moves(*x, 58.0)) && moves(30.0, height - 18.0));
+    check!("what can be used does not", {
+        !filters.iter().any(|f| moves(f.mid().x, 58.0)) && ![24.0, 125.0].iter().any(|y| moves(40.0, *y))
+    });
     let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
     check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
+    check!("the filters stay in the middle", centered());
+    // As a slow hand does. What is lost in rounding must not add up.
+    let steps = |by: f64| {
+        for _ in 0..75 {
+            app().with_panel(|p| p.windows().0.setFrame_display(grown(frame(), by, 0.0), true));
+        }
+        centered()
+    };
+    check!("one point at a time too", steps(1.0) && steps(-1.0));
+    arranged(mtm);
     app().reset_panel();
 
     // One edge.
@@ -951,9 +1101,13 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Out of the screen.
     let screen = app().with_panel(|p| p.windows().0.screen()).flatten().expect("on a screen").frame();
-    let corner = drag(NSRect::new(NSPoint::new(screen.max().x - 80.0, screen.origin.y - 200.0), away.size));
-    check!("left halfway out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
+    // Mostly inside: beyond the edge there may be another screen, which would take it.
+    let out = NSPoint::new(screen.max().x - away.size.width * 0.9, screen.origin.y - away.size.height * 0.2);
+    let corner = drag(NSRect::new(out, away.size));
+    println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
+    check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
     let seen = preview(mtm, 0.0);
+    println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
     let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {
@@ -984,7 +1138,11 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings { panel: Arrangement { spot: None, width: Some(1), height: Some(1) }, ..app().settings() });
     let small = reopen(false);
     check!(format!("never too small ({} × {})", small.size.width, small.size.height), {
-        filled() && small.size.width > 250.0 && small.size.height > 200.0 && small.size.width < first.size.width
+        filled()
+            && centered()
+            && small.size.width > 250.0
+            && small.size.height > 200.0
+            && small.size.width < first.size.width
     });
 
     // The settings tell the same story.
@@ -1016,6 +1174,114 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     if let Some(p) = app().prefs() {
         p.window().close();
     }
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+// MARK: Selection
+
+/// The panel opens with nothing selected, and waits for the user to choose.
+fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let (command, control) = (NSEventModifierFlags::Command, NSEventModifierFlags::Control);
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let count = || app().with_panel(|p| p.count());
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    // Waits for longer than a preview takes to open.
+    let nothing = || {
+        spin(mtm, 0.4);
+        selected().is_none() && app().with_panel(|p| p.windows().1.is_none()) == Some(true)
+    };
+    let at_the_top = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        list.documentVisibleRect().origin.y == 0.0
+    };
+    let reopen = |from_icon: bool| {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(from_icon);
+    };
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    (1..=30).for_each(|i| text(&format!("nota {i}")));
+    for (from_icon, how) in [(true, "icon"), (false, "shortcut")] {
+        reopen(from_icon);
+        check!(format!("from the {how}, it opens with nothing selected"), nothing() && at_the_top());
+    }
+
+    // Moving into the list.
+    press(mtm, 125, "\u{F701}", none);
+    check!("down selects the first clip, with its preview", is("nota 30") && preview(mtm, 0.0).is_some());
+    reopen(false);
+    press(mtm, 126, "\u{F700}", none);
+    check!("up selects the last one", is("nota 1") && !at_the_top());
+    press(mtm, 48, "\t", none);
+    check!("another filter starts over", nothing() && at_the_top() && count() == Some(30));
+    press(mtm, 45, "n", control);
+    check!("control-N is like down", is("nota 30"));
+    reopen(false);
+    press(mtm, 35, "p", control);
+    check!("control-P is like up", is("nota 1"));
+
+    // Searching.
+    app().with_panel(|p| p.type_text("nota 2"));
+    check!("a search selects its first result", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 48, "\t", none);
+    check!("in another filter too", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 53, "\u{1b}", none);
+    check!("escape clears it and the selection", nothing() && at_the_top() && count() == Some(30));
+    app().with_panel(|p| p.type_text("nota 2"));
+    app().with_panel(|p| p.type_text(""));
+    check!("so does deleting what was typed", nothing() && at_the_top() && count() == Some(30));
+
+    // The list changes while it is open.
+    text("arrivata");
+    check!("a new copy selects nothing", nothing() && count() == Some(31));
+    press(mtm, 125, "\u{F701}", none);
+    text("https://example.com/pagina");
+    check!("nor does it move the selection", is("arrivata"));
+    press(mtm, 51, "\u{7f}", command);
+    check!("after deleting a clip, the next one is selected", is("nota 30") && preview(mtm, 0.0).is_some());
+
+    // The window changes.
+    reopen(false);
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let (at, size) = (window.frame().origin, window.frame().size);
+    let larger = NSSize::new(size.width + 60.0, size.height - 40.0);
+    window.setFrame_display(NSRect::new(NSPoint::new(at.x - 90.0, at.y + 20.0), larger), true);
+    arranged(mtm);
+    check!("moving and resizing the panel opens no preview", app().settings().panel.spot.is_some() && nothing());
+    app().reset_panel();
+    check!("nor does undoing it", app().settings().panel == Arrangement::default() && nothing());
+
+    // Keys with nothing selected. The clip at the top is a link.
+    let before = titles("");
+    press(mtm, 35, "p", command);
+    press(mtm, 31, "o", command);
+    press(mtm, 51, "\u{7f}", command);
+    let pinned = app().store().rows(&Query::default(), None).expect("rows").iter().any(|r| r.pinned);
+    check!("pin, open and delete wait for a choice", nothing() && !pinned && titles("") == before);
+    press(mtm, 36, "\r", none);
+    let top = Some("https://example.com/pagina");
+    check!("return uses the clip at the top", pasted().as_deref() == top && app().with_panel(|_| ()).is_none());
+    reopen(false);
+    [0, 1].iter().for_each(|_| press(mtm, 125, "\u{F701}", none));
+    press(mtm, 36, "\r", none);
+    check!("or the selected one", pasted().as_deref() == Some("nota 30") && app().with_panel(|_| ()).is_none());
+    text("in cima");
+    reopen(false);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 8, "c", command);
+    check!("command-C does the same", pasted().as_deref() == Some("nota 30"));
+    app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
 }
@@ -1196,6 +1462,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
+        autoreleasepool(|_| app().with_panel(|p| p.select_first()));
         for _ in 0..12 {
             press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
         }
@@ -1281,20 +1548,27 @@ fn says(view: &NSView, text: &str) -> bool {
 }
 
 /// Opens every window in every language. With `dir` it also saves them.
-fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
+fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
+    /// Noon in Greenwich.
+    const AUGUST_30: i64 = 1_788_091_200_000;
     app().store().clear().expect("cleared");
     app().apply(Settings::default());
-    // The clip with the most facts and buttons: pinned, formatted, from a page.
-    let page = b"https://example.com/a";
-    for _ in 0..2 {
-        let clip: Item = &[(uti::TEXT, b"Testo"), (uti::HTML, b"<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
-        copy(mtm, board, "Safari", &[clip]);
-    }
-    let id = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    // The clip with the most facts and buttons: pinned, formatted, from a page. Its
+    // date is the widest there is, or it would fit or not depending on the day.
+    let at = system::day_start(AUGUST_30, 0) + (10 * 60 + 44) * 60_000;
+    let page = "https://example.com/a";
+    let reps = [(uti::TEXT, "Testo"), (uti::HTML, "<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
+    let reps = reps.map(|(t, s)| Representation { item: 0, uti: t.into(), data: s.into() });
+    let clip = Capture { reps: reps.into(), app_name: Some("Safari".into()), ..Capture::default() };
+    let (clip, kind) = clip.normalize().expect("a clip");
+    // Past the pasteboard, which only knows the present.
+    let mut store = Store::open(&data.join("history.sqlite")).expect("the history");
+    let [_, id] = [1, 2].map(|_| store.insert(&clip, kind, None, at).expect("stored").id);
+    drop(store);
     app().toggle_pin(id);
     let before = strings::language();
     for l in Language::ALL {
-        let mut wrong = Vec::new();
+        let (mut wrong, mut off_center) = (Vec::new(), false);
         let mut look = |windows: &[Retained<NSWindow>], name: &str| {
             wrong.extend(windows.iter().flat_map(|w| cut(w)));
             if let Some(dir) = dir {
@@ -1303,7 +1577,8 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         };
         app().set_language(Some(l));
         app().open_panel(false);
-        spin(mtm, 0.15);
+        app().with_panel(|p| p.select_first());
+        preview(mtm, 0.0).expect("the preview is open");
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().set_paused(paused);
@@ -1311,6 +1586,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1323,6 +1599,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(&[main], "narrow");
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1356,6 +1633,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         }
         spin(mtm, 0.05);
         check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
+        check!("with the filters in the middle", !off_center);
     }
 
     // The menu in the settings changes the texts right away.
@@ -1407,7 +1685,12 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
         ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
         app().open_panel(false);
-        spin(mtm, 0.2);
+        spin(mtm, 0.6);
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let path = dir.join(format!("panel-opened-{name}.png"));
+            check!(format!("screenshot: panel just opened, {name}"), preview.is_none() && shoot(&[main], &path));
+        }
+        app().with_panel(|p| p.select_first());
         press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
         spin(mtm, 0.6);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
@@ -1423,6 +1706,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
     app().apply(Settings { panel, ..before.clone() });
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.6);
     if let Some((main, _)) = app().with_panel(|p| p.windows()) {
         check!("screenshot: panel, another size", shoot(&[main], &dir.join("panel-resized.png")));
