@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "Versión",
     code: "Código en GitHub",
     daily_check: "Buscar actualizaciones automáticamente",
+    uninstall: "Desinstalar Copylatch…",
+
+    uninstall_question: "¿Desinstalar Copylatch?",
+    uninstall_detail: "Copylatch se moverá a la papelera, dejará de abrirse al iniciar sesión y perderá el permiso para pegar. Lo que elimines no se podrá recuperar. Lo que conserves seguirá ahí si vuelves a instalar Copylatch.",
+    delete_history: "Eliminar el historial, también lo fijado",
+    delete_settings: "Eliminar los ajustes",
+    uninstall_now: "Desinstalar",
+    uninstall_by_hand: "Copylatch no puede moverse a la papelera",
+    by_hand_detail: "Sal de Copylatch y muévelo a la papelera desde el Finder. El historial y los ajustes están en una carpeta aparte: muévela también a la papelera si no quieres conservarlos.",
+    show_folder: "Mostrar carpeta",
+    not_all_deleted: "Copylatch está en la papelera, pero no se han eliminado todos sus datos",
 
     software_update: "Actualización de software",
     new_version: "Hay una nueva versión de Copylatch",

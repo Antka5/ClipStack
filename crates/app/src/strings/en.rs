@@ -189,6 +189,19 @@ pub const STRINGS: Strings = Strings {
     version: "Version",
     code: "Code on GitHub",
     daily_check: "Check for updates automatically",
+    uninstall: "Uninstall Copylatch…",
+
+    // The question before uninstalling: two of these have a check box, and "Uninstall"
+    // is a button. The last four are for when something goes wrong.
+    uninstall_question: "Uninstall Copylatch?",
+    uninstall_detail: "Copylatch moves to the Trash, no longer opens at login and gives up its permission to paste. What you delete cannot be recovered. What you keep is there if you install Copylatch again.",
+    delete_history: "Delete the history, pinned clips too",
+    delete_settings: "Delete the settings",
+    uninstall_now: "Uninstall",
+    uninstall_by_hand: "Copylatch cannot move itself to the Trash",
+    by_hand_detail: "Quit Copylatch and move it to the Trash in Finder. Its history and settings are in a folder of their own: move that to the Trash too, unless you want to keep them.",
+    show_folder: "Show Folder",
+    not_all_deleted: "Copylatch is in the Trash, but not all of its data was deleted",
 
     // The window with a new version. Its three buttons share one line.
     software_update: "Software Update",

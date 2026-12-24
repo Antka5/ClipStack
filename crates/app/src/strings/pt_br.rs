@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "Versão",
     code: "Código no GitHub",
     daily_check: "Buscar atualizações automaticamente",
+    uninstall: "Desinstalar Copylatch…",
+
+    uninstall_question: "Desinstalar o Copylatch?",
+    uninstall_detail: "O Copylatch vai para o Lixo, não abre mais ao iniciar a sessão e perde a permissão para colar. O que você apagar não poderá ser recuperado. O que você mantiver estará lá se instalar o Copylatch de novo.",
+    delete_history: "Apagar o histórico, até os itens fixados",
+    delete_settings: "Apagar os ajustes",
+    uninstall_now: "Desinstalar",
+    uninstall_by_hand: "O Copylatch não consegue se mover para o Lixo",
+    by_hand_detail: "Encerre o Copylatch e mova-o para o Lixo pelo Finder. O histórico e os ajustes ficam em uma pasta separada: mova-a também para o Lixo se não quiser mantê-los.",
+    show_folder: "Mostrar pasta",
+    not_all_deleted: "O Copylatch está no Lixo, mas nem todos os dados foram apagados",
 
     software_update: "Atualização de Software",
     new_version: "Há uma nova versão do Copylatch",

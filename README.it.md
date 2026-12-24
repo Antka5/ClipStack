@@ -49,6 +49,12 @@ Copylatch può premere ⌘V al posto tuo: attiva **Incolla nell'app attiva** nel
 
 Il pulsante apre la pagina giusta di Impostazioni di Sistema: **Ignora protezioni di sistema e app** da macOS 27.3, **Accessibilità** nelle versioni precedenti. Se Copylatch non è nell'elenco, premi **+** e sceglilo. macOS può poi farti scegliere quali app può controllare: indica quelle in cui incolli.
 
+### Disinstallazione
+
+Apri le impostazioni, vai su **Informazioni** e premi **Disinstalla Copylatch…**. L'app va nel Cestino, non si apre più all'avvio del Mac e rinuncia al permesso di incollare. Scegli tu se eliminare anche la cronologia e le impostazioni: quello che tieni lo ritrovi se la installi di nuovo.
+
+Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Application Support/Copylatch`.
+
 ## Privacy
 
 Quello che copi non esce mai dal Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.

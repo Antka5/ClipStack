@@ -4,7 +4,8 @@
 use copylatch_core::{Hotkey, settings::modifier};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Ref = *mut c_void;
@@ -102,6 +103,22 @@ pub fn on_main(work: extern "C" fn(*mut c_void)) {
 pub fn trim_memory() {
     // SAFETY: a null zone means "all zones".
     unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// Leaves shell commands behind, for when the process `pid` has ended. They find
+/// `args` from `$2` on.
+pub fn after_quitting(pid: u32, commands: &str, args: &[&OsStr]) {
+    const WAIT: &str = "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done;";
+    let started = Command::new("/bin/sh")
+        .args(["-c", &format!("{WAIT} {commands}"), "copylatch-after", &pid.to_string()])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("copylatch: cannot leave anything to do after quitting: {e}");
+    }
 }
 
 /// A system-wide shortcut, active until dropped.

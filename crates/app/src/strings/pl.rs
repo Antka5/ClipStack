@@ -174,6 +174,17 @@ pub const STRINGS: Strings = Strings {
     version: "Wersja",
     code: "Kod na GitHubie",
     daily_check: "Automatycznie szukaj uaktualnień",
+    uninstall: "Odinstaluj Copylatch…",
+
+    uninstall_question: "Odinstalować Copylatch?",
+    uninstall_detail: "Copylatch trafi do Kosza, nie będzie się otwierać podczas logowania i straci zgodę na wklejanie. Tego, co usuniesz, nie da się odzyskać. To, co zachowasz, wróci po ponownej instalacji Copylatch.",
+    delete_history: "Usuń historię, także przypięte elementy",
+    delete_settings: "Usuń ustawienia",
+    uninstall_now: "Odinstaluj",
+    uninstall_by_hand: "Copylatch nie może sam przenieść się do Kosza",
+    by_hand_detail: "Zakończ Copylatch i przenieś go do Kosza w Finderze. Historia i ustawienia są w osobnym folderze: przenieś do Kosza także ten folder, jeśli nie chcesz ich zachować.",
+    show_folder: "Pokaż folder",
+    not_all_deleted: "Copylatch jest w Koszu, ale nie wszystkie dane zostały usunięte",
 
     software_update: "Uaktualnienie",
     new_version: "Dostępna jest nowa wersja Copylatch",

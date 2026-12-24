@@ -230,20 +230,10 @@ impl Updates {
 
     /// The new version is in place: starts it as soon as this one has quit.
     fn relaunch(&self, old: &Path) {
-        const SCRIPT: &str = "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; \
-                              rm -rf \"$2\"; open \"$3\"";
         let place = self.offered.borrow().as_ref().and_then(|(_, p)| p.clone());
         let Some(place) = place.filter(|_| app().live()) else { return };
-        let started = Command::new("/bin/sh")
-            .args(["-c", SCRIPT, "copylatch-update", &std::process::id().to_string()])
-            .args([old, &place.bundle])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Err(e) = started {
-            eprintln!("copylatch: cannot restart: {e}");
-        }
+        let args = [old.as_os_str(), place.bundle.as_os_str()];
+        system::after_quitting(std::process::id(), "rm -rf \"$2\"; open \"$3\"", &args);
         NSApplication::sharedApplication(app().main_thread()).terminate(None);
     }
 
@@ -335,8 +325,7 @@ impl Place {
     /// Nothing when the user has to update by hand: a copy built from source has
     /// no certificate, and one opened from Downloads may run from a hidden folder.
     pub fn at(bundle: &Path) -> Option<Place> {
-        let moved = bundle.components().any(|c| c.as_os_str() == "AppTranslocation");
-        if bundle.extension() != Some(OsStr::new("app")) || moved || !writable(bundle) || !writable(bundle.parent()?) {
+        if !movable(bundle) {
             return None;
         }
         let shown = run("/usr/bin/codesign", ["-d".as_ref(), "-r-".as_ref(), bundle.as_os_str()]).ok()?;
@@ -349,6 +338,13 @@ impl Place {
     pub fn trusting(bundle: &Path, requirement: &str) -> Place {
         Place { bundle: bundle.into(), requirement: requirement.into() }
     }
+}
+
+/// Whether the app may take its own bundle away from where it is.
+pub fn movable(bundle: &Path) -> bool {
+    let hidden = bundle.components().any(|c| c.as_os_str() == "AppTranslocation");
+    let app = bundle.extension() == Some(OsStr::new("app"));
+    app && !hidden && writable(bundle) && bundle.parent().is_some_and(writable)
 }
 
 fn writable(path: &Path) -> bool {

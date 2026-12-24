@@ -164,6 +164,17 @@ pub const STRINGS: Strings = Strings {
     version: "バージョン",
     code: "GitHubでコードを見る",
     daily_check: "アップデートを自動的に確認",
+    uninstall: "Copylatchをアンインストール…",
+
+    uninstall_question: "Copylatchをアンインストールしますか?",
+    uninstall_detail: "Copylatchはゴミ箱に移動し、ログイン時に開かなくなり、ペーストの許可も取り消されます。削除したものは元に戻せません。残したものは、Copylatchを再インストールするとまた使えます。",
+    delete_history: "履歴を削除（固定した項目も含む）",
+    delete_settings: "設定を削除",
+    uninstall_now: "アンインストール",
+    uninstall_by_hand: "Copylatchは自分をゴミ箱に移動できません",
+    by_hand_detail: "Copylatchを終了し、Finderでゴミ箱に移動してください。履歴と設定は別のフォルダにあります。残す必要がなければ、そのフォルダもゴミ箱に移動してください。",
+    show_folder: "フォルダを表示",
+    not_all_deleted: "Copylatchはゴミ箱に移動しましたが、一部のデータを削除できませんでした",
 
     software_update: "ソフトウェアアップデート",
     new_version: "Copylatchの新しいバージョンがあります",

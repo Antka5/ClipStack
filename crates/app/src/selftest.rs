@@ -20,10 +20,11 @@ use crate::prefs::Prefs;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
+use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, IconButton};
 use copylatch_core::{
-    Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
+    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
 use objc2::rc::{Retained, autoreleasepool};
@@ -32,7 +33,7 @@ use objc2::{
     AnyThread, ClassType, DowncastTarget, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
@@ -145,6 +146,8 @@ pub fn run(mtm: MainThreadMarker) {
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
+        // The last one: it takes the history away.
+        uninstalling(mtm, &board, &dir);
     }
     // SAFETY: gives the private pasteboard back to the system.
     let _: () = unsafe { msg_send![&*board, releaseGlobally] };
@@ -935,6 +938,89 @@ fn old_name(dir: &Path) {
     std::fs::write(old.join("history.sqlite"), "newer").expect("history");
     check!("and never replaced", crate::app::history_folder(&support) == new && read(&new) == "from ClipStack");
     check!("nor is the other one touched", read(&old) == "newer");
+}
+
+/// The contents of an alert, in a window of the same size: macOS does not draw the
+/// alert itself until it waits for an answer.
+fn shown(mtm: MainThreadMarker, alert: &NSAlert) -> Retained<NSWindow> {
+    alert.layout();
+    let contents = alert.window().contentView().expect("an alert has contents");
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView;
+    // SAFETY: the window is owned by a Retained, which releases it.
+    let window = unsafe {
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            contents.frame(),
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    window.setTitlebarAppearsTransparent(true);
+    window.setContentView(Some(&contents));
+    crate::app::present(&window, false);
+    window
+}
+
+/// Removes a made-up app, with the temporary history of these tests.
+fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let history = dir.join("history.sqlite");
+    let place = dir.join("Applications");
+    // Anyone who finds it in the Trash can tell what it is.
+    let bundle = place.join("Copylatch self-test.app");
+    std::fs::create_dir_all(bundle.join("Contents")).expect("bundle");
+
+    let hidden = dir.join("AppTranslocation/Copylatch.app");
+    std::fs::create_dir_all(&hidden).expect("bundle");
+    check!("an app in its place can go to the Trash", update::movable(&bundle));
+    check!("not a copy macOS runs from a hidden folder", !update::movable(&hidden));
+    let lock = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).expect("permissions");
+    lock(0o500);
+    check!("nor one in a folder of someone else", !update::movable(&bundle));
+
+    let question = Question::new(mtm);
+    check!("uninstalling deletes everything", question.keep() == Keep::default());
+    // SAFETY: a click with no sender is allowed.
+    unsafe { question.settings.performClick(None) };
+    let keep = question.keep();
+    check!("unless the user keeps something", keep == Keep { settings: true, history: false });
+    let returns = |b: &Retained<NSButton>| b.keyEquivalent().to_string() == "\r";
+    check!("and Return does not answer", !question.alert.buttons().iter().any(|b| returns(&b)));
+
+    app().apply(Settings { max_mb: 250, ..Settings::default() });
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO")]]);
+    app().toggle_pin(app().store().rows(&Query::parse("privatissimo"), None).expect("rows")[0].id);
+    let failed = uninstall::remove(&bundle, Keep::default()).is_err();
+    check!("an app that cannot move loses nothing", failed && bundle.exists() && titles("privatissimo").len() == 1);
+    lock(0o700);
+    let trashed = uninstall::remove(&bundle, keep);
+    let there = trashed.as_ref().is_ok_and(|p| p.join("Contents").exists() && !p.starts_with(dir));
+    check!("the app goes to the Trash", there && !bundle.exists());
+    if let Some(p) = trashed.ok().filter(|p| p.to_string_lossy().contains("Copylatch self-test")) {
+        std::fs::remove_dir_all(p).expect("out of the Trash");
+    }
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO, troppo tardi")]]);
+    let left: Vec<_> = std::fs::read_dir(dir).expect("folder").flatten().map(|f| f.path()).collect();
+    check!("only the settings are left", left == [history.as_path()]);
+    let data = std::fs::read(&history).unwrap_or_default();
+    check!("with no trace of the clips", !data.windows(12).any(|w| w == b"PRIVATISSIMO"));
+    let again = Store::open(&history).expect("the history");
+    check!("and a new installation finds them", again.settings().is_ok_and(|s| s.max_mb == 250));
+
+    // Preferences under a made-up name, and a process that has already ended.
+    let id = format!("test.copylatch.{}", std::process::id());
+    let defaults = |args: &[&str]| std::process::Command::new("/usr/bin/defaults").args(args).output();
+    let written = defaults(&["write", &id, "AppleLanguages", "-array", "it"]).is_ok_and(|o| o.status.success());
+    let mut ended = std::process::Command::new("/usr/bin/true").spawn().expect("a process");
+    ended.wait().expect("ended");
+    let file = PathBuf::from(std::env::var_os("HOME").expect("home")).join(format!("Library/Preferences/{id}.plist"));
+    uninstall::forget_preferences(&id, ended.id());
+    spin(mtm, 2.5);
+    let known = defaults(&["read", &id]).is_ok_and(|o| o.status.success());
+    check!("the preferences go too, with their file", written && !known && !file.exists());
 }
 
 // MARK: Pictures
@@ -2168,6 +2254,20 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             }
             app().updates().close();
         }
+        let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let alerts = [
+            (Question::new(mtm).alert, "uninstall"),
+            (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
+            (by_hand(tr().not_all_deleted), "uninstall-left"),
+        ];
+        for (alert, name) in alerts {
+            let window = shown(mtm, &alert);
+            spin(mtm, 0.1);
+            look(std::slice::from_ref(&window), name);
+            let title = alert.messageText().to_string();
+            assert!(window.contentView().is_some_and(|v| says(&v, &title)), "the texts of an alert are not looked at");
+            window.orderOut(None);
+        }
         spin(mtm, 0.05);
         check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
         check!("with the filters in the middle", !off_center);
@@ -2336,6 +2436,11 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             check!(format!("screenshot: busy, {name}"), shoot(&[w.window()], &dir.join(format!("busy-{name}.png"))));
         }
         app().updates().close();
+        let window = shown(mtm, &Question::new(mtm).alert);
+        spin(mtm, 0.4);
+        let path = dir.join(format!("uninstall-{name}.png"));
+        check!(format!("screenshot: uninstall, {name}"), shoot(std::slice::from_ref(&window), &path));
+        window.orderOut(None);
         spin(mtm, 0.2);
     }
 }
