@@ -17,8 +17,27 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+/// Printing takes ten milliseconds on that machine, so what happens is told later.
+static SAID: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+static BEGINNING: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+pub fn say(what: String) {
+    SAID.lock().expect("said").push((Instant::now(), what));
+}
+
+macro_rules! say {
+    ($($t:tt)*) => { say(format!($($t)*)) };
+}
+
+fn tell() {
+    let all = std::mem::take(&mut *SAID.lock().expect("said"));
+    for (at, what) in all {
+        println!("PROBE {:>7} {what}", at.saturating_duration_since(*BEGINNING).as_millis());
+    }
+}
 
 const V: u16 = 9;
 const S_KEY: u16 = 1;
@@ -145,7 +164,7 @@ fn pastes(mtm: MainThreadMarker, gaps: &[u64]) {
 /// Somebody asked for a clip of the queue.
 pub fn asked(clip: i64, kind: &NSString) {
     let title = app().store().clip(clip).ok().flatten().map(|c| c.title).unwrap_or_default();
-    println!("PROBE    {title:?} as {kind}, {} after V: {}", since_v(), hands());
+    say!("   {title:?} as {kind}, {} after V: {}", since_v(), hands());
 }
 
 /// What the app can know, without a permission.
@@ -211,7 +230,7 @@ fn wait_front(mtm: MainThreadMarker, id: &str, seconds: u64) -> bool {
         }
         live(mtm, 100);
     }
-    println!("PROBE    {id} never came to the front, {} is there", front().0);
+    say!("   {id} never came to the front, {} is there", front().0);
     false
 }
 
@@ -253,6 +272,7 @@ fn choose_in_context(mtm: MainThreadMarker, at: NSPoint, item: &str) -> Option<(
 }
 
 fn picture(shots: Option<&Path>, name: &str) {
+    tell();
     if let Some(dir) = shots {
         let _ = Command::new("screencapture").arg("-x").arg(dir.join(format!("probe-{name}.png"))).status();
     }
@@ -276,7 +296,7 @@ define_class!(
         /// Gives only what is asked for, so that every question of an app is seen.
         #[unsafe(method(pasteboard:item:provideDataForType:))]
         fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSPasteboardType) {
-            println!("PROBE      {kind}, {} after V", since_v());
+            say!("     {kind}, {} after V", since_v());
             let name = kind.to_string();
             if let Some((_, data)) = self.ivars().0.iter().find(|(k, _)| *k == name) {
                 item.setData_forType(&NSData::with_bytes(data), kind);
@@ -287,6 +307,7 @@ define_class!(
 
 /// Pastes something once, and tells what the app in front asks for and when.
 fn span(mtm: MainThreadMarker, name: &str, items: &[&[(&str, &[u8])]]) {
+    tell();
     let (objects, givers): (Vec<_>, Vec<_>) = items
         .iter()
         .map(|kinds| {
@@ -307,7 +328,7 @@ fn span(mtm: MainThreadMarker, name: &str, items: &[&[(&str, &[u8])]]) {
     let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = objects;
     board.writeObjects(&NSArray::from_retained_slice(&objects));
     live(mtm, 700);
-    println!("PROBE -- {name}, one paste, in front {}", front().0);
+    say!("-- {name}, one paste, in front {}", front().0);
     paste(mtm, 1300);
     drop(givers);
 }
@@ -334,10 +355,11 @@ fn start(mtm: MainThreadMarker, name: &str, texts: &[&str], directly: bool) {
 
 /// All that is in the history, from the oldest.
 fn begin(mtm: MainThreadMarker, name: &str, directly: bool) {
+    tell();
     let mut ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
     ids.reverse();
     app().use_in_turn(&ids, false, directly);
-    println!("PROBE == {name}: {} to paste, in front {}", app().queue().left(), front().0);
+    say!("== {name}: {} to paste, in front {}", app().queue().left(), front().0);
     live(mtm, 1000);
 }
 
@@ -347,6 +369,7 @@ fn left() -> usize {
 
 const WORDS: [&str; 6] = ["uno\n", "due\n", "tre\n", "quattro\n", "cinque\n", "sei\n"];
 const QUICKLY: [u64; 6] = [500, 300, 250, 200, 160, 900];
+const AT_ONCE: [u64; 6] = [130, 130, 130, 130, 130, 900];
 
 // MARK: A page
 
@@ -355,18 +378,19 @@ type Told = Arc<Mutex<Vec<String>>>;
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>probe</title>
 <style>input,textarea,div{position:fixed;left:40px;width:400px;height:40px;font-size:18px} div{background:#eee;overflow:auto}</style>
 <input id=name style='top:20px'><input id=word type=password style='top:80px'><input id=mail style='top:140px'>
-<textarea id=busy style='top:20px;left:500px;height:200px'></textarea><textarea id=note style='top:200px;height:130px'></textarea><div id=rich contenteditable style='top:350px;height:130px'></div>
+<textarea id=busy style='top:20px;left:500px;height:200px'></textarea><textarea id=own style='top:240px;left:500px;height:200px'></textarea><textarea id=note style='top:200px;height:130px'></textarea><div id=rich contenteditable style='top:350px;height:130px'></div>
 <script>const tell = s => fetch('/log?' + encodeURIComponent(s).replaceAll('%0A','/'));
 const all = [...document.querySelectorAll('input,textarea,div')];
 const top0 = () => window.mozInnerScreenY ?? (screenY + outerHeight - innerHeight);
 const where = () => all.forEach(e => { const r = e.getBoundingClientRect();
   tell('at ' + e.id + ' ' + (screenX + r.x + r.width/2) + ' ' + (top0() + r.y + r.height/2)) });
 setTimeout(where, 1500); setTimeout(where, 4000);
+const work = () => { const from = performance.now(); while (performance.now() - from < 450); };
 all.forEach(e => {
-  e.onpaste = p => { const from = performance.now(); if (e.id == 'busy') while (performance.now() - from < 450);
-    const d = p.clipboardData, t = d.getData('text/plain'), h = d.getData('text/html');
-    tell('paste in ' + e.id + ': ' + t + ' and ' + h.length + ' of html') };
-  e.oninput = () => tell(e.id + ' = ' + (e.value ?? e.innerText)) });
+  e.onpaste = p => { const d = p.clipboardData, t = d.getData('text/plain'), h = d.getData('text/html');
+    tell('paste in ' + e.id + ': ' + t + ' and ' + h.length + ' of html');
+    if (e.id == 'own') { p.preventDefault(); e.setRangeText(t, e.selectionStart, e.selectionEnd, 'end'); work(); tell('own = ' + e.value) } };
+  e.oninput = () => { if (e.id == 'busy') work(); tell(e.id + ' = ' + (e.value ?? e.innerText)) } });
 </script>";
 
 /// A page that tells what is pasted in it.
@@ -397,7 +421,7 @@ fn answer(stream: &std::net::TcpStream, told: &Told) {
     let body = if let Some(s) = path.strip_prefix("/log?") {
         let all = [("%20", " "), ("%3D", "="), ("%2F", "/"), ("%2C", ","), ("%3A", ":"), ("%C2%A0", " ")];
         let s = all.iter().fold(s.to_string(), |s, (from, to)| s.replace(from, to));
-        println!("PROBE    page: {s}");
+        say!("   page: {s}");
         told.lock().expect("told").push(s);
         ""
     } else {
@@ -432,7 +456,7 @@ fn enter(mtm: MainThreadMarker, at: NSPoint) {
 }
 
 fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, told: &Told) {
-    let there = || ["name", "word", "note", "rich", "busy"].map(|id| place(told, id));
+    let there = || ["name", "word", "note", "rich", "busy", "own"].map(|id| place(told, id));
     let end = Instant::now() + Duration::from_secs(60);
     while there().iter().any(Option::is_none) && Instant::now() < end {
         live(mtm, 200);
@@ -440,13 +464,13 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
     live(mtm, 3000);
     // One that is not in front gets there with a click.
     if let (Some(at), true) = (there()[2], front().0 != id) {
-        println!("PROBE    {} is in front, clicking {name}", front().0);
+        say!("   {} is in front, clicking {name}", front().0);
         click(mtm, at);
         live(mtm, 1500);
     }
-    let [Some(first), Some(word), Some(note), Some(rich), Some(busy)] = there() else {
+    let [Some(first), Some(word), Some(note), Some(rich), Some(busy), Some(own)] = there() else {
         picture(shots, name);
-        return println!("PROBE    {name} never told where its fields are");
+        return say!("   {name} never told where its fields are");
     };
     for (at, field) in [(note, "plain"), (rich, "formatted")] {
         enter(mtm, at);
@@ -458,7 +482,7 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
     start(mtm, &format!("{name}, a form"), &["michele", "segreto", "posta", "nota"], false);
     for _ in 0..4 {
         paste(mtm, 450);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
         press(mtm, TAB, None);
         live(mtm, 350);
     }
@@ -471,7 +495,7 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
         live_until(mtm, at + Duration::from_millis(300));
     }
     live(mtm, 700);
-    println!("PROBE    left {}", left());
+    say!("   left {}", left());
     picture(shots, &format!("{name}-form"));
     // ⌘ comes up before the browser asks, and in this field nobody knows when it was down.
     enter(mtm, word);
@@ -479,31 +503,38 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
     for _ in 0..2 {
         command_v(mtm, 0);
         live(mtm, 1000);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
     for (at, field) in [(note, "plain"), (rich, "formatted")] {
         enter(mtm, at);
         start(mtm, &format!("{name}, quickly in the {field} field"), &WORDS, false);
         pastes(mtm, &QUICKLY);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
+    enter(mtm, note);
+    start(mtm, &format!("{name}, as quickly as one can"), &WORDS, false);
+    pastes(mtm, &AT_ONCE);
+    say!("   left {}", left());
     // It takes a while for each one, and the keys do not wait for it.
-    enter(mtm, busy);
-    start(mtm, &format!("{name}, quickly in a busy page"), &WORDS, false);
-    pastes(mtm, &[200, 200, 200, 200, 200, 3500]);
-    println!("PROBE    left {}", left());
+    for (at, how) in [(busy, "busy after it"), (own, "that pastes by itself")] {
+        enter(mtm, at);
+        live(mtm, 600);
+        start(mtm, &format!("{name}, quickly in a page {how}"), &WORDS, false);
+        pastes(mtm, &[200, 200, 200, 200, 200, 3500]);
+        say!("   left {}", left());
+    }
     picture(shots, &format!("{name}-quickly"));
     enter(mtm, note);
     start(mtm, &format!("{name}, with the menus"), &["edit1", "edit2", "context1", "context2"], false);
     for _ in 0..2 {
-        println!("PROBE    menu {:?}", choose_in_menu(mtm, "Edit", "Paste"));
+        say!("   menu {:?}", choose_in_menu(mtm, "Edit", "Paste"));
         live(mtm, 900);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
     for _ in 0..2 {
-        println!("PROBE    context {:?}", choose_in_context(mtm, note, "Paste"));
+        say!("   context {:?}", choose_in_context(mtm, note, "Paste"));
         live(mtm, 900);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
     // Nobody pastes here, and yet something is pressed with ⌘ and a menu opens.
     enter(mtm, note);
@@ -516,10 +547,37 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
     live(mtm, 900);
     press(mtm, ESCAPE, None);
     live(mtm, 500);
-    println!("PROBE    left {}, it must be 2", left());
+    say!("   left {}, it must be 2", left());
     pastes(mtm, &[700, 700]);
-    println!("PROBE    left {}", left());
+    say!("   left {}", left());
     picture(shots, &format!("{name}-menus"));
+    // The address bar offers to paste and go, and for that it may look. Just before,
+    // something else is pressed with Command, which may seem one more paste.
+    let bar = match name {
+        "safari" => NSPoint::new(512.0, 57.0),
+        "chrome" => NSPoint::new(512.0, 116.0),
+        _ => NSPoint::new(512.0, 86.0),
+    };
+    enter(mtm, note);
+    start(mtm, &format!("{name}, the menu of the address"), &["barra1", "barra2", "barra3"], false);
+    paste(mtm, 400);
+    press(mtm, A, Some((55, COMMAND)));
+    live(mtm, 200);
+    paste(mtm, 700);
+    say!("   now the menu, left {}", left());
+    mouse(5, bar, 0);
+    live(mtm, 80);
+    mouse(3, bar, 1);
+    live(mtm, 60);
+    mouse(4, bar, 1);
+    live(mtm, 1000);
+    picture(shots, &format!("{name}-address"));
+    say!("   left {}, it must be 1", left());
+    press(mtm, ESCAPE, None);
+    live(mtm, 500);
+    enter(mtm, note);
+    paste(mtm, 700);
+    say!("   left {}", left());
 }
 
 /// Another process that reads whatever is copied, and does not care about markers.
@@ -532,7 +590,7 @@ pub fn read_all() -> ! {
         if count != seen {
             seen = count;
             let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
-            println!("PROBE    the other manager read {text:?}");
+            say!("   the other manager read {text:?}");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -552,13 +610,15 @@ fn save(mtm: MainThreadMarker) {
 }
 
 pub fn run(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
+    LazyLock::force(&BEGINNING);
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(600));
-        println!("PROBE gave up");
+        say!("gave up");
+        tell();
         std::process::exit(0);
     });
     // SAFETY: only answers.
-    println!("PROBE trusted: {}, {}", unsafe { AXIsProcessTrusted() }, hands());
+    say!("trusted: {}, {}", unsafe { AXIsProcessTrusted() }, hands());
     // The window of a new version would come to the front, over the pages.
     app().apply(Settings { paste_directly: true, check_updates: false, ..Settings::default() });
     let dir: PathBuf = dir.join("probe");
@@ -592,7 +652,7 @@ pub fn run(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
         if child.is_ok() {
             browser(mtm, shots, name, id, &told);
         } else {
-            println!("PROBE    no {name}: {child:?}");
+            say!("   no {name}: {child:?}");
         }
         if let Ok(mut c) = child {
             let _ = c.kill();
@@ -607,7 +667,8 @@ pub fn run(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     text_edit(mtm, &dir, shots);
     terminal(mtm, &dir, shots);
     finder(mtm, &dir, shots);
-    println!("PROBE done");
+    say!("done");
+    tell();
     let _ = std::io::stdout().flush();
 }
 
@@ -624,43 +685,49 @@ fn text_edit(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     start(mtm, "TextEdit, quickly", &WORDS, false);
     pastes(mtm, &QUICKLY);
     save(mtm);
-    println!("PROBE    left {}, text: {}", left(), text_of(&file));
+    say!("   left {}, text: {}", left(), text_of(&file));
+
+    live(mtm, 1500);
+    start(mtm, "TextEdit, quickly again", &WORDS, false);
+    pastes(mtm, &QUICKLY);
+    save(mtm);
+    say!("   left {}, text: {}", left(), text_of(&file));
 
     start(mtm, "TextEdit, after going to another app and back", &["qui1\n", "qui2\n", "qui3\n"], false);
     paste(mtm, 700);
     let _ = Command::new("open").args(["-a", "Finder"]).status();
     live(mtm, 1500);
-    println!("PROBE    left {} in {}", left(), front().0);
+    say!("   left {} in {}", left(), front().0);
     let _ = Command::new("open").args(["-a", "TextEdit"]).status();
     live(mtm, 1500);
-    println!("PROBE    left {} in {}", left(), front().0);
+    say!("   left {} in {}", left(), front().0);
     paste(mtm, 700);
     paste(mtm, 700);
     save(mtm);
-    println!("PROBE    left {}, text: {}", left(), text_of(&file));
+    say!("   left {}, text: {}", left(), text_of(&file));
 
     start(mtm, "TextEdit, with the menus", &["edit1\n", "edit2\n", "context1\n", "context2\n"], false);
     for _ in 0..2 {
-        println!("PROBE    menu {:?}", choose_in_menu(mtm, "Edit", "Paste"));
+        say!("   menu {:?}", choose_in_menu(mtm, "Edit", "Paste"));
         live(mtm, 900);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
     let window = unsafe { Retained::from_raw(AXUIElementCreateApplication(front().1)) };
     let at = window.and_then(|w| attribute(&w, "AXFocusedWindow")).and_then(|w| middle(&w));
     for _ in 0..2 {
         let done = at.and_then(|at| choose_in_context(mtm, at, "Paste"));
-        println!("PROBE    context {done:?} at {at:?}");
+        say!("   context {done:?} at {at:?}");
         live(mtm, 900);
-        println!("PROBE    left {}", left());
+        say!("   left {}", left());
     }
     save(mtm);
-    println!("PROBE    left {}, text: {}", left(), text_of(&file));
+    say!("   left {}, text: {}", left(), text_of(&file));
 
     start(mtm, "TextEdit, the first pasted by the app", &["noi1\n", "noi2\n", "noi3\n"], true);
     paste(mtm, 500);
     paste(mtm, 500);
     save(mtm);
-    println!("PROBE    left {}, text: {}", left(), text_of(&file));
+    say!("   left {}, text: {}", left(), text_of(&file));
     picture(shots, "textedit");
 
     let reader = Command::new(std::env::current_exe().expect("path")).args(["--self-test", "--probe-reader"]).spawn();
@@ -668,7 +735,7 @@ fn text_edit(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     start(mtm, "TextEdit, with a manager that reads everything", &["altro1\n", "altro2\n", "altro3\n"], false);
     (0..3).for_each(|_| paste(mtm, 1200));
     save(mtm);
-    println!("PROBE    left {}, text: {}", left(), text_of(&file));
+    say!("   left {}, text: {}", left(), text_of(&file));
     if let Ok(mut r) = reader {
         let _ = r.kill();
     }
@@ -692,7 +759,7 @@ fn text_edit(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
         (0..3).for_each(|_| paste(mtm, 900));
         save(mtm);
         let names: Vec<_> = std::fs::read_dir(&folder).expect("dir").flatten().map(|e| e.file_name()).collect();
-        println!("PROBE    left {}, text: {:?}, files {names:?}", left(), text_of(&folder));
+        say!("   left {}, text: {:?}, files {names:?}", left(), text_of(&folder));
         picture(shots, "mixed");
     }
     let _ = Command::new("pkill").args(["-x", "TextEdit"]).status();
@@ -714,7 +781,8 @@ fn terminal(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     press(mtm, D, Some((59, CONTROL)));
     live(mtm, 800);
     let text = std::fs::read_to_string(&out).unwrap_or_default().trim().replace('\n', " / ");
-    println!("PROBE    left {}, text: {text}", left());
+    say!("   left {}, text: {text}", left());
+    tell();
     let _ = Command::new("pkill").args(["-x", "Terminal"]).status();
     live(mtm, 500);
 }
@@ -744,7 +812,7 @@ fn finder(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     for _ in 0..2 {
         paste(mtm, 2000);
         let names: Vec<_> = std::fs::read_dir(&to).expect("dir").flatten().map(|e| e.file_name()).collect();
-        println!("PROBE    left {}, files {names:?}", left());
+        say!("   left {}, files {names:?}", left());
     }
     picture(shots, "finder");
 }

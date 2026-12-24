@@ -149,6 +149,8 @@ impl Queue {
         let promise = |item| Promise::new(app().main_thread(), Source { clip, plain, item });
         let (count, promises) = pasteboard::promise(app().board(), &reps, plain, promise);
         app().wrote(count);
+        #[cfg(feature = "self-test")]
+        crate::probe::say(format!("   put {clip}"));
         let turn = Turn { clip, plain, past, count, promises, asked: None, tries, last: false };
         // Only now, or the pasteboard would still have the promises of the one before.
         self.now.replace(Some(turn));
@@ -169,7 +171,11 @@ impl Queue {
         turn.asked = Some((when, pastes));
         let last = past.clip.filter(|_| pastes == 0 && past.since.ago() < LATE);
         #[cfg(feature = "self-test")]
-        println!("PROBE      pastes {pastes}, more of the last one {}", last.is_some());
+        crate::probe::say(format!(
+            "     pastes {pastes}, behind {}, more of the last one {}",
+            past.behind,
+            last.is_some()
+        ));
         Some((last.unwrap_or(turn.clip), if pastes > 1 { SHORT_REST } else { REST }))
     }
 
