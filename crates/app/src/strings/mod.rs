@@ -78,7 +78,6 @@ pub struct Strings {
     pub pin: &'static str,
     pub unpin: &'static str,
     pub save: &'static str,
-    pub plain_text: &'static str,
     pub open_page: &'static str,
 
     pub selected: fn(u64) -> String,

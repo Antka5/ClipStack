@@ -59,7 +59,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Épingler",
     unpin: "Désépingler",
     save: "Enregistrer…",
-    plain_text: "Texte brut",
     open_page: "Ouvrir la page",
 
     selected: |n| format!("{n} éléments sélectionnés"),
@@ -86,7 +85,7 @@ pub const STRINGS: Strings = Strings {
     save_text: "Enregistrer",
     discard_question: "Ignorer les modifications\u{a0}?",
     discard: "Ignorer",
-    keep_editing: "Continuer",
+    keep_editing: "Continuer à modifier",
 
     stop_one_by_one: "Ne plus coller un par un",
     open_history: "Ouvrir l’historique",

@@ -57,7 +57,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Zet vast",
     unpin: "Maak los",
     save: "Bewaar…",
-    plain_text: "Zonder opmaak",
     open_page: "Open pagina",
 
     selected: |n| format!("{n} onderdelen geselecteerd"),
@@ -84,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     save_text: "Bewaar",
     discard_question: "Wijzigingen niet bewaren?",
     discard: "Niet bewaren",
-    keep_editing: "Ga door",
+    keep_editing: "Blijf bewerken",
 
     stop_one_by_one: "Stop met een voor een plakken",
     open_history: "Open geschiedenis",

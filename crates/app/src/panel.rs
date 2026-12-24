@@ -29,7 +29,8 @@ use objc2_app_kit::{
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
     NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification, NSObject,
-    NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString, NSURL,
+    ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -128,6 +129,20 @@ fn extended(entries: &[Entry], chosen: &[i64], down: bool) -> Option<Vec<i64>> {
     Some(if Some(&next) == others.last() { others.to_vec() } else { [chosen, &[next]].concat() })
 }
 
+/// The chosen clips with all those from the last of them to the one in a row, in the
+/// order they are met on the way. Those chosen already keep their place.
+fn stretched(entries: &[Entry], chosen: &[i64], row: usize) -> Option<Vec<i64>> {
+    let last = *chosen.last()?;
+    let from = entries.iter().position(|e| e.clip() == Some(last))?;
+    let already: HashSet<i64> = chosen.iter().copied().collect();
+    let way = entries.get(from.min(row)..=from.max(row))?.iter().filter_map(Entry::clip);
+    let mut new: Vec<i64> = way.filter(|id| !already.contains(id)).collect();
+    if row < from {
+        new.reverse();
+    }
+    Some([chosen, &new].concat())
+}
+
 /// The rows of the pinned clips on show, which are always at the top.
 fn pinned(entries: &[Entry]) -> Range<usize> {
     if entries.first() != Some(&Entry::Header(Section::Pinned)) {
@@ -182,6 +197,8 @@ struct Held {
 const LOOK_AFTER: f64 = 0.05;
 /// Seconds that the selection rests on a clip before its preview comes.
 const REST: f64 = 0.12;
+/// Seconds without a ⌫ before the next one can delete a clip, once the search is empty.
+const EMPTIED_PAUSE: f64 = 0.7;
 /// Seconds that a picture stays large without the mouse, which may only be on its
 /// way from the list to the preview.
 const LINGER: f64 = 0.25;
@@ -373,6 +390,11 @@ pub struct Ivars {
     /// The user is still writing a search: the selected clip, if any, is there because the
     /// search found it, and not because they went to it.
     found: Cell<bool>,
+    /// The list is for a search with some text.
+    searching: Cell<bool>,
+    /// When the search was emptied, or ⌫ was last pressed on after that. None once it has
+    /// been about clips.
+    emptied: Cell<Option<f64>>,
     /// What was in the search at the last thing that can be undone, or undone.
     typed: RefCell<String>,
     /// What is being dragged and no row has given yet, until the drag begins.
@@ -538,6 +560,10 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
+                // On one of the chosen ones, a click is for all of them.
+                if self.order(id).is_some() {
+                    return self.choose(|ids| app().use_clips(ids, false, true));
+                }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
                 app().use_clip(id, plain, true);
             }
@@ -737,6 +763,8 @@ impl Panel {
             resting: Cell::default(),
             chosen: RefCell::default(),
             found: Cell::new(false),
+            searching: Cell::new(false),
+            emptied: Cell::new(None),
             typed: RefCell::default(),
             held: Cell::new(None),
             also_dragged: RefCell::default(),
@@ -1064,6 +1092,12 @@ impl Panel {
     fn load(&self) {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
+        // Every change of the text comes here, whatever made it.
+        if v.searching.replace(!typed.is_empty()) && typed.is_empty() {
+            // The clock of the events. A pause that has begun only gets longer.
+            let now = NSProcessInfo::processInfo().systemUptime();
+            v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
+        }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
@@ -1397,16 +1431,26 @@ impl Panel {
 
     // MARK: Several clips
 
-    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. False for the
-    /// other clicks, which are not for this.
+    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. Once there are
+    /// some, one with ⇧ adds all those up to there. False for the other clicks, which are
+    /// not for this.
     pub fn pick(&self, row: NSInteger, flags: NSEventModifierFlags) -> bool {
         let clip = self.entry(row).and_then(|e| e.clip());
         let flags = self.not_held(flags);
         let picks = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Control);
+        let stretches = !picks && flags.contains(NSEventModifierFlags::Shift);
+        if clip.is_some() && stretches && !self.ivars().chosen.borrow().is_empty() {
+            let more = stretched(&self.ivars().entries.borrow(), &self.chosen(), row as usize);
+            if let Some(more) = more {
+                self.set_chosen(more);
+                self.say_chosen();
+            }
+            return true;
+        }
         let Some(id) = clip.filter(|_| picks) else { return false };
         self.stop_naming(true);
         // Selected by the mouse that came to click it, it has not been chosen yet.
-        let already = self.ivars().chosen.borrow().contains(&id);
+        let already = self.order(id).is_some();
         let mut chosen = self.chosen();
         chosen.retain(|c| *c != id);
         if !already {
@@ -1934,6 +1978,9 @@ impl Panel {
         self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
         let editor = editor(name.as_deref().unwrap_or(&v.search));
+        // ⌫ and the forward delete of full keyboards. What is being composed is text too.
+        let erases = matches!(code, 51 | 117);
+        let about_text = erases && self.still_erasing_text(event);
         // Never interfere with accents and Asian input methods while composing.
         if editor.as_ref().is_some_and(|e| {
             let marked: bool = unsafe { msg_send![&**e, hasMarkedText] };
@@ -1954,8 +2001,12 @@ impl Panel {
         let control = flags.contains(NSEventModifierFlags::Control);
         let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
+        // ⌫ alone, also when the modifiers of the shortcut are still down, is for clips
+        // once there is no text left.
+        let for_clips =
+            erases && v.search.stringValue().is_empty() && system::to_carbon(self.not_held(event.modifierFlags())) == 0;
         // One press is one clip deleted or pinned, however long it is.
-        if command && event.isARepeat() && (code == 51 || letter(event) == "p") {
+        if event.isARepeat() && (for_clips || command && (code == 51 || letter(event) == "p")) {
             return true;
         }
         let undo = command && !shift && letter(event) == "z";
@@ -1992,6 +2043,11 @@ impl Panel {
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
+            51 | 117 if for_clips => {
+                if !about_text {
+                    self.delete();
+                }
+            }
             // Whoever is still writing means the text, as everywhere else on the Mac.
             51 if command && v.found.get() => {
                 if let Some(e) = editor {
@@ -2015,6 +2071,20 @@ impl Panel {
             v.held.set(held);
         }
         true
+    }
+
+    /// Whether this ⌫ is still about the text of the search. Whoever empties it with many
+    /// presses, or a long one, does not stop at the last letter, and a mouse that is only
+    /// bumped selects a clip meanwhile. So the ones that follow do nothing, until a pause.
+    fn still_erasing_text(&self, event: &NSEvent) -> bool {
+        let v = self.ivars();
+        let now = event.timestamp();
+        let goes_on = v.emptied.get().is_some_and(|last| event.isARepeat() || now - last < EMPTIED_PAUSE);
+        let about_text = goes_on || !v.search.stringValue().is_empty();
+        // Keys pressed before the search was emptied may arrive after.
+        let last = v.emptied.get().map_or(now, |last| last.max(now));
+        v.emptied.set(about_text.then_some(last));
+        about_text
     }
 
     /// `key` was pressed with Command, or else with Control.
@@ -2221,7 +2291,7 @@ impl Panel {
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| self.add_action(menu, title, action);
-        let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
+        let formatted = app().has_format(&clip);
         if app().settings().paste_directly {
             add(tr().paste, sel!(pasteClip:));
             if formatted {
@@ -2339,6 +2409,10 @@ impl Panel {
 
     /// The same as a click on a clip.
     pub fn press(&self, id: i64) -> bool {
+        if self.order(id).is_some() {
+            self.soon(sel!(pasteClip:), 0.0);
+            return true;
+        }
         self.run(id, sel!(pasteClip:))
     }
 
@@ -2597,6 +2671,23 @@ mod tests {
         assert_eq!(after(&[5, 3], &[down, down, up, up]), [5, 3], "and back over it");
         assert_eq!(extended(&list, &[], down), None);
         assert_eq!(extended(&list, &[99], down), None, "a clip that is gone");
+    }
+
+    #[test]
+    fn the_selection_stretches_to_a_row() {
+        let clip = |id| Entry::Clip { id, nth: id as u32 };
+        // Clip 1 is in row 1, clip 3 in row 4.
+        let mut list = vec![Entry::Header(Section::Pinned), clip(1), clip(2), Entry::Header(Section::Today)];
+        list.extend((3..=6).map(clip));
+        let to = |chosen: &[i64], row| stretched(&list, chosen, row);
+        assert_eq!(to(&[2], 5), Some(vec![2, 3, 4]), "past a title");
+        assert_eq!(to(&[4], 1), Some(vec![4, 3, 2, 1]), "upwards, in that order");
+        assert_eq!(to(&[1, 5, 3], 7), Some(vec![1, 5, 3, 4, 6]), "from the last one, over those already there");
+        assert_eq!(to(&[2, 3], 4), Some(vec![2, 3]), "to the last one");
+        assert_eq!(to(&[2, 3], 2), Some(vec![2, 3]), "nothing new on the way");
+        assert_eq!(to(&[], 4), None);
+        assert_eq!(to(&[99], 4), None, "a clip that is gone");
+        assert_eq!(to(&[2], 8), None, "a row that is gone");
     }
 
     #[test]

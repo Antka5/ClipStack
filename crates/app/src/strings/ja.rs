@@ -57,7 +57,6 @@ pub const STRINGS: Strings = Strings {
     pin: "固定",
     unpin: "固定を解除",
     save: "保存…",
-    plain_text: "書式なし",
     open_page: "ページを開く",
 
     selected: |n| format!("{n}項目を選択中"),
