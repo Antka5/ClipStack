@@ -1,4 +1,4 @@
-"""Synthesize ClipStack's copy sounds. Run python3 scripts/make-sounds.py."""
+"""Synthesize Copylatch's copy sounds. Run python3 scripts/make-sounds.py."""
 
 from math import cos, exp, pi, sin, sqrt, tanh
 from pathlib import Path

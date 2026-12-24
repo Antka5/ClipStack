@@ -4,7 +4,7 @@
 //! nobody uses. macOS keeps the choice, where System Settings also puts the
 //! language of a single app, so the two always agree.
 
-use clipstack_core::{Version, text};
+use copylatch_core::{Version, text};
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSBundle, NSLocale, NSProcessInfo, NSString, NSUserDefaults, ns_string};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -78,7 +78,7 @@ pub struct Strings {
 
     pub open_history: &'static str,
     pub clear_history: &'static str,
-    pub about_clipstack: &'static str,
+    pub about_copylatch: &'static str,
     pub open_settings: &'static str,
     pub look_for_updates: &'static str,
     pub quit: &'static str,

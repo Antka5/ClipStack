@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-set="$work/ClipStack.iconset"
+set="$work/Copylatch.iconset"
 mkdir "$set"
 for size in 16 32 128 256 512; do
   for scale in 1 2; do
@@ -14,5 +14,5 @@ for size in 16 32 128 256 512; do
       --out "$set/icon_${size}x${size}${suffix}.png" >/dev/null
   done
 done
-iconutil --convert icns "$set" --output crates/app/resources/ClipStack.icns
+iconutil --convert icns "$set" --output crates/app/resources/Copylatch.icns
 cp "$set/icon_128x128@2x.png" assets/icon.png

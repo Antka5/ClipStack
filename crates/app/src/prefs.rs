@@ -6,7 +6,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::views::{self, ClipCell, Sizes, rect};
-use clipstack_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
+use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint, settings::modifier};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -113,7 +113,7 @@ define_class!(
     // SAFETY: NSButton may be subclassed and Recorder has no Drop.
     #[unsafe(super(NSButton))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackRecorder"]
+    #[name = "CopylatchRecorder"]
     #[ivars = Cell<bool>]
     struct Recorder;
 
@@ -230,7 +230,7 @@ pub struct Ivars {
     permission: Retained<NSTextField>,
     allow: Retained<NSButton>,
     hint: Retained<NSTextField>,
-    /// Permission and button, shown only to those who want ClipStack to paste.
+    /// Permission and button, shown only to those who want Copylatch to paste.
     paste_status: Retained<NSStackView>,
     /// Which sound to play, enabled only when there is one to play.
     sounds: OnceCell<Retained<NSPopUpButton>>,
@@ -245,7 +245,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and Prefs has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackPrefs"]
+    #[name = "CopylatchPrefs"]
     #[ivars = Ivars]
     pub struct Prefs;
 
@@ -470,7 +470,7 @@ impl Prefs {
         // From the bottom, where the coordinates begin.
         let clips = [
             (clip(Kind::Link, REPOSITORY, "Safari"), views::app_icon("com.apple.Safari", 24.0)),
-            (clip(Kind::Text, tr().move_note, "ClipStack"), ours),
+            (clip(Kind::Text, tr().move_note, "Copylatch"), ours),
         ];
         for (i, (clip, icon)) in clips.iter().enumerate() {
             let cell = ClipCell::new(mtm, sizes);
@@ -661,7 +661,7 @@ impl Prefs {
         let icon = NSImageView::imageViewWithImage(&image, mtm);
         icon.widthAnchor().constraintEqualToConstant(96.0).setActive(true);
         icon.heightAnchor().constraintEqualToConstant(96.0).setActive(true);
-        let name = views::label(mtm, "ClipStack", 20.0, &NSColor::labelColor());
+        let name = views::label(mtm, "Copylatch", 20.0, &NSColor::labelColor());
         name.setFont(Some(&NSFont::boldSystemFontOfSize(20.0)));
         let version = format!("{} {}", tr().version, env!("CARGO_PKG_VERSION"));
         let version = views::label(mtm, &version, 12.0, &NSColor::secondaryLabelColor());

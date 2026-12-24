@@ -30,7 +30,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements and UpdateWindow has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipStackUpdateWindow"]
+    #[name = "CopylatchUpdateWindow"]
     #[ivars = Ivars]
     pub struct UpdateWindow;
 

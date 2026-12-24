@@ -1,5 +1,5 @@
 name: Feature request
-description: Something ClipStack should do
+description: Something Copylatch should do
 labels: [enhancement]
 body:
   - type: textarea

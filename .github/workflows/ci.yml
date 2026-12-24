@@ -22,7 +22,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo clippy -p clipstack --locked -- -D warnings
+      - run: cargo clippy -p copylatch --locked -- -D warnings
       - run: cargo test --workspace --locked
 
   app:
@@ -32,13 +32,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p clipstack --features self-test
+      - run: cargo build --release --locked -p copylatch --features self-test
       - name: Behaviour
-        run: target/release/clipstack --self-test --visible screenshots
+        run: target/release/copylatch --self-test --visible screenshots
       - name: Languages
-        run: target/release/clipstack --self-test --visible --languages screenshots/languages
+        run: target/release/copylatch --self-test --visible --languages screenshots/languages
       - name: Memory
-        run: target/release/clipstack --self-test --visible --memory
+        run: target/release/copylatch --self-test --visible --memory
       # The real certificate is only for releases. This one lasts a day and shows
       # that signing works before a tag depends on it.
       - name: Make a throwaway certificate
@@ -53,14 +53,18 @@ jobs:
       - name: Bundle and sign
         run: |
           ./scripts/bundle.sh
-          codesign -d -r- dist/ClipStack.app 2>&1 | grep 'certificate leaf'
+          codesign -d -r- dist/Copylatch.app 2>&1 | grep 'certificate leaf'
       - name: Install from the disk image
         run: |
-          hdiutil attach dist/ClipStack-*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image"
+          hdiutil attach dist/Copylatch-*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image"
           test "$(readlink "$RUNNER_TEMP/image/Applications")" = /Applications
-          ditto "$RUNNER_TEMP/image/ClipStack.app" "$RUNNER_TEMP/ClipStack.app"
+          ditto "$RUNNER_TEMP/image/Copylatch.app" "$RUNNER_TEMP/Copylatch.app"
           hdiutil detach "$RUNNER_TEMP/image"
-          codesign --verify --strict "$RUNNER_TEMP/ClipStack.app"
+          codesign --verify --strict "$RUNNER_TEMP/Copylatch.app"
+      - name: Update a copy from when it was called ClipStack
+        run: |
+          ditto -x -k dist/ClipStack-*.zip "$RUNNER_TEMP/old"
+          codesign --verify --strict -R='identifier "io.github.antka5.clipstack"' "$RUNNER_TEMP/old/ClipStack.app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

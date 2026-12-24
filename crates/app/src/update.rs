@@ -8,7 +8,7 @@ use crate::app::{app, come_forward};
 use crate::strings::tr;
 use crate::system;
 use crate::update_window::UpdateWindow;
-use clipstack_core::{Version, text};
+use copylatch_core::{Version, text};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
@@ -24,7 +24,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 const LATEST: &str = "https://api.github.com/repos/Antka5/ClipStack/releases/latest";
 const PAGE: &str = "https://github.com/Antka5/ClipStack/releases/latest";
-const DOWNLOADS: &str = "https://github.com/Antka5/ClipStack/releases/download/";
+/// The repository still has the old name of the app. Once it takes the new one, GitHub
+/// sends the addresses above on, but answers with the second of these.
+const DOWNLOADS: [&str; 2] = [
+    "https://github.com/Antka5/ClipStack/releases/download/",
+    "https://github.com/Antka5/Copylatch/releases/download/",
+];
 /// Self-tests may also read local files. The app we publish never does.
 const PROTOCOLS: &str = if cfg!(feature = "self-test") { "=https,file" } else { "=https" };
 
@@ -155,7 +160,7 @@ impl Updates {
                 self.offer(release, place, manual);
             }
             Err(why) => {
-                eprintln!("clipstack: cannot look for updates: {why}");
+                eprintln!("copylatch: cannot look for updates: {why}");
                 self.not_before.set(system::now() + HOUR);
                 if manual {
                     self.failed(tr().cannot_look, &why);
@@ -235,14 +240,14 @@ impl Updates {
         let place = self.offered.borrow().as_ref().and_then(|(_, p)| p.clone());
         let Some(place) = place.filter(|_| app().live()) else { return };
         let started = Command::new("/bin/sh")
-            .args(["-c", SCRIPT, "clipstack-update", &std::process::id().to_string()])
+            .args(["-c", SCRIPT, "copylatch-update", &std::process::id().to_string()])
             .args([old, &place.bundle])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
         if let Err(e) = started {
-            eprintln!("clipstack: cannot restart: {e}");
+            eprintln!("copylatch: cannot restart: {e}");
         }
         NSApplication::sharedApplication(app().main_thread()).terminate(None);
     }
@@ -296,7 +301,7 @@ fn open_page() {
 /// Self-tests can point to a file instead.
 fn feed() -> String {
     #[cfg(feature = "self-test")]
-    if let Ok(file) = std::env::var("CLIPSTACK_FEED") {
+    if let Ok(file) = std::env::var("COPYLATCH_FEED") {
         return file;
     }
     LATEST.into()
@@ -316,14 +321,16 @@ pub fn parse(json: &[u8]) -> Option<Release> {
         Some(d.objectForKey(&NSString::from_str(key))?.downcast::<NSString>().ok()?.to_string())
     };
     let version = Version::parse(&string(&root, "tag_name")?)?;
-    let name = format!("ClipStack-{version}.zip");
+    let name = format!("Copylatch-{version}.zip");
     let assets = root.objectForKey(&NSString::from_str("assets"))?.downcast::<NSArray>().ok()?;
     let url = assets
         .iter()
         .filter_map(|a| a.downcast::<NSDictionary>().ok())
         .find(|a| string(a, "name").as_deref() == Some(&name))
         .and_then(|a| string(&a, "browser_download_url"))
-        .filter(|u| u.starts_with(DOWNLOADS) || cfg!(feature = "self-test") && u.starts_with("file://"))?;
+        .filter(|u| {
+            DOWNLOADS.iter().any(|d| u.starts_with(d)) || cfg!(feature = "self-test") && u.starts_with("file://")
+        })?;
     Some(Release { version, notes: text::plain_notes(&string(&root, "body").unwrap_or_default()), url })
 }
 
@@ -388,11 +395,11 @@ pub fn work_dir(bundle: &Path) -> Result<PathBuf, String> {
 /// Unpacks, checks and only then touches the installed app.
 pub fn replace(zip: &Path, work: &Path, version: Version, place: &Place) -> Result<(), String> {
     let fake = |detail: String| {
-        eprintln!("clipstack: update refused: {detail}");
+        eprintln!("copylatch: update refused: {detail}");
         tr().not_genuine.to_string()
     };
     let unpacked = work.join("new");
-    let new = unpacked.join("ClipStack.app");
+    let new = unpacked.join("Copylatch.app");
     run("/usr/bin/ditto", ["-x".as_ref(), "-k".as_ref(), zip.as_os_str(), unpacked.as_os_str()]).map_err(fake)?;
     if !std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir()) {
         return Err(fake("no app inside".into()));
@@ -416,7 +423,7 @@ pub fn replace(zip: &Path, work: &Path, version: Version, place: &Place) -> Resu
     std::fs::rename(&place.bundle, &old).map_err(refused)?;
     std::fs::rename(&new, &place.bundle).map_err(|e| {
         if let Err(e) = std::fs::rename(&old, &place.bundle) {
-            eprintln!("clipstack: cannot put the old version back: {e}");
+            eprintln!("copylatch: cannot put the old version back: {e}");
         }
         refused(e)
     })

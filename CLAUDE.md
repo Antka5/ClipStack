@@ -1,4 +1,4 @@
-# ClipStack
+# Copylatch
 
 Read `CONTRIBUTING.md` for the layout, the memory rules and the checks to run, and `docs/design.md` before changing how things work.
 

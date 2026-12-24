@@ -17,4 +17,5 @@ security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keycha
 security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
 
 echo "CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+# The name inside the certificate, which stays the same.
 echo "CODESIGN_IDENTITY=ClipStack Release Signing" >> "$GITHUB_ENV"

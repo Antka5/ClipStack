@@ -1,6 +1,6 @@
 [package]
-name = "clipstack-core"
-description = "History storage, search and retention for ClipStack"
+name = "copylatch-core"
+description = "History storage, search and retention for Copylatch"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,7 +1,7 @@
 //! Reading and writing the system pasteboard.
 
 use crate::strings::tr;
-use clipstack_core::{Capture, Representation, Settings, classify::is_image, uti};
+use copylatch_core::{Capture, Representation, Settings, classify::is_image, uti};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
