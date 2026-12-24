@@ -12,8 +12,8 @@ use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
-    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextView, NSView, NSVisualEffectView,
+    NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -365,10 +365,7 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
 
 fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
     let font = NSFont::systemFontOfSize(12.0 * Sizes::chosen().scale);
-    let sample = NSString::from_str(text::prefix(s, 1500));
-    let measure = NSTextField::wrappingLabelWithString(&sample, mtm);
-    measure.setFont(Some(&font));
-    let wanted = measure.sizeThatFits(NSSize::new(INNER, 10_000.0)).height + 4.0;
+    let wanted = views::text_height(mtm, s, &font, INNER);
 
     let scroll = NSTextView::scrollableTextView(mtm);
     let view = scroll.documentView()?.downcast::<NSTextView>().ok()?;
@@ -419,6 +416,9 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
 
 fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
+    if app().can_edit(c) {
+        out.push((tr().edit, sel!(editClip:)));
+    }
     match c.kind {
         Kind::Image => out.push((tr().save, sel!(saveClip:))),
         Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {

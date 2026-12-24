@@ -1,5 +1,6 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
+use crate::editor::{self, Editor};
 use crate::panel::Panel;
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
@@ -10,7 +11,9 @@ use crate::update::Updates;
 use crate::{images, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
-use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::{
+    Arrangement, Capture, Clip, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
@@ -70,6 +73,8 @@ pub struct Ivars {
     /// Closed, but possibly still on the call stack: freed on the next turn.
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
+    /// One for each text being changed. The closed ones are freed later too.
+    editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
@@ -174,6 +179,7 @@ define_class!(
         fn reap(&self, _: Option<&AnyObject>) {
             self.ivars().closing.borrow_mut().take();
             self.ivars().closing_prefs.borrow_mut().take();
+            self.ivars().editors.borrow_mut().retain(|e| !e.is_closed());
             self.ivars().updates.reap();
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
@@ -283,6 +289,7 @@ impl App {
             panel: RefCell::default(),
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
+            editors: RefCell::default(),
             prefs: RefCell::default(),
             playing: RefCell::default(),
             updates: Updates::new(),
@@ -517,6 +524,73 @@ impl App {
         if paste && v.settings.borrow().paste_directly {
             self.paste();
         }
+    }
+
+    /// Texts can be changed, unless they are as long as a book.
+    pub fn can_edit(&self, clip: &Clip) -> bool {
+        let long = || check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0);
+        matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
+    }
+
+    /// Opens a text in a window of its own, where the panel was.
+    pub fn edit(&self, id: i64) {
+        let open = self.ivars().editors.borrow().iter().find(|e| e.clip() == id && !e.is_closed()).cloned();
+        let Some(editor) = open.or_else(|| self.new_editor(id)) else { return };
+        self.close_panel();
+        editor.show();
+    }
+
+    fn new_editor(&self, id: i64) -> Option<Retained<Editor>> {
+        check("cannot read a clip", self.store().clip(id)).flatten().filter(|c| self.can_edit(c))?;
+        let text = check("cannot read a clip", self.store().text(id, editor::MAX_BYTES as u32)).flatten()?;
+        let formatted = check("cannot read a clip", self.store().is_formatted(id)).unwrap_or(false);
+        let (panel, area) = self.with_panel(Panel::place)?;
+        let editor = Editor::new(self.mtm(), id, &text, formatted, panel, area);
+        self.ivars().editors.borrow_mut().push(editor.clone());
+        Some(editor)
+    }
+
+    pub fn with_editor<R>(&self, window: &NSWindow, f: impl FnOnce(&Editor) -> R) -> Option<R> {
+        let editor = self.ivars().editors.borrow().iter().find(|e| e.is(window)).cloned();
+        editor.map(|e| f(&e))
+    }
+
+    pub fn editor_closed(&self) {
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    /// A text changed by hand, from where the one it was came from.
+    fn changed(&self, id: i64, text: &str) -> Option<(Capture, Kind)> {
+        let reps = vec![Representation { item: 0, uti: uti::TEXT.into(), data: text.into() }];
+        let clip = check("cannot read a clip", self.store().clip(id)).flatten();
+        let from = clip.map(|c| (c.app_id, c.app_name, c.source_url)).unwrap_or_default();
+        Capture { reps, app_id: from.0, app_name: from.1, source_url: from.2 }.normalize()
+    }
+
+    /// Copies a changed text, and pastes it if that is what choosing a clip does. It
+    /// is a new clip: the other one stays as it was.
+    pub fn use_text(&self, id: i64, text: &str) {
+        let v = self.ivars();
+        let Some((capture, kind)) = self.changed(id, text) else { return };
+        v.seen.set(pasteboard::write(&v.board, &capture.reps, false));
+        if !self.paused() {
+            self.keep(&capture, kind, None, system::now());
+        }
+        if v.settings.borrow().paste_directly {
+            self.paste();
+        }
+    }
+
+    /// Changes a text of the history for good.
+    pub fn rewrite(&self, id: i64, text: &str) {
+        let Some((capture, kind)) = self.changed(id, text) else { return };
+        let there = check("cannot change a clip", self.ivars().store.borrow_mut().rewrite(id, &capture, kind));
+        if there == Some(false) {
+            // It was deleted in the meantime. What was written is not lost.
+            check("cannot store a clip", self.ivars().store.borrow_mut().insert(&capture, kind, None, system::now()));
+        }
+        self.with_panel(Panel::reload);
     }
 
     fn paste(&self) {
@@ -900,6 +974,11 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn prefs(&self) -> Option<Retained<Prefs>> {
         self.ivars().prefs.borrow().clone()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn editors(&self) -> Vec<Retained<Editor>> {
+        self.ivars().editors.borrow().clone()
     }
 
     #[cfg(feature = "self-test")]

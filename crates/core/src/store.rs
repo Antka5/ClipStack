@@ -212,11 +212,40 @@ impl Store {
                 id
             }
         };
-        for (seq, r) in c.reps.iter().enumerate() {
-            tx.execute("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)", params![id, r.item, seq as i64, r.uti, r.data])?;
-        }
+        fill(&tx, id, c)?;
         tx.commit()?;
         Ok(Inserted { id, new: old.is_none() })
+    }
+
+    /// Puts another text in a clip, which keeps its place, its pin and where it came
+    /// from. False when the clip is not there any more.
+    pub fn rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
+        let print = c.fingerprint(kind);
+        let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
+        let tx = self.db.transaction()?;
+        // Another clip with that same text leaves its pin and goes.
+        let twin: Option<(i64, Option<i64>)> = tx
+            .query_row("SELECT id, pin FROM clips WHERE fingerprint = ?1 AND id <> ?2", params![&print[..], id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((twin, _)) = twin {
+            tx.execute("DELETE FROM clips WHERE id = ?1", [twin])?;
+        }
+        let there = tx.execute(
+            "UPDATE clips SET kind = ?2, title = ?3, fingerprint = ?4, bytes = ?5, pin = COALESCE(pin, ?6)
+             WHERE id = ?1",
+            params![id, kind as i64, c.title(kind), &print[..], bytes as i64, twin.and_then(|(_, pin)| pin)],
+        )?;
+        if there == 0 {
+            return Ok(false);
+        }
+        tx.execute("UPDATE search SET folded = ?2 WHERE clip = ?1", params![id, c.search_text(kind)])?;
+        tx.execute("DELETE FROM reps WHERE clip = ?1", [id])?;
+        fill(&tx, id, c)?;
+        tx.commit()?;
+        self.reclaim()?;
+        Ok(true)
     }
 
     /// Clips matching the search, pinned first, then most recent. `kind` is the
@@ -331,6 +360,15 @@ impl Store {
         Ok(Some(String::from_utf8_lossy(&data).into_owned()))
     }
 
+    /// How long the text is, in bytes, without reading it. Zero when there is none.
+    pub fn text_bytes(&self, id: i64) -> Result<u64> {
+        self.db
+            .prepare_cached(
+                "SELECT COALESCE(SUM(length(data)), 0) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text'",
+            )?
+            .query_row([id], |r| Ok(r.get::<_, i64>(0)? as u64))
+    }
+
     /// Whether there is more than plain text, without reading it: it may be large.
     pub fn is_formatted(&self, id: i64) -> Result<bool> {
         self.db
@@ -437,4 +475,13 @@ impl Store {
         drop(rows);
         self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).optional().map(drop)
     }
+}
+
+/// Writes the contents of a clip.
+fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
+    let mut row = db.prepare_cached("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)")?;
+    for (seq, r) in c.reps.iter().enumerate() {
+        row.execute(params![id, r.item, seq as i64, r.uti, r.data])?;
+    }
+    Ok(())
 }

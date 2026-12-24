@@ -15,6 +15,7 @@
 //! Add `--visible` to see them.
 
 use crate::app::{App, app};
+use crate::editor::Editor;
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
 use crate::sounds;
@@ -140,6 +141,7 @@ pub fn run(mtm: MainThreadMarker) {
         pointing(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
+        editing(mtm, &board);
         dates(mtm, &dir);
         buttons(mtm);
         looks(mtm, &board);
@@ -236,7 +238,12 @@ fn titles(q: &str) -> Vec<String> {
 
 /// Presses a key in the panel, through the same path as the real keyboard.
 pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFlags) {
-    let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
+    if let Some((window, _)) = app().with_panel(|p| p.windows()) {
+        press_in(mtm, window, code, chars, flags);
+    }
+}
+
+fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
     let s = NSString::from_str(chars);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
@@ -1543,6 +1550,179 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
+// MARK: Editing
+
+/// Changes texts in their own window, to paste them or for good.
+fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let (command, shift) = (NSEventModifierFlags::Command, NSEventModifierFlags::Shift);
+    app().store().clear().expect("cleared");
+    app().apply(Settings { paste_directly: true, position: PanelPosition::Center, ..Settings::default() });
+    let long = "x".repeat(crate::editor::MAX_BYTES as usize + 1);
+    let html = b"<b>Cara</b> Anna";
+    let page = (uti::CHROMIUM_SOURCE, &b"https://example.com/a"[..]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, long.as_bytes())]]);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(300, 200, 3, NSBitmapImageFileType::PNG))]]);
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, b"file:///tmp/uno.pdf")]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"https://example.com/")]]);
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"Cara Anna"), (uti::HTML, html), page]]);
+    let ids = || app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect::<Vec<_>>();
+    let clip = |id: i64| app().store().clip(id).expect("a clip");
+    let all = ids();
+    let possible: Vec<bool> = all.iter().map(|id| app().can_edit(&clip(*id).expect("exists"))).collect();
+    check!("texts and links can be changed, unless they are endless", possible == [true, true, false, false, false]);
+
+    app().open_panel(false);
+    press(mtm, 14, "e", command);
+    check!("command-E waits for a choice", app().editors().is_empty() && app().with_panel(|_| ()).is_some());
+    let menu = |row: isize| app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+    let offered = |row: isize| items(&menu(row)).iter().any(|i| i.0 == tr().edit);
+    check!("the menu of a text offers it, that of a file does not", offered(1) && !offered(3));
+    app().with_panel(|p| p.select_first());
+    preview(mtm);
+    let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+    let buttons = |v: &NSView| find::<NSButton>(v).iter().map(|b| b.title().to_string()).collect::<Vec<_>>();
+    check!("and so does the preview", buttons(&side).iter().any(|b| b == tr().edit));
+    let panel = frame();
+
+    // From the panel to the window of a clip, given its position in the list.
+    let open = |nth: usize| {
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        (0..nth).for_each(|_| press(mtm, 125, "\u{F701}", none));
+        press(mtm, 14, "e", command);
+        app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change")
+    };
+    let write = |e: &Editor, s: &str| {
+        let text = e.text();
+        // SAFETY: what the keyboard does, where the caret is.
+        let _: () =
+            unsafe { msg_send![&*text, insertText: &*NSString::from_str(s), replacementRange: text.selectedRange()] };
+    };
+    let says = |e: &Editor| e.text().string().to_string();
+    let closed = |e: &Editor| !e.window().isVisible() && wait(mtm, &|| app().editors().is_empty());
+    let types = || board.types().map(|t| t.iter().map(|t| t.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string()).unwrap_or_default();
+    let rich = || types().iter().any(|t| t == uti::HTML);
+    let pastes = app().pastes();
+
+    let e = open(0);
+    let place = e.window().frame();
+    check!("a window with the text takes the place of the panel", {
+        app().with_panel(|_| ()).is_none() && says(&e) == "Cara Anna" && e.window().isVisible() && {
+            place.origin.x == panel.origin.x && place.max().y == panel.max().y && on_screen(mtm, place)
+        }
+    });
+    check!("ready to go on from its end", e.text().selectedRange().location == 9);
+    let note = |e: &Editor| e.window().contentView().is_some_and(|v| self::says(&v, tr().edit_note));
+    check!("it says that the formatting would go", note(&e));
+    write(&e, ", ciao");
+    press_in(mtm, e.window(), 36, "\r", command);
+    check!("command-return pastes the new text", app().pastes() == pastes + 1 && pasted() == "Cara Anna, ciao");
+    check!("without the old formatting", !rich());
+    check!("and closes the window", closed(&e));
+    let now = ids();
+    let new = clip(now[0]).expect("a clip");
+    check!(
+        "it is a clip like the others",
+        now.len() == all.len() + 1 && now[1..] == all[..] && {
+            new.title == "Cara Anna, ciao" && new.app_name.as_deref() == Some("Safari")
+        }
+    );
+    check!("from the same page", new.source_url.as_deref() == Some("https://example.com/a"));
+
+    let e = open(1);
+    press_in(mtm, e.window(), 36, "\r", command);
+    check!("a text left as it was keeps its formatting", rich() && pasted() == "Cara Anna" && ids().len() == now.len());
+
+    // For good. The clip is now the first one.
+    app().toggle_pin(all[0]);
+    let e = open(0);
+    write(&e, "!");
+    let before = (pasted(), app().pastes());
+    press_in(mtm, e.window(), 1, "s", command);
+    let kept = clip(all[0]).expect("a clip");
+    check!("command-S changes the clip", kept.title == "Cara Anna!" && kept.pinned && ids()[0] == all[0]);
+    check!("and nothing else", closed(&e) && (pasted(), app().pastes()) == before && ids().len() == now.len());
+    check!("the formatting is gone", !app().store().is_formatted(all[0]).expect("an answer") && !note(&open(0)));
+    app().editors().iter().for_each(|e| e.window().close());
+    app().toggle_pin(all[0]);
+
+    // A link is a link as long as it looks like one.
+    let e = open(2);
+    write(&e, "pagina");
+    press_in(mtm, e.window(), 1, "s", command);
+    let kind = || clip(all[1]).map(|c| (c.kind, c.title));
+    check!("a link can be changed", kind() == Some((Kind::Link, "https://example.com/pagina".into())));
+    let e = open(2);
+    write(&e, " da leggere");
+    press_in(mtm, e.window(), 1, "s", command);
+    check!("and becomes a text with other words", kind().is_some_and(|k| k.0 == Kind::Text));
+
+    // Closing without having changed anything, or having.
+    let e = open(0);
+    press_in(mtm, e.window(), 53, "\u{1b}", none);
+    check!("escape closes a text left as it was", closed(&e));
+    let e = open(0);
+    write(&e, "?");
+    press_in(mtm, e.window(), 53, "\u{1b}", none);
+    let asks = |e: &Editor| e.window().isVisible() && e.asks();
+    check!("not one with changes: it asks first", asks(&e));
+    press_in(mtm, e.window(), 53, "\u{1b}", none);
+    check!("escape goes back to the text", !e.asks() && e.window().isVisible() && says(&e) == "Cara Anna!?");
+    e.window().performClose(None);
+    check!("the red button asks too", asks(&e));
+    write(&e, "?");
+    check!("writing goes on", !e.asks() && says(&e) == "Cara Anna!??");
+    press_in(mtm, e.window(), 13, "w", command);
+    check!("and so does command-W", asks(&e));
+    press_in(mtm, e.window(), 36, "\r", none);
+    check!("return throws the changes away", closed(&e) && clip(all[0]).is_some_and(|c| c.title == "Cara Anna!"));
+
+    let e = open(0);
+    write(&e, "?");
+    press_in(mtm, e.window(), 6, "z", command);
+    check!("command-Z undoes", says(&e) == "Cara Anna!");
+    press_in(mtm, e.window(), 6, "z", command | shift);
+    check!("and with shift it does again", says(&e) == "Cara Anna!?");
+    press_in(mtm, e.window(), 0, "a", command);
+    write(&e, "  ");
+    let contents = e.window().contentView().expect("contents");
+    let enabled = |title: &str| {
+        find::<NSButton>(&contents).iter().find(|b| b.title().to_string() == title).is_some_and(|b| b.isEnabled())
+    };
+    let before = (app().pastes(), ids());
+    press_in(mtm, e.window(), 36, "\r", command);
+    press_in(mtm, e.window(), 1, "s", command);
+    check!("an empty text can only be left", {
+        !enabled(tr().paste) && !enabled(tr().save_text) && enabled(tr().cancel) && e.window().isVisible()
+    });
+    check!("and does nothing", before == (app().pastes(), ids()));
+
+    // One window for each text, while the history goes on.
+    let again = open(0);
+    check!("the same text comes back to its window", app().editors().len() == 1 && says(&again) == "  ");
+    write(&e, "Cara Bea");
+    let other = open(1);
+    check!("another one has its own", app().editors().len() == 2 && other.clip() != e.clip());
+    press_in(mtm, other.window(), 53, "\u{1b}", none);
+    app().delete(all[0]);
+    let count = ids().len();
+    press_in(mtm, e.window(), 1, "s", command);
+    check!("a text is not lost with its clip", closed(&e) && ids().len() == count + 1 && titles("")[0] == "Cara Bea");
+
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+    let (count, pastes) = (ids().len(), app().pastes());
+    let e = open(0);
+    write(&e, ", segreto");
+    pause(true);
+    press_in(mtm, e.window(), 36, "\r", command);
+    check!("in a pause it is only copied", pasted() == "  Cara Bea, segreto" && ids().len() == count);
+    pause(false);
+    check!("and pasted only by those who want it", closed(&e) && app().pastes() == pastes);
+    app().apply(Settings::default());
+}
+
 // MARK: Dates
 
 /// Finds clips by the day they were copied, from the menu of the magnifying glass
@@ -2155,6 +2335,33 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         println!("     {name}, on the same picture: {large:.1} MB");
         check!(format!("{name} takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
     }
+    editors(mtm, open);
+}
+
+/// The window to change a text, on one that fills it. `usual` is what the panel takes
+/// while it is open.
+fn editors(mtm: MainThreadMarker, usual: f64) {
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let before = settled(mtm);
+    let cycle = || {
+        autoreleasepool(|_| {
+            app().open_panel(false);
+            app().with_panel(|p| p.type_text("numero 999"));
+            press(mtm, 14, "e", NSEventModifierFlags::Command);
+        });
+        spin(mtm, 0.3);
+        let open = footprint();
+        autoreleasepool(|_| app().editors().iter().for_each(|e| e.window().close()));
+        spin(mtm, 0.6);
+        open
+    };
+    let mut open = (0..5).map(|_| cycle()).fold(0.0, f64::max);
+    let held = in_use();
+    open = (0..10).map(|_| cycle()).fold(open, f64::max);
+    let (after, growth) = (settled(mtm), in_use() - held);
+    println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
+    check!(format!("changing a text takes no more than {MAX_LARGE_MB} MB over that"), open - usual < MAX_LARGE_MB);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
 }
 
 // MARK: Languages
@@ -2259,9 +2466,20 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 off_center |= !centered();
             }
         }
-        app().close_panel();
+        // The window of a text is never narrower than its buttons, and may be asking.
+        app().apply(Settings { paste_directly: true, ..Settings::default() });
+        app().with_panel(|p| p.select_first());
+        press(mtm, 14, "e", NSEventModifierFlags::Command);
+        for e in app().editors() {
+            look(&[e.window()], "edit");
+            e.text().setString(ns_string!("Altro"));
+            e.window().performClose(None);
+            spin(mtm, 0.05);
+            check!(format!("{} asks before closing a text", l.name()), e.asks());
+            look(&[e.window()], "discard");
+            e.window().close();
+        }
 
-        app().apply(Settings { paste_directly: true, ..app().settings() });
         app().open_settings();
         for (tab, name) in ["general", "appearance", "history", "privacy", "about"].iter().enumerate() {
             if let Some(p) = app().prefs() {
@@ -2393,6 +2611,26 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().close_panel();
     }
     app().apply(before.clone());
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        app().open_panel(false);
+        app().with_panel(|p| p.type_text("lunch"));
+        press(mtm, 14, "e", NSEventModifierFlags::Command);
+        spin(mtm, 0.6);
+        for e in app().editors() {
+            check!(format!("screenshot: text, {name}"), shoot(&[e.window()], &dir.join(format!("edit-{name}.png"))));
+            e.text().setString(ns_string!("Lunch on Friday at 12:30, usual place?"));
+            e.window().performClose(None);
+            spin(mtm, 0.2);
+            check!(
+                format!("screenshot: question, {name}"),
+                shoot(&[e.window()], &dir.join(format!("edit-{name}-question.png")))
+            );
+            e.window().close();
+        }
+        spin(mtm, 0.2);
+    }
+    ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
     // More clips than the panel can show at once.
     let more = [
         ("Notes", "Passport, charger, headphones, the book for Anna"),
