@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- The list is easier to read: icons, pictures and colors are now all as large and in the same place, so the texts start one under the other. Pictures are cut to a square in the list, and the preview still shows them whole.
+- A clip from another device, or from an app that is no longer on your Mac, has a symbol of its own.
+
 ## 0.5.1
 
 - **Open at login** works again if you have used Copylatch since the first version. After the app was moved or installed again, macOS refused with "Operation not permitted".
