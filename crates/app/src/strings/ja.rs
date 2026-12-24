@@ -52,6 +52,7 @@ pub const STRINGS: Strings = Strings {
     copy: "コピー",
     copy_plain: "書式なしでコピー",
     save_image: "画像を保存…",
+    share: "共有…",
     never_save_from: |app| format!("“{app}”からは保存しない"),
     delete: "削除",
 
@@ -179,6 +180,8 @@ pub const STRINGS: Strings = Strings {
 
     cannot_open_history: "Copylatchは履歴を開けません",
     image_not_saved: "画像を保存できませんでした",
+    nothing_to_share: "共有できるものがありません",
+    nothing_to_share_detail: "コピーした項目は、移動、名称変更、または削除されています。",
     update_not_installed: "アップデートをインストールできませんでした",
     cannot_look: "アップデートを確認できませんでした",
     bad_answer: "GitHubからの応答が正しくありません。",

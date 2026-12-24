@@ -73,6 +73,7 @@ pub struct Strings {
     pub copy: &'static str,
     pub copy_plain: &'static str,
     pub save_image: &'static str,
+    pub share: &'static str,
     pub never_save_from: fn(&str) -> String,
     pub delete: &'static str,
 
@@ -172,6 +173,8 @@ pub struct Strings {
 
     pub cannot_open_history: &'static str,
     pub image_not_saved: &'static str,
+    pub nothing_to_share: &'static str,
+    pub nothing_to_share_detail: &'static str,
     pub update_not_installed: &'static str,
     pub cannot_look: &'static str,
     pub bad_answer: &'static str,

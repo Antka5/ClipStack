@@ -52,6 +52,7 @@ pub const STRINGS: Strings = Strings {
     copy: "拷贝",
     copy_plain: "拷贝为纯文本",
     save_image: "存储图片…",
+    share: "共享…",
     never_save_from: |app| format!("不再存储来自“{app}”的内容"),
     delete: "删除",
 
@@ -179,6 +180,8 @@ pub const STRINGS: Strings = Strings {
 
     cannot_open_history: "Copylatch 无法打开历史记录",
     image_not_saved: "图片未能存储",
+    nothing_to_share: "已没有可共享的内容",
+    nothing_to_share_detail: "你拷贝的项目已被移动、重新命名或删除。",
     update_not_installed: "更新未能安装",
     cannot_look: "Copylatch 无法检查更新",
     bad_answer: "GitHub 的响应无效。",

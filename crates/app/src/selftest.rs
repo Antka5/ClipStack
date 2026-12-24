@@ -10,13 +10,17 @@
 //! `--self-test --keys` presses real keys: the global shortcut, Return and the
 //! resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
+//! `--self-test --share-menu` opens the real share menu a few times, chooses
+//! nothing, and measures what it leaves in memory.
 //!
-//! Windows stay behind the desktop picture, except with `--keys` and `--demo`.
+//! Windows stay behind the desktop picture, except with `--keys`, `--share-menu`
+//! and `--demo`.
 //! Add `--visible` to see them.
 
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
+use crate::share::Contents;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
@@ -47,6 +51,7 @@ use objc2_foundation::{
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
@@ -56,7 +61,12 @@ const MAX_GROWTH_MB: f64 = 0.5;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
 
+/// The last process started to share something.
+pub static HELPER: AtomicU32 = AtomicU32::new(0);
+
 thread_local! {
+    /// What the next processes that share something have to do.
+    static REHEARSAL: Cell<(&'static str, f64)> = const { Cell::new(("--hidden", 0.0)) };
     static FAILED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
@@ -92,11 +102,18 @@ pub fn hide(window: &NSWindow) -> bool {
     hidden
 }
 
+/// More arguments for a process that shares something. Without them it would show the
+/// menu and wait for someone to choose.
+pub fn rehearsal() -> [String; 2] {
+    let (flag, seconds) = REHEARSAL.get();
+    [flag.into(), seconds.to_string()]
+}
+
 pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let (memory, keys) = (has("--memory"), has("--keys"));
-    HIDDEN.with(|h| h.set(!keys && !has("--demo") && !has("--visible")));
+    let (memory, keys, share) = (has("--memory"), has("--keys"), has("--share-menu"));
+    HIDDEN.with(|h| h.set(!keys && !share && !has("--demo") && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
@@ -125,6 +142,8 @@ pub fn run(mtm: MainThreadMarker) {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
         real_keys(mtm, &board);
+    } else if share {
+        share_menu(mtm, &board);
     } else if has("--languages") {
         languages(mtm, &dir, shots.as_deref());
     } else {
@@ -133,6 +152,7 @@ pub fn run(mtm: MainThreadMarker) {
         other_keyboards(mtm, &board);
         updates(mtm, &dir);
         menus(mtm);
+        sharing(mtm, &board, &dir);
         replacing(&dir);
         old_name(&dir);
         pictures(mtm, &board, &dir);
@@ -838,6 +858,137 @@ fn menus(mtm: MainThreadMarker) {
     close();
 }
 
+// MARK: Sharing
+
+fn newest() -> i64 {
+    app().store().rows(&Query::default(), None).expect("rows")[0].id
+}
+
+/// What would be shared, and the process that shares it, without its menu.
+fn sharing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    let shared = |items: &[Item]| {
+        copy(mtm, board, "Notes", items);
+        let id = newest();
+        let clip = app().store().clip(id).expect("clip").expect("exists");
+        app().can_share(&clip).then(|| app().to_share(id))
+    };
+    let text = Contents::Text("Nota da\ncondividere".into());
+    check!("a text is shared as it is", shared(&[&[(uti::TEXT, b"Nota da\ncondividere")]]) == Some(Some(text)));
+    let link = Contents::Link("https://example.com/a".into());
+    check!("a link as an address", shared(&[&[(uti::TEXT, b"https://example.com/a ")]]) == Some(Some(link)));
+    check!("only formatting is not offered", shared(&[&[(uti::HTML, b"<b>Solo HTML</b>")]]).is_none());
+
+    let [one, two] = [1, 2].map(|seed| painting(64, 48, seed, NSBitmapImageFileType::PNG));
+    let pictures = shared(&[&[(uti::PNG, &one)], &[(uti::PNG, &two)]]);
+    let pictures = match pictures {
+        Some(Some(Contents::Files(f))) => f,
+        _ => Vec::new(),
+    };
+    let read: Vec<_> = pictures.iter().filter_map(|f| std::fs::read(f).ok()).collect();
+    check!("every picture of a clip as a file", read == [one, two]);
+
+    let paths = ["Relazione finale.txt", "bozza.txt"].map(|n| dir.join(n));
+    paths.iter().for_each(|p| std::fs::write(p, "testo").expect("sample file"));
+    let urls = paths.each_ref().map(|p| format!("file://{}", p.display()).replace(' ', "%20"));
+    let files: [Item; 2] = [&[(uti::FILE_URL, urls[0].as_bytes())], &[(uti::FILE_URL, urls[1].as_bytes())]];
+    check!("every file of a clip", shared(&files) == Some(Some(Contents::Files(paths.to_vec()))));
+    std::fs::remove_file(&paths[0]).expect("deleted");
+    let left = Contents::Files(vec![paths[1].clone()]);
+    check!("without the ones that are gone", app().to_share(newest()) == Some(left));
+    std::fs::remove_file(&paths[1]).expect("deleted");
+    check!("and nothing when they all are", app().to_share(newest()).is_none());
+    app().open_panel(false);
+    app().share(newest());
+    check!("then no menu opens", app().shares().count() == 0 && app().with_panel(|_| ()).is_none());
+
+    // A process that shows nothing, for a second.
+    shared(&[&[(uti::PNG, &painting(80, 60, 3, NSBitmapImageFileType::PNG))]]);
+    let id = newest();
+    let files = || app().image_files(id);
+    let exists = |f: &[PathBuf]| !f.is_empty() && f.iter().all(|f| f.exists());
+    REHEARSAL.set(("--hidden", 1.0));
+    HELPER.store(0, Relaxed);
+    app().open_panel(false);
+    app().share(id);
+    check!("sharing closes the panel", app().with_panel(|_| ()).is_none() && app().shares().count() == 1);
+    let written = files();
+    check!("another process does it", wait(mtm, &|| running(HELPER.load(Relaxed))));
+    app().delete(id);
+    app().clear();
+    check!("its files stay as long as it runs, even without the clip", exists(&written) && app().shares().count() == 1);
+    check!("then it quits by itself", wait(mtm, &|| app().shares().count() == 0) && !running(HELPER.load(Relaxed)));
+    app().purge();
+    check!("its files last a little longer", exists(&written));
+    app().clear();
+    check!("and go away with the history", !written.iter().any(|f| f.exists()));
+    // As when Messages takes over, in a window of its own.
+    REHEARSAL.set(("--handed-over", 0.0));
+    let start = std::time::Instant::now();
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Ancora una nota")]]);
+    app().share(newest());
+    let handed = (0..300).any(|_| {
+        spin(mtm, 0.05);
+        app().shares().count() == 0
+    });
+    let seconds = start.elapsed().as_secs_f64();
+    check!(format!("handed over to another app, it lasts a little ({seconds:.0} s)"), handed && seconds > 9.0);
+    REHEARSAL.set(("--hidden", 0.0));
+}
+
+fn running(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    pid != 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+}
+
+/// Opens and closes the real menu, on the screen. Nothing is chosen, and nothing sent.
+/// Keep off the mouse: a click elsewhere, or on the menu, is not what it expects.
+fn share_menu(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const SECONDS: f64 = 1.5;
+    /// With the menu in this process, the first one alone leaves 6 MB.
+    const MAX_LEFT_MB: f64 = 3.0;
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Testo di prova")]]);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(1600, 1000, 1, NSBitmapImageFileType::PNG))]]);
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    REHEARSAL.set(("--shown", SECONDS));
+    let cycle = |id: i64| {
+        autoreleasepool(|_| app().open_panel(false));
+        spin(mtm, 0.2);
+        HELPER.store(0, Relaxed);
+        let behind = front();
+        let start = std::time::Instant::now();
+        autoreleasepool(|_| app().share(id));
+        let helper = || HELPER.load(Relaxed);
+        let forward = wait(mtm, &|| helper() != 0 && front() == Some(helper() as i32));
+        let ready = start.elapsed().as_millis();
+        spin(mtm, SECONDS * 0.8);
+        let (ours, theirs) = (footprint(), footprint_of(helper() as i32));
+        let ended = wait(mtm, &|| app().shares().count() == 0);
+        let back = wait(mtm, &|| front() == behind);
+        println!("     in front after {ready} ms, {theirs:.1} MB, while we take {ours:.1} MB");
+        [forward, ended, back]
+    };
+    // The panel alone fills a few caches the first times.
+    for _ in 0..5 {
+        autoreleasepool(|_| app().open_panel(false));
+        spin(mtm, 0.2);
+        autoreleasepool(|_| app().close_panel());
+        spin(mtm, 0.1);
+    }
+    let before = settled(mtm);
+    println!("     before the menu: {before:.1} MB");
+    let mut rounds = vec![cycle(ids[0])];
+    let once = settled(mtm);
+    rounds.extend((1..5).map(|i| cycle(ids[i % ids.len()])));
+    let after = settled(mtm);
+    println!("     after opening it once: {once:.1} MB, five times: {after:.1} MB");
+    check!("the menu comes to the front", rounds.iter().all(|r| r[0]));
+    check!("its process quits once it is closed", rounds.iter().all(|r| r[1]));
+    check!("the app behind it comes back", rounds.iter().all(|r| r[2]));
+    check!(format!("it leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
+}
+
 /// Swaps small made-up apps, signed on the spot.
 fn replacing(dir: &Path) {
     let tool = |program: &str, args: &[&str]| {
@@ -919,7 +1070,6 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let settings = Settings { position: copylatch_core::PanelPosition::Center, ..Settings::default() };
     app().apply(settings.clone());
     let count = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows").len();
-    let newest = || app().store().rows(&Query::default(), None).expect("rows")[0].id;
     let offers = |t: &str| board.types().is_some_and(|all| all.iter().any(|o| o.to_string() == t));
 
     let shot = painting(2400, 1500, 3, NSBitmapImageFileType::PNG);
@@ -1874,10 +2024,14 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
 // MARK: Memory
 
 fn footprint() -> f64 {
-    // SAFETY: fills a plain struct about this very process.
+    footprint_of(std::process::id() as i32)
+}
+
+fn footprint_of(pid: i32) -> f64 {
+    // SAFETY: fills a plain struct, or leaves it empty if there is no such process.
     unsafe {
         let mut info: libc::rusage_info_v4 = std::mem::zeroed();
-        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast());
+        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast());
         info.ri_phys_footprint as f64 / 1_048_576.0
     }
 }
@@ -1987,19 +2141,48 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         open = open.max(cycle(&mut opening));
     }
     let (after_forty, growth) = (settled(mtm), in_use() - held);
+    // The clip on top is a text, and the tenth is a picture.
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    let share = |i: usize| {
+        autoreleasepool(|_| app().open_panel(false));
+        spin(mtm, 0.05);
+        autoreleasepool(|_| app().share(rows[i].id));
+        wait(mtm, &|| app().shares().count() == 0)
+    };
+    let mut shared = 0;
+    let mut five = || {
+        shared += (1..=5).filter(|i| share(i * 2)).count();
+        in_use()
+    };
+    // The pictures shown before go away one at a time, and would hide a growth.
+    let (mut before, mut held_sharing) = (in_use(), five());
+    let mut sharings = 5;
+    while held_sharing < before - 0.1 && sharings < 60 {
+        (before, held_sharing) = (held_sharing, five());
+        sharings += 5;
+    }
+    five();
+    let growth_sharing = five() - held_sharing;
+    sharings += 10;
+    let after_sharing = settled(mtm);
     asleep |= display_asleep();
     opening.sort_by(f64::total_cmp);
     println!("     panel open on a picture: {open:.1} MB at most");
     println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
     println!("     in use: {held:.1} MB, and {growth:.2} MB more after 20 openings");
     println!("     opening takes {:.0} ms (median)", opening[opening.len() / 2]);
+    println!(
+        "     after sharing {sharings} clips: {after_sharing:.1} MB, {growth_sharing:.2} MB more in use in the last ten"
+    );
     check!("a large picture was shown every time", pictures.get());
+    check!("every clip was shared", shared == sharings);
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
     check!(format!("under {MAX_USED_MB} MB after forty openings"), after_forty < MAX_USED_MB);
     if asleep {
         return println!("skip: growth and large panels, which take a display that is on");
     }
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 20 openings"), growth < MAX_GROWTH_MB);
+    check!("nor in sharing 10 clips", growth_sharing < MAX_GROWTH_MB);
 
     // Wide rows with something drawn in them would make macOS turn to the GPU.
     let large_text = Look { lines: 3, text_size: 150, ..Look::default() };

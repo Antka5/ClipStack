@@ -65,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Copy",
     copy_plain: "Copy as plain text",
     save_image: "Save image…",
+    share: "Share…",
     never_save_from: |app| format!("Never save from {app}"),
     delete: "Delete",
 
@@ -206,6 +207,8 @@ pub const STRINGS: Strings = Strings {
     // Problems.
     cannot_open_history: "Copylatch cannot open its history",
     image_not_saved: "The image was not saved",
+    nothing_to_share: "There is nothing left to share",
+    nothing_to_share_detail: "What you copied was moved, renamed or deleted.",
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
     bad_answer: "The answer from GitHub is not valid.",

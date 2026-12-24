@@ -38,6 +38,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
 - **Search** that ignores case and accents.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
+- **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
@@ -82,7 +83,7 @@ The gear in the panel opens a menu to check for updates, change the settings or 
 
 ## Privacy
 
-- Your clips never leave your Mac. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
+- Your clips never leave your Mac, unless you share one yourself. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted.

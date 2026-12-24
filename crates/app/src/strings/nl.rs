@@ -52,6 +52,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Kopieer",
     copy_plain: "Kopieer zonder opmaak",
     save_image: "Bewaar afbeelding…",
+    share: "Deel…",
     never_save_from: |app| format!("Bewaar nooit uit {app}"),
     delete: "Verwijder",
 
@@ -179,6 +180,8 @@ pub const STRINGS: Strings = Strings {
 
     cannot_open_history: "Copylatch kan de geschiedenis niet openen",
     image_not_saved: "De afbeelding is niet bewaard",
+    nothing_to_share: "Er is niets meer om te delen",
+    nothing_to_share_detail: "Wat je hebt gekopieerd, is verplaatst, hernoemd of verwijderd.",
     update_not_installed: "De update is niet geïnstalleerd",
     cannot_look: "Copylatch kon niet naar updates zoeken",
     bad_answer: "Het antwoord van GitHub is niet geldig.",

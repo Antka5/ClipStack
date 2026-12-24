@@ -62,6 +62,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Kopiuj",
     copy_plain: "Kopiuj bez formatowania",
     save_image: "Zachowaj obraz…",
+    share: "Udostępnij…",
     never_save_from: |app| format!("Nigdy nie zachowuj z: {app}"),
     delete: "Usuń",
 
@@ -189,6 +190,8 @@ pub const STRINGS: Strings = Strings {
 
     cannot_open_history: "Copylatch nie może otworzyć historii",
     image_not_saved: "Obraz nie został zachowany",
+    nothing_to_share: "Nie ma już czego udostępnić",
+    nothing_to_share_detail: "Skopiowane elementy zostały przeniesione, usunięte lub mają inną nazwę.",
     update_not_installed: "Uaktualnienie nie zostało zainstalowane",
     cannot_look: "Copylatch nie mógł wyszukać uaktualnień",
     bad_answer: "Odpowiedź GitHuba jest nieprawidłowa.",

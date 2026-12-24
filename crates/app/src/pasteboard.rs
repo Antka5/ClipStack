@@ -5,8 +5,8 @@ use copylatch_core::{Capture, Representation, Settings, classify::is_image, uti}
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
-use objc2_foundation::{NSArray, NSData, NSString};
-use std::path::Path;
+use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use std::path::{Path, PathBuf};
 
 /// Larger copies are left alone: they would only fill the disk.
 const MAX_BYTES: usize = 100_000_000;
@@ -101,6 +101,14 @@ pub fn without_lost_file(reps: Vec<Representation>) -> Vec<Representation> {
         capture.reps.retain(|r| is_image(&r.uti));
     }
     capture.reps
+}
+
+/// Where the copied files are now. Finder may give a number instead of a path, which
+/// also finds a file that was moved.
+pub fn files(reps: &[Representation]) -> Vec<PathBuf> {
+    let urls = reps.iter().filter(|r| r.uti == uti::FILE_URL).filter_map(|r| std::str::from_utf8(&r.data).ok());
+    let path = |u: &str| NSURL::URLWithString(&NSString::from_str(u))?.to_file_path();
+    urls.filter_map(path).collect()
 }
 
 /// Replaces the pasteboard contents and returns the new change count, so the
