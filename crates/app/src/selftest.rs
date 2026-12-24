@@ -3701,9 +3701,10 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // come back.
     let refuse = |on: bool| {
         let sql = if on {
-            "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END"
+            "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END;
+             CREATE TRIGGER refuse_too BEFORE UPDATE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END"
         } else {
-            "DROP TRIGGER refuse"
+            "DROP TRIGGER refuse; DROP TRIGGER refuse_too"
         };
         let done = std::process::Command::new("/usr/bin/sqlite3").arg(dir.join("history.sqlite")).arg(sql).status();
         assert!(done.is_ok_and(|s| s.success()), "the history can be changed from outside");
@@ -3729,8 +3730,11 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     open();
     down(none);
     delete();
-    app().purge();
-    check!("so does the timer, and only that one", on_disk() == ["due", "tre", "quattro"]);
+    let later = || std::time::Instant::now() + std::time::Duration::from_secs(11 * 60);
+    app().erase_if_due(std::time::Instant::now());
+    check!("the timer does not try every time", there("uno"));
+    app().erase_if_due(later());
+    check!("then it erases that one, and only that one", on_disk() == ["due", "tre", "quattro"]);
     undo();
     check!("what was deleted later can still come back", shown() == ["due", "tre", "quattro"]);
     start();
@@ -3739,8 +3743,37 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     text("uno");
     check!("copied again, it is back in the list", shown() == ["uno", "due", "tre", "quattro"]);
     close();
-    app().purge();
+    app().erase_if_due(later());
     check!("and nothing erases it any more", on_disk() == ["uno", "due", "tre", "quattro"]);
+    let find_id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
+    start();
+    fail();
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    app().set_erase_due();
+    app().use_clips(&[find_id("due")], false, true);
+    app().erase_if_due(std::time::Instant::now());
+    check!("it does not try while a paste is on its way", there("uno"));
+    app().erase_if_due(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    check!("but right after", !there("uno"));
+    // Changed in its own window, which stays open when the panel closes.
+    for written in [false, true] {
+        start();
+        let uno = find_id("uno");
+        fail();
+        if !written {
+            refuse(true);
+        }
+        app().rewrite(uno, "uno, cambiato");
+        if !written {
+            refuse(false);
+        }
+        open();
+        let (seen, title) = (shown().len(), if written { "uno, cambiato" } else { "uno" });
+        close();
+        check!(format!("a deleted clip comes back changed only if that is written: {written}"), {
+            seen == if written { 4 } else { 3 } && there(title) == written
+        });
+    }
 
     // 3. Everything is as it was.
     start();
