@@ -132,9 +132,8 @@ const LINGER: f64 = 0.25;
 const GROWN_AFTER: f64 = 0.5;
 /// Seconds without changes after which the panel has been moved or resized.
 const SETTLE_AFTER: f64 = 0.15;
-/// A click may slip by this many points without moving or resizing the panel for good,
-/// or dragging a clip.
-pub const SLIP: f64 = 5.0;
+/// A click may slip by this many points without moving or resizing the panel for good.
+const SLIP: f64 = 5.0;
 
 /// Brings a window inside an area. It gets smaller only if there is no other way.
 fn fit(window: NSRect, area: NSRect) -> NSRect {

@@ -1,7 +1,6 @@
 //! Small building blocks shared by the panel, the preview and the settings.
 
 use crate::app::app;
-use crate::panel::SLIP;
 use crate::strings::{self, tr};
 use crate::system;
 use block2::{RcBlock, StackBlock};
@@ -12,10 +11,10 @@ use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
-    NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFont, NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
-    NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView,
-    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
+    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
+    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
@@ -640,11 +639,8 @@ define_class!(
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
             match self.window().filter(|_| !clip) {
                 Some(w) => w.performWindowDragWithEvent(event),
-                None => {
-                    self.wait_for_hand(event);
-                    // SAFETY: same signature as the overridden method.
-                    unsafe { msg_send![super(self), mouseDown: event] }
-                }
+                // SAFETY: same signature as the overridden method.
+                None => unsafe { msg_send![super(self), mouseDown: event] },
             }
         }
 
@@ -658,25 +654,6 @@ impl HoverTable {
     pub fn new(mtm: MainThreadMarker) -> Retained<HoverTable> {
         // SAFETY: plain initializer.
         unsafe { msg_send![Self::alloc(mtm), init] }
-    }
-
-    /// Waits until a press is clearly a click or a drag. macOS decides too, but how far
-    /// the mouse has to go depends on the version: on 26 two points are enough, and a
-    /// click that slips would do nothing.
-    fn wait_for_hand(&self, press: &NSEvent) {
-        // With Control it opens the menu, right away.
-        let Some(window) = self.window().filter(|_| !press.modifierFlags().contains(NSEventModifierFlags::Control))
-        else {
-            return;
-        };
-        let from = press.locationInWindow();
-        while let Some(e) = window.nextEventMatchingMask(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp) {
-            let at = e.locationInWindow();
-            if e.r#type() == NSEventType::LeftMouseUp || (at.x - from.x).hypot(at.y - from.y) > SLIP {
-                // The list takes it from here.
-                return window.postEvent_atStart(&e, true);
-            }
-        }
     }
 }
 
