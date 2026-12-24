@@ -39,7 +39,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Search** that ignores case and accents.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
-- **Limits by time and space**, different for text, images and files. Pinned clips never expire.
+- **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 - **Quiet.** The menu bar icon blinks when something is saved. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
