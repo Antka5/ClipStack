@@ -11,7 +11,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType};
 use objc2_foundation::{NSObject, NSObjectProtocol};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 
@@ -103,6 +103,8 @@ struct Turn {
 pub struct Queue {
     now: RefCell<Option<Turn>>,
     next: RefCell<VecDeque<i64>>,
+    /// How many there were at the beginning.
+    begun: Cell<usize>,
     /// Rings when it is time for the next one.
     alarm: OnceCell<Alarm>,
 }
@@ -114,7 +116,12 @@ impl Queue {
         self.next.borrow().len() + usize::from(now)
     }
 
+    pub fn begun(&self) -> usize {
+        self.begun.get()
+    }
+
     pub fn start(&self, clips: &[i64], plain: bool) {
+        self.begun.set(clips.len());
         self.next.replace(clips.iter().copied().collect());
         self.turn(plain, Past::nothing());
     }
