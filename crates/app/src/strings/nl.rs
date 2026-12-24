@@ -99,6 +99,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Wis",
     cancel: "Annuleer",
 
+    preview: "Voorvertoning",
+    filter: "Filter",
+    found: |n| if n == 1 { "1 onderdeel".into() } else { format!("{n} onderdelen") },
+    link: "Link",
+    file: "Bestand",
+    is_pinned: "vastgezet",
+    did_copy: "Gekopieerd",
+    did_paste: "Geplakt",
+    did_pin: "Vastgezet",
+    did_unpin: "Losgemaakt",
+    did_delete: "Verwijderd",
+
     general: "Algemeen",
     appearance: "Weergave",
     history: "Geschiedenis",

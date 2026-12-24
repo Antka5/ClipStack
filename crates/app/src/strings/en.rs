@@ -126,6 +126,21 @@ pub const STRINGS: Strings = Strings {
     clear: "Clear",
     cancel: "Cancel",
 
+    // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
+    // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
+    // of the panel and how many clips there are.
+    preview: "Preview",
+    filter: "Filter",
+    found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
+    link: "Link",
+    file: "File",
+    is_pinned: "pinned",
+    did_copy: "Copied",
+    did_paste: "Pasted",
+    did_pin: "Pinned",
+    did_unpin: "Unpinned",
+    did_delete: "Deleted",
+
     // Settings: the pages.
     general: "General",
     appearance: "Appearance",

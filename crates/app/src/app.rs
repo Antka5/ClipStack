@@ -11,7 +11,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, Moment, RegisteredHotkey};
 use crate::update::Updates;
-use crate::{images, views};
+use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
@@ -21,6 +21,7 @@ use copylatch_core::{
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationWillTerminateNotification, NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags,
@@ -165,6 +166,7 @@ define_class!(
         fn pause(&self, item: &NSMenuItem) {
             if let Some((_, until)) = pauses(system::now()).get(item.tag() as usize) {
                 self.pause_until(*until);
+                voice::say(|| self.paused_text().unwrap_or_default());
             }
         }
 
@@ -365,6 +367,7 @@ impl App {
                 b.setAction(Some(sel!(statusClicked:)));
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
+            b.setAccessibilityLabel(Some(ns_string!("Copylatch")));
         }
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon(false);
@@ -635,6 +638,10 @@ impl App {
             v.current.set(Some((v.seen.get(), *id)));
         }
         check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
+        // Before the panel closes, or there would be no window to say it from.
+        if written {
+            self.say_used(paste);
+        }
         self.close_panel();
         // The panel is gone either way: only a copy that worked is confirmed, and once
         // for several clips.
@@ -693,7 +700,9 @@ impl App {
     pub fn use_text(&self, id: i64, text: &str) {
         let v = self.ivars();
         let Some((capture, kind)) = self.changed(id, text) else { return };
-        self.write(&capture.reps, false);
+        if self.write(&capture.reps, false) {
+            self.say_used(true);
+        }
         if !self.paused() {
             self.keep(&capture, kind, None, system::now(), v.seen.get());
         }
@@ -721,10 +730,21 @@ impl App {
         let text = Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() };
         let written = self.write(&[text], true);
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        if written {
+            self.say_used(false);
+        }
         self.close_panel();
         if written {
             self.signal(id);
         }
+    }
+
+    fn say_used(&self, paste: bool) {
+        let v = self.ivars();
+        voice::say(|| {
+            let pastes = paste && v.settings.borrow().paste_directly && (!v.live || system::can_paste(false));
+            if pastes { tr().did_paste } else { tr().did_copy }.into()
+        });
     }
 
     /// False if macOS did not take the contents.
@@ -806,10 +826,16 @@ impl App {
 
     pub fn delete(&self, ids: &[i64]) {
         self.ivars().queue.forget(ids);
-        check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
+        let deleted = check("cannot delete a clip", self.ivars().store.borrow().delete_all(ids));
         let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
         self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
         self.with_panel(Panel::reload);
+        if deleted.is_some() {
+            voice::say(|| {
+                let next = self.with_panel(Panel::after_delete);
+                [Some(tr().did_delete.to_string()), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            });
+        }
     }
 
     /// Empties the history, keeping what is pinned.
@@ -821,9 +847,12 @@ impl App {
 
     /// Pins the clips, or unpins them if they all are.
     pub fn toggle_pin(&self, ids: &[i64]) {
-        let pin = !self.sum(ids).all_pinned();
-        check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, pin));
+        let pinned = self.sum(ids).all_pinned();
+        let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
         self.with_panel(Panel::reload);
+        if done.is_some() {
+            voice::say(|| if pinned { tr().did_unpin } else { tr().did_pin }.into());
+        }
     }
 
     /// Shows a name in place of the title of a clip. An empty one gives the title back.
@@ -965,6 +994,7 @@ impl App {
             self.use_clip(*id, plain, paste);
             return true;
         }
+        self.say_used(paste);
         self.close_panel();
         v.queue.start(ids, plain);
         // Once, like several clips together: the others come when they are pasted.
@@ -1239,6 +1269,8 @@ impl App {
             let lines = [Some("Copylatch".to_string()), self.still_to_paste(), paused];
             let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
             b.setToolTip(Some(&NSString::from_str(&tip)));
+            // Otherwise VoiceOver would only read the number.
+            b.setAccessibilityLabel(Some(&NSString::from_str(&tip.replace('\n', ", "))));
         }
     }
 

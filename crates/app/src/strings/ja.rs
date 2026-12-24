@@ -99,6 +99,18 @@ pub const STRINGS: Strings = Strings {
     clear: "消去",
     cancel: "キャンセル",
 
+    preview: "プレビュー",
+    filter: "フィルタ",
+    found: |n| format!("{n}項目"),
+    link: "リンク",
+    file: "ファイル",
+    is_pinned: "固定済み",
+    did_copy: "コピーしました",
+    did_paste: "ペーストしました",
+    did_pin: "固定しました",
+    did_unpin: "固定を解除しました",
+    did_delete: "削除しました",
+
     general: "一般",
     appearance: "外観",
     history: "履歴",

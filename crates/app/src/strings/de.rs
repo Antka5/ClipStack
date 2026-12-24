@@ -101,6 +101,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Löschen",
     cancel: "Abbrechen",
 
+    preview: "Vorschau",
+    filter: "Filter",
+    found: |n| if n == 1 { "1 Element".into() } else { format!("{n} Elemente") },
+    link: "Link",
+    file: "Datei",
+    is_pinned: "fixiert",
+    did_copy: "Kopiert",
+    did_paste: "Eingesetzt",
+    did_pin: "Fixiert",
+    did_unpin: "Nicht mehr fixiert",
+    did_delete: "Gelöscht",
+
     general: "Allgemein",
     appearance: "Darstellung",
     history: "Verlauf",

@@ -10,6 +10,7 @@ use copylatch_core::Tint;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSEventType,
     NSFloatingWindowLevel, NSFont, NSPanel, NSStackView, NSStackViewGravity, NSTextDelegate, NSTextView,
@@ -228,6 +229,7 @@ impl Editor {
             t.setFont(Some(&font));
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setString(&v.before);
+            t.setAccessibilityLabel(Some(&NSString::from_str(tr().edit_text)));
             let tint = app().look().tint;
             if tint != Tint::Mac {
                 t.setInsertionPointColor(Some(&views::color(tint)));

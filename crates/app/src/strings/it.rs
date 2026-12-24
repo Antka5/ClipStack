@@ -99,6 +99,18 @@ pub const STRINGS: Strings = Strings {
     clear: "Svuota",
     cancel: "Annulla",
 
+    preview: "Anteprima",
+    filter: "Filtro",
+    found: |n| if n == 1 { "1 elemento".into() } else { format!("{n} elementi") },
+    link: "Link",
+    file: "File",
+    is_pinned: "fissato",
+    did_copy: "Copiato",
+    did_paste: "Incollato",
+    did_pin: "Fissato",
+    did_unpin: "Non più fissato",
+    did_delete: "Eliminato",
+
     general: "Generali",
     appearance: "Aspetto",
     history: "Cronologia",

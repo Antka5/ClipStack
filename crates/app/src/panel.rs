@@ -7,10 +7,11 @@ use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, ClipCell, ClipRow, HoverTable, IconButton, Sizes, rect};
+use crate::voice;
 use block2::RcBlock;
 use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
@@ -25,6 +26,7 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
     NSWorkspace,
 };
+use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
     NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification, NSObject,
     NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
@@ -284,6 +286,11 @@ define_class!(
             // SAFETY: same signature as the overridden method.
             unsafe { msg_send![super(self), sendEvent: event] }
         }
+
+        /// Since macOS 15 the keys for the menu of what is selected can be chosen, and
+        /// may never get to `sendEvent:`. Without this the search field shows its own.
+        #[unsafe(method(contextMenuKeyDown:))]
+        fn menu_key(&self, _: &NSEvent) { app().with_panel(Panel::show_clip_menu); }
     }
 );
 
@@ -515,6 +522,9 @@ define_class!(
         #[unsafe(method(updatePreview:))]
         fn update_preview_action(&self, _: Option<&AnyObject>) { self.update_preview() }
 
+        #[unsafe(method(sayResults:))]
+        fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.results()) }
+
         #[unsafe(method(resizePreview:))]
         fn resize_preview_action(&self, _: Option<&AnyObject>) { self.resize_preview() }
 
@@ -667,6 +677,8 @@ impl Panel {
             ]
         };
         window.setMovableByWindowBackground(true);
+        // Never shown: VoiceOver says it when the panel opens.
+        window.setTitle(ns_string!("Copylatch"));
         let soft = views::soft_text();
         let this = Self::alloc(mtm).set_ivars(Ivars {
             sizes: Sizes::chosen(),
@@ -754,6 +766,10 @@ impl Panel {
             b.setBezelStyle(NSBezelStyle::AccessoryBar);
             b.setTag(i as NSInteger);
             b.setRefusesFirstResponder(true);
+            // One of them is on, and choosing another turns it off.
+            // SAFETY: the constant is AppKit's own.
+            b.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioButtonRole }));
+            b.setAccessibilitySubrole(None);
             b.sizeToFit();
             let w = b.frame().size.width;
             if i > 0 {
@@ -765,6 +781,10 @@ impl Panel {
             v.chips.borrow_mut().push(b);
         }
         self.mark_filter();
+        group.setAccessibilityElement(true);
+        // SAFETY: the constant is AppKit's own.
+        group.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioGroupRole }));
+        group.setAccessibilityLabel(Some(&NSString::from_str(tr().filter)));
 
         group.setFrame(rect((WIDTH - wide) / 2.0, size.height - 69.0, wide, 22.0));
         group.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin | Follow::ViewMinYMargin);
@@ -787,6 +807,7 @@ impl Panel {
         t.setBackgroundColor(&NSColor::clearColor());
         t.setAllowsEmptySelection(true);
         t.setFocusRingType(NSFocusRingType::None);
+        t.setAccessibilityLabel(Some(&NSString::from_str(tr().history)));
         t.setDraggingSourceOperationMask_forLocal(NSDragOperation::Copy, false);
         // What clips are dragged as. Those of other apps are refused later.
         // SAFETY: the constants are AppKit's own.
@@ -1007,6 +1028,9 @@ impl Panel {
         self.stop_naming(true);
         self.refill();
         self.start_over();
+        if voice::on() {
+            self.soon(sel!(sayResults:), voice::PAUSE);
+        }
     }
 
     /// Reads the history again, keeping the selection where it was, if any. While a
@@ -1266,6 +1290,7 @@ impl Panel {
         } else {
             self.set_chosen(chosen)
         }
+        self.say_chosen();
         true
     }
 
@@ -1284,6 +1309,7 @@ impl Panel {
             // The first clip comes with the title above it.
             self.ivars().table.scrollRowToVisible(if row == 1 { 0 } else { row });
         }
+        self.say_chosen();
     }
 
     fn set_chosen(&self, chosen: Vec<i64>) {
@@ -1340,6 +1366,7 @@ impl Panel {
         let chosen = self.chosen();
         if chosen.len() > 1 && !self.ivars().asked.replace(true) {
             self.update_preview();
+            voice::say(|| format!("{}. {}", (tr().delete_clips)(chosen.len() as u64), tr().delete_again));
         } else if !chosen.is_empty() {
             app().delete(&chosen);
         }
@@ -1371,6 +1398,11 @@ impl Panel {
         });
         if let Some((id, to)) = to {
             self.move_pinned(id, to);
+            // Its place, which is what has changed.
+            voice::say(|| {
+                let place = self.row_of(id).unwrap_or_default();
+                [Some(place.to_string()), voice::describe(id)].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            });
         }
     }
 
@@ -1451,7 +1483,12 @@ impl Panel {
         let outside = if step == -1 { len } else { -1 };
         let at = clips.iter().position(|r| *r == row).map_or(outside, |p| p as isize);
         let next = if step.abs() == 1 { (at + step).rem_euclid(len) } else { (at + step).clamp(0, len - 1) };
-        if next == 0 { self.select_first() } else { self.select(clips[next as usize]) }
+        if next == 0 {
+            self.select_first()
+        } else {
+            self.select(clips[next as usize])
+        }
+        self.say_selected();
     }
 
     /// From here on the mouse counts once it moves: a list that opens or scrolls
@@ -1530,6 +1567,7 @@ impl Panel {
         v.filter.set(index % FILTERS.len());
         self.mark_filter();
         self.search();
+        self.say_filter();
     }
 
     /// The filter in use has the same color as the selected clip. Only the one of
@@ -1600,7 +1638,11 @@ impl Panel {
     /// field: no key does anything to the clip.
     fn naming_key(&self, event: &NSEvent, editor: Option<&NSTextView>) -> bool {
         match event.keyCode() {
-            36 | 76 | 48 => self.stop_naming(true),
+            36 | 76 | 48 => {
+                let done = self.stop_naming(true);
+                self.say_selected();
+                done
+            }
             53 => self.stop_naming(false),
             _ if event.modifierFlags().contains(NSEventModifierFlags::Command) => {
                 let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
@@ -1637,6 +1679,7 @@ impl Panel {
         let row = start(&v.entries.borrow(), app().on_pasteboard());
         if let Some(row) = row {
             self.select(row as NSInteger);
+            self.say_selected();
         }
         true
     }
@@ -1739,7 +1782,10 @@ impl Panel {
         match code {
             126 if command && option => self.nudge(-1),
             125 if command && option => self.nudge(1),
-            126 if command => self.select_first(),
+            126 if command => {
+                self.select_first();
+                self.say_selected();
+            }
             125 if command => self.step(isize::MAX / 2),
             126 if shift => self.extend(false),
             125 if shift => self.extend(true),
@@ -1747,6 +1793,8 @@ impl Panel {
             125 => self.step(1),
             116 => self.step(-page),
             121 => self.step(page),
+            // The usual keys for what a right click opens. macOS 14 leaves them to us.
+            36 | 76 if control => self.show_clip_menu(),
             36 | 76 if option => self.choose(|ids| app().use_in_turn(ids, shift, !command)),
             36 | 76 => self.choose(|ids| app().use_clips(ids, shift, !command)),
             53 => {
@@ -1922,39 +1970,70 @@ impl Panel {
             // Opening the menu is a change of mind too.
             self.schedule_preview(0.0);
         }
-        let chosen = Some(self.chosen()).filter(|c| c.len() > 1 && c.contains(&id));
-        if chosen.is_none() {
+        if !self.chosen().contains(&id) || self.chosen().len() < 2 {
             self.select(row);
         }
-        let add = |title: &str, action| {
-            // SAFETY: every action below exists on this class.
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(self.mtm()),
-                    &NSString::from_str(title),
-                    Some(action),
-                    ns_string!(""),
-                )
-            };
-            // SAFETY: the menu belongs to the table, which this object outlives.
-            unsafe { item.setTarget(Some(self)) };
-            menu.addItem(&item);
-        };
-        if let Some(chosen) = chosen {
-            let sum = app().sum(&chosen);
-            if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
-                if app().settings().paste_directly {
-                    add(tr().paste, sel!(pasteClip:));
-                }
-                add(tr().copy, sel!(copyClip:));
-            }
-            add(tr().one_by_one, sel!(pasteOneByOne:));
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            add(if sum.all_pinned() { tr().unpin } else { tr().pin }, sel!(pinClip:));
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            return add(&(tr().delete_clips)(chosen.len() as u64), sel!(deleteClip:));
+        self.add_actions_to_chosen(menu);
+    }
+
+    /// The same menu, from the keyboard: under the last selected clip, or the first one.
+    fn show_clip_menu(&self) {
+        if self.chosen().is_empty() {
+            self.select_first();
         }
+        let Some(row) = self.chosen().last().and_then(|id| self.row_of(*id)) else { return };
+        let menu = NSMenu::new(self.mtm());
+        self.add_actions_to_chosen(&menu);
+        let table = &self.ivars().table;
+        let row = table.rectOfRow(row);
+        let corner = NSPoint::new(row.origin.x + 10.0, row.max().y);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(table));
+        self.ignore_mouse();
+    }
+
+    fn add_actions_to_chosen(&self, menu: &NSMenu) {
+        match self.chosen()[..] {
+            [] => {}
+            [id] => self.add_actions(menu, id),
+            ref several => self.add_actions_to_several(menu, several),
+        }
+    }
+
+    fn add_action(&self, menu: &NSMenu, title: &str, action: Sel) {
+        // SAFETY: every action passed here exists on this class.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm()),
+                &NSString::from_str(title),
+                Some(action),
+                ns_string!(""),
+            )
+        };
+        // SAFETY: the menu belongs to the table, which this object outlives.
+        unsafe { item.setTarget(Some(self)) };
+        menu.addItem(&item);
+    }
+
+    fn add_actions_to_several(&self, menu: &NSMenu, chosen: &[i64]) {
+        let add = |title: &str, action| self.add_action(menu, title, action);
+        let sum = app().sum(chosen);
+        if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
+            if app().settings().paste_directly {
+                add(tr().paste, sel!(pasteClip:));
+            }
+            add(tr().copy, sel!(copyClip:));
+        }
+        add(tr().one_by_one, sel!(pasteOneByOne:));
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        add(if sum.all_pinned() { tr().unpin } else { tr().pin }, sel!(pinClip:));
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        add(&(tr().delete_clips)(chosen.len() as u64), sel!(deleteClip:));
+    }
+
+    /// Everything that can be done with a clip. VoiceOver offers it too, on its row.
+    fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
+        let add = |title: &str, action| self.add_action(menu, title, action);
         let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
         if app().settings().paste_directly {
             add(tr().paste, sel!(pasteClip:));
@@ -1992,6 +2071,93 @@ impl Panel {
             add(&(tr().never_save_from)(name), sel!(ignoreApp:));
         }
         add(tr().delete, sel!(deleteClip:));
+    }
+
+    // MARK: VoiceOver
+
+    /// How many clips there are and the one that Return would use, or why there are none.
+    fn results(&self) -> String {
+        let count = self.count();
+        if count == 0 {
+            return self.ivars().empty.stringValue().to_string();
+        }
+        let count = (tr().found)(count as u64);
+        match self.selected().and_then(voice::describe) {
+            Some(clip) => format!("{count}. {clip}"),
+            None => count,
+        }
+    }
+
+    /// After a key has moved the selection. What the mouse points at says nothing.
+    fn say_selected(&self) {
+        voice::say(|| {
+            self.forget_results();
+            self.selected().and_then(voice::describe).unwrap_or_else(|| self.results())
+        });
+    }
+
+    /// After a clip was added to the chosen ones, or taken away: how many they are, and
+    /// the last one.
+    fn say_chosen(&self) {
+        voice::say(|| {
+            self.forget_results();
+            let chosen = self.chosen();
+            let last = chosen.last().and_then(|id| voice::describe(*id));
+            [Some((tr().found)(chosen.len() as u64)), last].into_iter().flatten().collect::<Vec<_>>().join(". ")
+        });
+    }
+
+    fn say_filter(&self) {
+        voice::say(|| {
+            self.forget_results();
+            let filter = self.ivars().chips.borrow()[self.ivars().filter.get()].title();
+            format!("{filter}, {}", self.results())
+        });
+    }
+
+    /// The results of the last search are still to be read, and no longer matter.
+    fn forget_results(&self) {
+        // SAFETY: cancels only a request made by this object.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayResults:), None);
+        }
+    }
+
+    /// After a clip is gone: the one selected in its place.
+    pub fn after_delete(&self) -> String {
+        self.forget_results();
+        self.selected().and_then(voice::describe).unwrap_or_else(|| self.results())
+    }
+
+    /// The menu of a clip, for the row where VoiceOver is.
+    pub fn spoken_actions(&self, id: i64) -> Retained<NSArray<NSAccessibilityCustomAction>> {
+        let menu = NSMenu::new(self.mtm());
+        self.add_actions(&menu, id);
+        let actions: Vec<_> = menu
+            .itemArray()
+            .iter()
+            .filter_map(|item| {
+                let action = item.action()?;
+                let run = RcBlock::new(move || Bool::new(app().with_panel(|p| p.run(id, action)) == Some(true)));
+                let new = NSAccessibilityCustomAction::alloc();
+                Some(NSAccessibilityCustomAction::initWithName_handler(new, &item.title(), Some(&run)))
+            })
+            .collect();
+        NSArray::from_retained_slice(&actions)
+    }
+
+    /// The same as a click on a clip.
+    pub fn press(&self, id: i64) -> bool {
+        self.run(id, sel!(pasteClip:))
+    }
+
+    /// Selects a clip and does something with it, but only after VoiceOver has got
+    /// its answer: it would wait for as long as a window stays open.
+    fn run(&self, id: i64, action: Sel) -> bool {
+        let Some(row) = self.row_of(id) else { return false };
+        self.select(row);
+        self.soon(action, 0.0);
+        true
     }
 
     // MARK: Preview
@@ -2157,7 +2323,6 @@ impl Panel {
         self.search();
     }
 
-    #[cfg(feature = "self-test")]
     pub fn count(&self) -> usize {
         self.ivars().entries.borrow().iter().filter(|e| matches!(e, Entry::Clip { .. })).count()
     }

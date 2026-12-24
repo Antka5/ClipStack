@@ -99,6 +99,18 @@ pub const STRINGS: Strings = Strings {
     clear: "清除",
     cancel: "取消",
 
+    preview: "预览",
+    filter: "筛选",
+    found: |n| format!("{n} 个项目"),
+    link: "链接",
+    file: "文件",
+    is_pinned: "已置顶",
+    did_copy: "已拷贝",
+    did_paste: "已粘贴",
+    did_pin: "已置顶",
+    did_unpin: "已取消置顶",
+    did_delete: "已删除",
+
     general: "通用",
     appearance: "外观",
     history: "历史记录",

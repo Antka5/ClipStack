@@ -22,6 +22,7 @@ mod uninstall;
 mod update;
 mod update_window;
 mod views;
+mod voice;
 
 fn main() {
     // The app calls itself this way to read an image. Before anything else: this one
