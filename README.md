@@ -31,7 +31,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="860" alt="The Copylatch panel, with the preview of a copied image next to it">
+  <img src="docs/images/panel-light.png" width="746" alt="The Copylatch panel, with the preview of a copied image next to it">
 </picture>
 
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.

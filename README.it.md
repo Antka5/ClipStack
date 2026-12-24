@@ -17,7 +17,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Le copie con quel nome si aggior
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src="docs/images/panel-light.png" width="860" alt="Il pannello di Copylatch con l'anteprima di un'immagine copiata">
+  <img src="docs/images/panel-light.png" width="746" alt="Il pannello di Copylatch con l'anteprima di un'immagine copiata">
 </picture>
 
 - **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
