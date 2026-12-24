@@ -57,12 +57,12 @@ use objc2_app_kit::{
 };
 use objc2_app_kit::{
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
-    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
+    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSGridView, NSMenuDidBeginTrackingNotification, NSPopUpButton,
     NSProgressIndicator, NSRunningApplication,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSIndexSet, NSNotFound, NSObject, NSObjectProtocol,
+    NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -207,6 +207,7 @@ pub fn run(mtm: MainThreadMarker) {
         speaking(mtm, &board, &dir);
         exploring(mtm, &board);
         names(mtm);
+        settings_pages(mtm);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -1743,6 +1744,9 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
 
     app().apply(Settings::default());
     app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.select_tab(0);
+    }
     let before = app().prefs().map(|p| p.window());
     let done = settings_file::read(&file).map(|p| settings_file::apply(&p));
     let here = Settings { skipped_version: String::new(), ..there };
@@ -5030,6 +5034,159 @@ fn names(mtm: MainThreadMarker) {
     app().apply(Settings::default());
 }
 
+// MARK: Settings
+
+/// The rows of the page on show: where the name ends, and where the control begins
+/// and ends, from the left edge of the window. The page about the app has none.
+fn columns(window: &NSWindow) -> Vec<[f64; 3]> {
+    let page = window.contentView().expect("contents");
+    page.layoutSubtreeIfNeeded();
+    let Some(grid) = find::<NSGridView>(&page).pop() else { return Vec::new() };
+    let sides = |column, row| {
+        let v = grid.cellAtColumnIndex_rowIndex(column, row).contentView().expect("a control");
+        // Without the margins macOS keeps around a control.
+        let f = grid.convertRect_toView(v.alignmentRectForFrame(v.frame()), None);
+        [f.origin.x, f.origin.x + f.size.width]
+    };
+    (0..grid.numberOfRows()).map(|row| [sides(0, row)[1], sides(1, row)[0], sides(1, row)[1]]).collect()
+}
+
+fn border(view: &NSView) -> f64 {
+    // SAFETY: a property of CALayer, with its type.
+    view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
+}
+
+fn settings_pages(mtm: MainThreadMarker) {
+    let gone = "com.example.gone";
+    let mut ignored = Settings::default().ignored_apps;
+    ignored.push(gone.into());
+    app().apply(Settings { ignored_apps: ignored.clone(), ..Settings::default() });
+    app().open_settings();
+    let prefs = app().prefs().expect("the settings are open");
+    let window = prefs.window();
+    let page = || prefs.window().contentView().expect("contents");
+
+    let groups: [(&str, &[f64]); 5] = [
+        (tr().general, &[0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0]),
+        (tr().appearance, &[0.0, 0.0, 12.0, 0.0]),
+        (tr().history, &[0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 0.0, 12.0, 0.0]),
+        (tr().privacy, &[0.0, 0.0, 0.0]),
+        (tr().about, &[]),
+    ];
+    let (mut titled, mut level, mut grouped) = (true, true, true);
+    for (tab, (name, group)) in groups.into_iter().enumerate() {
+        prefs.select_tab(tab as isize);
+        spin(mtm, 0.4);
+        titled &= window.title().to_string() == name;
+        let widths: Vec<f64> = find::<NSPopUpButton>(&page())
+            .iter()
+            .filter(|m| m.accessibilityLabel().is_none_or(|l| l.to_string() != tr().play_sound))
+            .map(|m| m.alignmentRectForFrame(m.frame()).size.width)
+            .collect();
+        level &= widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5);
+        let above: Vec<f64> = find::<NSGridView>(&page())
+            .iter()
+            .flat_map(|g| (0..g.numberOfRows()).map(|r| g.rowAtIndex(r).topPadding()).collect::<Vec<_>>())
+            .collect();
+        grouped &= above == group;
+    }
+    check!("the window has the name of its page", titled);
+    check!("the menus of a page are all as wide", level);
+    check!("the settings are in groups", grouped);
+
+    prefs.select_tab(0);
+    spin(mtm, 0.4);
+    heard::listen(true);
+    let keys = system::describe(app().settings().hotkey);
+    let button = find::<NSButton>(&page()).into_iter().find(|b| b.title().to_string() == keys).expect("the shortcut");
+    let wide = button.frame().size.width;
+    let shows = |s: &str| button.title().to_string() == s;
+    check!("the shortcut looks like a field", border(&button) == 1.0);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { button.performClick(None) };
+    check!("which shows that it is waiting", border(&button) == 2.0 && heard::take() == [tr().press_keys]);
+    for (what, flags) in [("a letter", NSEventModifierFlags::empty()), ("⇧ alone", NSEventModifierFlags::Shift)] {
+        press_in(mtm, window.clone(), 3, "f", flags);
+        let told = shows(tr().needs_modifier) && heard::take() == [tr().needs_modifier];
+        check!(format!("{what} is refused, and it says why"), told);
+        check!("while it still waits", border(&button) == 2.0 && button.frame().size.width == wide);
+    }
+    press_in(mtm, window.clone(), 53, "\u{1b}", NSEventModifierFlags::empty());
+    check!("Escape leaves the shortcut as it was", shows(&keys) && border(&button) == 1.0);
+    heard::listen(false);
+
+    prefs.select_tab(3);
+    spin(mtm, 0.4);
+    let table = find::<NSTableView>(&page()).pop().expect("the ignored apps");
+    let remove = find::<NSButton>(&page()).into_iter().find(|b| b.title().to_string() == tr().remove).expect("Remove");
+    let mut named = true;
+    for (row, id) in ignored.iter().enumerate() {
+        let cell = table.viewAtColumn_row_makeIfNecessary(0, row as isize, true).expect("a row");
+        let installed = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id));
+        let expected = match id.as_str() {
+            _ if installed.is_some() => None,
+            "com.1password.1password" => Some("1Password"),
+            "com.agilebits.onepassword7" => Some("1Password 7"),
+            "com.bitwarden.desktop" => Some("Bitwarden"),
+            "org.keepassxc.keepassxc" => Some("KeePassXC"),
+            other => Some(other),
+        };
+        named &= expected.is_none_or(|name| says(&cell, name));
+        named &= !find::<NSImageView>(&cell).is_empty() && cell.toolTip().is_some_and(|t| t.to_string() == *id);
+    }
+    check!("the ignored apps have a name and an icon", named);
+    // The name shares its line with the first app, and does not stand above it.
+    let line = |v: &NSView, s: &str| {
+        let label = find::<NSTextField>(v).into_iter().find(|l| s.is_empty() || l.stringValue().to_string() == s);
+        let label = label.expect("a text");
+        let f = label.convertRect_toView(label.bounds(), None);
+        f.origin.y + f.size.height - label.firstBaselineOffsetFromTop()
+    };
+    let first = table.viewAtColumn_row_makeIfNecessary(0, 0, true).expect("a row");
+    let (name, app_name) = (line(&page(), &format!("{}{}", tr().ignored_apps, tr().colon)), line(&first, ""));
+    check!(format!("their title is on the line of the first ({name}, {app_name})"), (name - app_name).abs() <= 1.0);
+    check!("nothing to remove until an app is chosen", !remove.isEnabled());
+    table.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(ignored.len() - 1), false);
+    check!("then there is", remove.isEnabled());
+    // SAFETY: a click with no sender is allowed.
+    unsafe { remove.performClick(None) };
+    check!("and it goes", !app().settings().ignored_apps.iter().any(|a| a == gone));
+    let app_url = |path: &str| NSURL::fileURLWithPath(&NSString::from_str(path));
+    prefs.add_apps(&NSArray::from_retained_slice(&[
+        app_url("/System/Applications/Calculator.app"),
+        app_url("/System/Applications/Chess.app"),
+    ]));
+    let added = &app().settings().ignored_apps;
+    check!(
+        "several apps are added together",
+        added.ends_with(&["com.apple.calculator", "com.apple.Chess"].map(String::from))
+    );
+    check!("the button follows the choice", remove.isEnabled() == (table.selectedRow() >= 0));
+
+    // Whatever was on show comes back, but the page about the app, which is in the menus.
+    let on_show = || app().prefs().map(|p| (p.page_name(), p.window().frame().size));
+    let close = || {
+        if let Some(p) = app().prefs() {
+            p.window().close();
+        }
+        spin(mtm, 0.1);
+    };
+    let left = on_show();
+    drop((prefs, window, button, table, remove, first));
+    close();
+    app().open_settings();
+    check!("the settings open where they were left", left.is_some() && on_show() == left);
+    app().open_about();
+    close();
+    app().open_settings();
+    check!("which a look at About does not change", on_show() == left);
+    if let Some(p) = app().prefs() {
+        p.select_tab(0);
+    }
+    close();
+    app().apply(Settings::default());
+}
+
 // MARK: Real keys
 
 /// A plain window that writes down the keys it receives.
@@ -5776,6 +5933,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
 
         app().open_settings();
+        let mut rows = Vec::new();
         for (tab, name) in ["general", "appearance", "history", "privacy", "about"].iter().enumerate() {
             if let Some(p) = app().prefs() {
                 p.select_tab(tab as isize);
@@ -5784,8 +5942,15 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 }
                 spin(mtm, 0.3);
                 look(&[p.window()], name);
+                rows.extend(columns(&p.window()));
             }
         }
+        // One line between names and controls, on all the pages.
+        let [name, start, _] = rows[0];
+        let still = rows.iter().all(|r| (r[0] - name).abs() < 0.5 && (r[1] - start).abs() < 0.5);
+        let end = rows.iter().map(|r| r[2]).fold(0.0, f64::max);
+        check!(format!("{}: names end at {name}, controls go from {start} to {end}", l.name()), still);
+        check!("and stay in their column", end - start <= 302.5);
         if let Some(p) = app().prefs() {
             p.window().close();
         }
@@ -5825,6 +5990,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     app().open_settings();
     let place = app().prefs().map(|p| p.window().frame().origin);
     if let Some(p) = app().prefs() {
+        p.select_tab(0);
         p.choose_language(Language::Japanese as isize + 1);
     }
     spin(mtm, 0.1);
