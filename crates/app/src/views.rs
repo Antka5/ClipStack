@@ -619,6 +619,9 @@ pub enum Front {
     /// The name of a symbol, for a clip without an icon.
     Symbol(&'static str),
     Picture(Retained<NSImage>),
+    /// A whole picture, with nothing behind it. The size of the view decides how round its
+    /// corners are.
+    Preview(Retained<NSImage>),
     /// Red, green, blue and how opaque it is.
     Color([u8; 4]),
 }
@@ -663,6 +666,18 @@ define_class!(
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
+        /// A picture that grows gets rounder, and the layer is not updated for that.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the same method of the superclass, and a property of CALayer.
+            unsafe {
+                let _: () = msg_send![super(self), setFrameSize: size];
+                if let Some(layer) = self.layer() {
+                    let _: () = msg_send![&*layer, setCornerRadius: self.radius()];
+                }
+            }
+        }
+
         /// All of it belongs to the layer: the color behind, the picture and a thin edge.
         /// Without that, white would be lost on a light panel, black on a dark one, and any
         /// color on a selection like it.
@@ -689,11 +704,12 @@ define_class!(
                         (None, color, shade(1.0, 0.3, 0.45))
                     }
                     Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
+                    Front::Preview(picture) => (Some(picture.clone()), NSColor::clearColor(), shade(0.35, 0.12, 0.2)),
                     Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
                     // It is somewhere else, and the tile is hidden.
                     Front::Icon(_) => return,
                 };
-                fill(self, Some(&back), v.radius);
+                fill(self, Some(&back), self.radius());
                 let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
                 // SAFETY: properties of CALayer, with their types. The contents can be an
                 // image of AppKit.
@@ -725,6 +741,13 @@ impl Tile {
         this
     }
 
+    /// Less round for a small picture: an icon would become a circle, and a strip a pill.
+    fn radius(&self) -> f64 {
+        let (size, most) = (self.frame().size, self.ivars().radius);
+        let whole = matches!(&*self.ivars().front.borrow(), Front::Preview(_));
+        if whole { (size.width.min(size.height) / 8.0).min(most) } else { most }
+    }
+
     pub fn show(&self, front: Front) {
         self.ivars().front.replace(front);
         self.setNeedsDisplay(true);
@@ -738,78 +761,6 @@ impl Tile {
     #[cfg(feature = "self-test")]
     pub fn symbol(&self) -> Option<&'static str> {
         if let Front::Symbol(name) = &*self.ivars().front.borrow() { Some(name) } else { None }
-    }
-}
-
-pub struct PictureIvars {
-    /// How thick its edge is.
-    pixel: f64,
-}
-
-define_class!(
-    // SAFETY: NSImageView may be subclassed and Picture has no Drop.
-    #[unsafe(super(NSImageView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "CopylatchPicture"]
-    #[ivars = PictureIvars]
-    /// A whole picture, with round corners and a thin edge as in the list, for the same reasons.
-    pub struct Picture;
-
-    unsafe impl NSObjectProtocol for Picture {}
-
-    impl Picture {
-        /// Less round when it is small: an icon would become a circle, and a strip a pill.
-        #[unsafe(method(setFrameSize:))]
-        fn set_frame_size(&self, size: NSSize) {
-            // SAFETY: the same method of the superclass, and a property of CALayer.
-            unsafe {
-                let _: () = msg_send![super(self), setFrameSize: size];
-                if let Some(layer) = self.layer() {
-                    let radius = (size.width.min(size.height) / 8.0).min(8.0);
-                    let _: () = msg_send![&*layer, setCornerRadius: radius];
-                }
-            }
-        }
-
-        /// Also when it enters a window.
-        #[unsafe(method(viewDidChangeEffectiveAppearance))]
-        fn appearance_changed(&self) {
-            // SAFETY: the same method of the superclass.
-            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
-            self.draw_edge();
-        }
-    }
-);
-
-impl Picture {
-    pub fn new(mtm: MainThreadMarker, image: &NSImage, pixel: f64) -> Retained<Picture> {
-        // SAFETY: NSView's designated initializer.
-        let this: Retained<Picture> = unsafe {
-            msg_send![super(Self::alloc(mtm).set_ivars(PictureIvars { pixel })), initWithFrame: NSRect::ZERO]
-        };
-        this.setImage(Some(image));
-        this.setWantsLayer(true);
-        if let Some(layer) = this.layer() {
-            // SAFETY: two properties of CALayer, with their types.
-            unsafe {
-                let _: () = msg_send![&*layer, setMasksToBounds: true];
-                let _: () = msg_send![&*layer, setCornerCurve: ns_string!("continuous")];
-            }
-        }
-        this.draw_edge();
-        this
-    }
-
-    fn draw_edge(&self) {
-        let Some(layer) = self.layer() else { return };
-        let paint = StackBlock::new(|| {
-            // SAFETY: two properties of CALayer, with their types.
-            unsafe {
-                let _: () = msg_send![&*layer, setBorderColor: &*ink(0.12, 0.2).CGColor()];
-                let _: () = msg_send![&*layer, setBorderWidth: self.ivars().pixel];
-            }
-        });
-        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
     }
 }
 

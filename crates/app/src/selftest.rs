@@ -56,9 +56,9 @@ use objc2_app_kit::{
     NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
-    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
-    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
-    NSProgressIndicator, NSRunningApplication,
+    NSAccessibilityImageRole, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole,
+    NSApplicationActivationOptions, NSControlStateValueOn, NSEventTrackingRunLoopMode,
+    NSMenuDidBeginTrackingNotification, NSPopUpButton, NSProgressIndicator, NSRunningApplication,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
@@ -2309,7 +2309,7 @@ fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
         "l ".repeat(3000),
         "W".repeat(40),
     ]);
-    let (mut cut, mut loose) = (Vec::new(), 0);
+    let (mut cut, mut loose, mut tall, mut stuck) = (Vec::new(), 0, 0, 0);
     for text_size in Look::TEXT_SIZES {
         app().apply(Settings { look: Look { text_size, ..Look::default() }, ..usual.clone() });
         for text in &texts {
@@ -2323,23 +2323,29 @@ fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
                     cut.push(format!("{text_size}%, {needed} in {}: {}", size.height, text::prefix(text, 60)));
                 }
                 loose += usize::from(size.height >= needed + 1.0);
+                let scrolls = view.downcast_ref::<NSScrollView>().is_some_and(|v| v.hasVerticalScroller());
+                let longer = needed > crate::preview::MAX_CONTENT;
+                tall += usize::from(longer);
+                stuck += usize::from(scrolls != longer);
             });
         }
     }
     check!(format!("{} of {} texts are cut", cut.len(), texts.len() * Look::TEXT_SIZES.len()), cut.is_empty());
     cut.iter().take(5).for_each(|c| println!("     {c}"));
     check!(format!("and {loose} have empty room under them"), loose == 0);
+    check!(format!("only the {tall} longer ones scroll, but for {stuck}"), tall > 0 && stuck == 0);
 
     // In the panel.
     app().store().clear().expect("cleared");
     app().apply(usual.clone());
+    let page = || app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a page");
     let show = |items: &[Item]| {
         app().close_panel();
         copy(mtm, board, "Notes", items);
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
         preview(mtm).expect("the preview is open");
-        app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a page")
+        page()
     };
     let place = |view: &NSView| view.convertRect_toView(view.bounds(), None);
     let side = show(&[&[(uti::TEXT, MESSAGE.as_bytes())]]);
@@ -2369,24 +2375,60 @@ fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
         let picture = picture_of(&side);
         let pixel = picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
         check!(format!("a picture has round corners, {theme:?}"), corners(&picture) == Some((8.0, pixel)));
+        // SAFETY: the constant is AppKit's own.
+        let image = unsafe { NSAccessibilityImageRole };
+        check!("VoiceOver has its name, and knows what it is", {
+            picture.isAccessibilityElement()
+                && picture.accessibilityRole().is_some_and(|r| &*r == image)
+                && picture.accessibilityLabel().is_some_and(|l| !l.is_empty())
+        });
         check!("and an edge that stands out from it", edge(&picture, own).is_some_and(|e| contrast(e, own) >= 1.2));
-        app().with_panel(|p| p.point_at(p.selected()));
-        resized(mtm, true).expect("it gets large");
-        check!("also when it is large", corners(&picture_of(&side)) == Some((8.0, pixel)));
     }
     app().apply(usual);
+    // An eighth of the short side, as it is right now, up to 8 points.
+    let round = |picture: &NSView| {
+        let (size, pixel) = (picture.frame().size, picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width);
+        let radius = (size.width.min(size.height) / 8.0).min(8.0);
+        corners(picture).is_some_and(|c| (c.0 - radius).abs() < 0.01 && c.1 == pixel)
+    };
     for (width, height, radius) in [(16, 16, 2.0), (1240, 60, 1.5)] {
         let side = show(&[&[(uti::PNG, &painting(width, height, 1, NSBitmapImageFileType::PNG))]]);
         let picture = picture_of(&side);
         check!(format!("less round when it is small, {width} × {height}"), {
-            corners(&picture).is_some_and(|c| c.0 == radius)
+            corners(&picture).is_some_and(|c| c.0 == radius) && round(&picture)
         });
     }
+    let before = picture_of(&page()).frame().size;
+    app().with_panel(|p| p.point_at(p.selected()));
+    resized(mtm, true).expect("it gets large");
+    let large = picture_of(&page());
+    check!("a strip gets rounder as it grows", large.frame().size.height > before.height && round(&large));
+
+    // From a large picture to another one of a very different shape.
+    let tall = painting(400, 2000, 2, NSBitmapImageFileType::PNG);
+    let wide = painting(2000, 400, 3, NSBitmapImageFileType::PNG);
+    show(&[&[(uti::PNG, &tall)]]);
+    show(&[&[(uti::PNG, &wide)]]);
+    app().with_panel(|p| p.point_at_row(2));
+    resized(mtm, true).expect("the tall one gets large");
+    app().with_panel(|p| p.point_at_row(1));
+    app().with_panel(|p| p.update_preview());
+    let moves = app().with_panel(|p| p.preview()).flatten().expect("the preview is open").halfway();
+    let picture = picture_of(&page());
+    let NSSize { width, height } = picture.frame().size;
+    check!(format!("halfway a picture is not stretched, {width:.0} × {height:.0}"), {
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        (moves || still) && (width / height - 5.0).abs() < 0.05
+    });
+    check!("and has the corners of that size", round(&picture));
+    resized(mtm, true).expect("the wide one is there");
+    let NSSize { width, height } = picture_of(&page()).frame().size;
+    check!(format!("then it is whole, {width} × {height}"), width.fract() == 0.0 && height == (width / 5.0).round());
 
     // From the end of what is on show to the buttons.
     app().with_panel(|p| p.extend(true));
     app().with_panel(|p| p.update_preview());
-    let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a page");
+    let side = page();
     let last = |side: &NSView| {
         find::<NSTextField>(side).iter().map(|f| place(f).origin.y).fold(f64::INFINITY, f64::min)
             - place(&find::<NSButton>(side)[0]).max().y
@@ -2401,8 +2443,8 @@ fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
-fn picture_of(side: &NSView) -> Retained<NSImageView> {
-    find::<NSImageView>(side).pop().expect("a picture")
+fn picture_of(side: &NSView) -> Retained<Tile> {
+    find::<Tile>(side).pop().expect("a picture")
 }
 
 /// Where the panel is.

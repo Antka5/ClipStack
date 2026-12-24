@@ -6,16 +6,16 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
-use crate::views::{self, Flipped, Front, Picture, Sizes, Tile, rect};
+use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
-    NSImageScaling, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView,
-    NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -100,6 +100,8 @@ struct Shown {
     large: bool,
     page: Retained<Flipped>,
     content: Option<Retained<NSView>>,
+    /// Of the content, once it has arrived.
+    size: NSSize,
     /// Side by side.
     columns: Vec<Retained<Flipped>>,
     buttons: Retained<Flipped>,
@@ -250,7 +252,7 @@ impl Preview {
         columns.iter().for_each(|c| page.addSubview(c));
         page.addSubview(&buttons);
         let extent = Cell::new(from);
-        let shown = Shown { id: what.id(), grows, large, page, content, columns, buttons, extent };
+        let shown = Shown { id: what.id(), grows, large, page, content, size, columns, buttons, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
@@ -278,7 +280,11 @@ impl Preview {
         shown.page.setFrame(rect(0.0, 0.0, width, height));
         let mut y = PAD;
         if let Some(c) = &shown.content {
-            c.setFrame(rect((width - content.width) / 2.0, y, content.width, content.height));
+            // The one before may have had another shape: this one keeps its own.
+            let NSSize { width: w, height: h } = shown.size;
+            let fit = (content.width / w).min(content.height / h);
+            let (w, h) = (w * fit, h * fit);
+            c.setFrame(rect((width - w) / 2.0, y + (content.height - h) / 2.0, w, h));
             y += content.height + PAD;
         }
         // The facts stay under the picture, and the buttons at the bottom.
@@ -335,6 +341,15 @@ impl Preview {
     #[cfg(feature = "self-test")]
     pub fn is_large(&self) -> Option<bool> {
         self.growth.borrow().is_none().then(|| self.shown.borrow().as_ref().is_some_and(|s| s.large))
+    }
+
+    /// The step in the middle, whatever the time. False when nothing moves.
+    #[cfg(feature = "self-test")]
+    pub fn halfway(&self) -> bool {
+        let (growth, shown) = (self.growth.borrow(), self.shown.borrow());
+        let (Some(g), Some(shown)) = (growth.as_ref(), shown.as_ref()) else { return false };
+        self.arrange(shown, g.from.towards(g.to, 0.5));
+        true
     }
 
     /// Where the clip is, from the bottom left of the window.
@@ -410,12 +425,13 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
             let (png, size) = images::shown(&data, limit, scale)?;
-            let view = Picture::new(mtm, &*picture(&png)?, 1.0 / scale);
-            // It has the size of the picture, also on its way to another. Keeping the
-            // proportions would round it down, and leave a gap before its edge.
-            view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+            let view = Tile::new(mtm, 8.0);
+            view.show(Front::Preview(picture(&png)?));
+            view.setAccessibilityElement(true);
+            // SAFETY: the constant is AppKit's own.
+            view.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
             view.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
-            Some((view.into_super().into_super().into_super(), size))
+            Some((Retained::into_super(view), size))
         }
         Kind::File => {
             let paths = paths(clip.id);
@@ -469,7 +485,8 @@ pub fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NS
     scroll.setHasVerticalScroller(false);
     scroll.setFrameSize(NSSize::new(INNER, MAX_CONTENT));
     // Asked to the layout itself: a label breaks some lines elsewhere, and its lines are
-    // not as high. Of a long text, only what is on show.
+    // not as high. It stops after the paragraph that reaches the end of what is on show,
+    // which is laid out whole.
     let height = view.textLayoutManager().map_or(MAX_CONTENT, |layout| {
         layout.ensureLayoutForBounds(rect(0.0, 0.0, INNER, MAX_CONTENT));
         layout.usageBoundsForTextContainer().size.height.ceil()
