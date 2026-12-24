@@ -4,39 +4,110 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+# Each job asks only for what it needs.
+permissions: {}
 
 jobs:
-  release:
+  # Runs code of others: the build scripts and macros of the dependencies.
+  build:
     runs-on: macos-latest
-    # Holds the signing certificate, and opens only for version tags.
-    environment: release
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install the compiler of rust-toolchain.toml
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: ./scripts/bundle.sh --universal --unsigned
+      # Artifacts forget which files can be run. An archive does not.
+      - run: tar -cf unsigned.tar -C dist Copylatch.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: unsigned.tar
+          if-no-files-found: error
+
+  # Has the certificate, once a maintainer approves, so it compiles and runs nothing
+  # that comes from the job before.
+  sign:
+    needs: build
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: dist
+      - run: tar -xf dist/unsigned.tar -C dist
       - name: Load the signing certificate
         env:
           SIGNING_P12: ${{ secrets.SIGNING_P12 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: ./scripts/load-certificate.sh
-      - run: ./scripts/bundle.sh --universal
+      - run: ./scripts/sign.sh
       - name: Check who signed it
         # Installed copies refuse updates signed by anyone else.
         run: codesign -d -r- dist/Copylatch.app 2>&1 | grep -F 'certificate leaf = H"64e5f962f65368ca8f4170858cbef900c162fc85"'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: |
+            dist/Copylatch-*.dmg
+            dist/Copylatch-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # For the attestation.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: dist
+      # Lets anyone check with `gh attestation verify` that the files come from here.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/Copylatch-*
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        # A published version cannot be changed, and its tag cannot be used again. So
+        # it is a draft until both files are there, and nothing here deletes it. Run
+        # again, this goes on with the draft, or leaves alone what is already out.
+        # Installed copies look for the zip by name.
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          cd dist
-          # Installed copies look for the zip by name to update themselves.
-          for file in "Copylatch-$version.dmg" "Copylatch-$version.zip"; do
-            shasum -a 256 "$file" > "$file.sha256"
-          done
-          gh release create "$GITHUB_REF_NAME" --title "Copylatch $version" --notes-file ../notes.md \
-            "Copylatch-$version".{dmg,zip}{,.sha256}
+          tag="$GITHUB_REF_NAME" version="${GITHUB_REF_NAME#v}"
+          # The list has the drafts too.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases") || exit 1
+          draft=$(jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag) | .draft' <<< "$releases")
+          case "$draft" in
+            false) echo "$tag is already published"; exit ;;
+            true) echo "Going on with the draft" ;;
+            "")
+              awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+              gh release create "$tag" --draft --verify-tag --title "Copylatch $version" --notes-file notes.md ;;
+            *) echo "There is more than one $tag. Delete the drafts that are not needed."; exit 1 ;;
+          esac
+          gh release upload "$tag" "dist/Copylatch-$version".{dmg,zip} --clobber
+          gh release edit "$tag" --draft=false
