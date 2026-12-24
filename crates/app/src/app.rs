@@ -96,6 +96,8 @@ pub struct Ivars {
     /// One for each text being changed. The closed ones are freed later too.
     editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The page the settings open on: the last one seen, until the app quits.
+    settings_page: Cell<isize>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
@@ -340,6 +342,7 @@ impl App {
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
             prefs: RefCell::default(),
+            settings_page: Cell::new(0),
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
@@ -1173,6 +1176,7 @@ impl App {
         strings::speak(choice);
         self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        old.leave();
         let new = Prefs::new(self.mtm());
         new.replace(&old);
         *self.ivars().prefs.borrow_mut() = Some(new);
@@ -1181,6 +1185,10 @@ impl App {
         self.set_hotkey_enabled(true);
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    pub fn settings_page(&self) -> &Cell<isize> {
+        &self.ivars().settings_page
     }
 
     pub fn settings_closed(&self) {

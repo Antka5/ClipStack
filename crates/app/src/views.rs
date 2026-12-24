@@ -239,6 +239,16 @@ pub fn menu_icon(state: MenuIcon) -> Retained<NSImage> {
     image
 }
 
+/// A border inside the edges of a view, which has a layer already.
+pub fn outline(view: &NSView, color: &NSColor, width: f64) {
+    let Some(layer) = view.layer() else { return };
+    // SAFETY: two properties of CALayer, with their types.
+    unsafe {
+        let _: () = msg_send![&*layer, setBorderColor: &*color.CGColor()];
+        let _: () = msg_send![&*layer, setBorderWidth: width];
+    }
+}
+
 /// Colors a view without drawing in it.
 pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
     view.setWantsLayer(true);
