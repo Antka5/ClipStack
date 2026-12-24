@@ -46,7 +46,7 @@ pub struct Strings {
     pub paused: &'static str,
     pub pause: &'static str,
     pub resume: &'static str,
-    pub settings: &'static str,
+    pub settings_and_more: &'static str,
 
     pub now: &'static str,
     pub minutes_ago: fn(i64) -> String,
@@ -78,6 +78,7 @@ pub struct Strings {
 
     pub open_history: &'static str,
     pub clear_history: &'static str,
+    pub about_clipstack: &'static str,
     pub open_settings: &'static str,
     pub look_for_updates: &'static str,
     pub quit: &'static str,

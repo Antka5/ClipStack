@@ -41,10 +41,6 @@ impl Query {
         }
         q
     }
-
-    pub fn is_empty(&self) -> bool {
-        *self == Query::default()
-    }
 }
 
 /// Keywords are written the way `fold` leaves them: lowercase, no accents.
@@ -144,8 +140,8 @@ mod tests {
 
     #[test]
     fn unfinished_input_matches_everything() {
-        assert!(Query::parse("").is_empty());
-        assert!(Query::parse("app:").is_empty());
-        assert!(Query::parse("\"").is_empty());
+        for q in ["", "app:", "\""] {
+            assert_eq!(Query::parse(q), Query::default(), "{q}");
+        }
     }
 }

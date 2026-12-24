@@ -21,22 +21,25 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell};
+use crate::views::{self, ClipCell, IconButton};
 use clipstack_core::{
-    Arrangement, Hotkey, Kind, Look, PanelPosition, Query, Settings, Theme, Tint, Version, settings::modifier, uti,
+    Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
+    Version, settings::modifier, uti,
 };
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send};
+use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy, NSBackgroundStyle,
-    NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSColorSpace,
-    NSDeviceRGBColorSpace, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSPasteboard,
-    NSPasteboardItem, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController, NSTextField, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
+    NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem,
+    NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController, NSTextField,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -119,13 +122,18 @@ pub fn run(mtm: MainThreadMarker) {
     } else if keys {
         real_keys(mtm, &board);
     } else if has("--languages") {
-        languages(mtm, &board, shots.as_deref());
+        languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        odd_copies(mtm, &board);
+        other_keyboards(mtm, &board);
         updates(mtm, &dir);
+        menus(mtm);
         replacing(&dir);
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
+        selecting(mtm, &board);
+        buttons(mtm);
         looks(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
@@ -331,6 +339,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().open_panel(false);
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
+    app().with_panel(|p| p.select_first());
     check!("preview is shown", preview(mtm, 0.0).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
@@ -387,6 +396,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     app().open_panel(false);
     spin(mtm, 0.1);
+    app().with_panel(|p| p.select_first());
     press(mtm, 125, "\u{F701}", none);
     press(mtm, 35, "p", command);
     let pinned =
@@ -450,6 +460,120 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     spin(mtm, 0.1);
     check!("settings are freed when closed", app().prefs().is_none());
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and SlowApp has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackSlowApp"]
+    /// Hands over a password when asked, and only then says that it is one.
+    struct SlowApp;
+
+    unsafe impl NSObjectProtocol for SlowApp {}
+
+    unsafe impl NSPasteboardItemDataProvider for SlowApp {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
+            if let Some(b) = board {
+                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.ConcealedType"));
+            }
+        }
+    }
+);
+
+/// Copies made of several steps or several things.
+fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let kinds = |id: i64| -> Vec<(u32, String)> {
+        app().store().representations(id).expect("contents").into_iter().map(|r| (r.item, r.uti)).collect()
+    };
+    let newest = || app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id);
+
+    // Only the first step changes the count of the pasteboard.
+    board.clearContents();
+    app().check_pasteboard(origin("Notes"));
+    board.setString_forType(ns_string!("in due tempi"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
+    board.clearContents();
+    app().set_paused(true);
+    board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
+    app().check_pasteboard(origin("Notes"));
+    app().set_paused(false);
+    app().check_pasteboard(origin("Notes"));
+    check!("unless ClipStack is paused", titles("pausa").is_empty());
+
+    // SAFETY: plain initializer.
+    let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
+    let item = NSPasteboardItem::new();
+    let text = NSArray::from_retained_slice(&[NSString::from_str(uti::TEXT)]);
+    item.setDataProvider_forTypes(objc2::runtime::ProtocolObject::from_ref(&*slow), &text);
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+    app().check_pasteboard(origin("Safari"));
+    let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("the slow app was asked", read.as_deref() == Some("hunter3"));
+    check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
+
+    let [one, two] = [1, 2].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::TIFF));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
+    let both = newest().expect("a clip");
+    let png = |item| (item, uti::PNG.to_string());
+    check!("two pictures are kept, both compressed", kinds(both) == [png(0), png(1)]);
+    app().use_clip(both, false, false);
+    check!("and pasted back", board.pasteboardItems().is_some_and(|i| i.len() == 2));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)]]);
+    check!("the first one alone is another clip", newest() != Some(both));
+
+    let id = newest().expect("a clip");
+    let files: Vec<PathBuf> = [both, id].iter().filter_map(|id| app().image_file(*id)).collect();
+    let year = |f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().contains(" 20"));
+    check!("dragged pictures are named after the date", files.len() == 2 && files.iter().all(year));
+    app().delete(id);
+    check!("deleting a clip deletes its file too", files[0].exists() && !files[1].exists());
+    app().clear();
+    check!("and so does clearing the history", titles("").is_empty() && !files[0].exists());
+}
+
+/// Whether the preview says where a clip came from.
+fn previewed(mtm: MainThreadMarker, app_name: &str) -> bool {
+    (0..20).any(|_| {
+        spin(mtm, 0.05);
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        page.is_some_and(|p| says(&p, app_name))
+    })
+}
+
+/// Shortcuts on keyboards that type something else, and the preview after them.
+fn other_keyboards(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let command = NSEventModifierFlags::Command;
+    app().store().clear().expect("cleared");
+    for (name, text) in [("Notes", "uno"), ("Mail", "due"), ("Safari", "tre"), ("Terminal", "quattro")] {
+        copy(mtm, board, name, &[&[(uti::TEXT, text.as_bytes())]]);
+    }
+    let pinned = || app().store().rows(&Query::default(), None).expect("rows")[0].pinned;
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    check!("the preview shows the first clip", previewed(mtm, "Terminal"));
+    press(mtm, 35, "з", command);
+    check!("command-P pins on a Russian keyboard", pinned());
+    press(mtm, 35, "з", command);
+    check!("and unpins", !pinned());
+    press(mtm, 51, "\u{7f}", command);
+    check!("deleting a clip shows the next one", previewed(mtm, "Safari"));
+    app().with_panel(|p| p.type_text("uno"));
+    check!("searching shows what is found", previewed(mtm, "Notes"));
+    app().with_panel(|p| p.type_text(""));
+    // French keyboards type digits only with Shift.
+    press(mtm, 19, "é", command);
+    let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    let closed = app().with_panel(|_| ()).is_none();
+    check!("command-2 uses the second clip on a French keyboard", closed && text.as_deref() == Some("due"));
+    app().close_panel();
+    spin(mtm, 0.05);
 }
 
 /// Nothing is heard: the self-tests stop just before playing.
@@ -583,6 +707,99 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     app().apply(Settings::default());
 }
 
+// MARK: Menus
+
+/// The items of a menu: title, action and shortcut. A separator has no title.
+fn items(menu: &NSMenu) -> Vec<(String, String, String)> {
+    let name = |i: &NSMenuItem| i.action().map_or(String::new(), |a| a.name().to_string_lossy().into_owned());
+    menu.itemArray().iter().map(|i| (i.title().to_string(), name(&i), i.keyEquivalent().to_string())).collect()
+}
+
+/// Chooses from the menus without opening them: an open menu would show up on the
+/// screen and wait there for a real click.
+fn menus(mtm: MainThreadMarker) {
+    let (gear, icon) = (app().gear_menu(), app().icon_menu());
+    let item = |title: &str, action: &str, key: &str| (title.to_string(), action.to_string(), key.to_string());
+    let expected = [
+        item(tr().about_clipstack, "openAbout:", ""),
+        item(tr().look_for_updates, "checkUpdates:", ""),
+        item(tr().open_settings, "openSettings:", ","),
+        item("", "", ""),
+        item(tr().quit, "quit:", ""),
+    ];
+    check!("the menu of the gear has the usual items of an app", items(&gear) == expected);
+    let command = gear.itemAtIndex(2).map(|i| i.keyEquivalentModifierMask());
+    check!("with ⌘, next to the settings", command == Some(NSEventModifierFlags::Command));
+    let mut same = expected.to_vec();
+    same[2].2.clear();
+    check!("the menu of the icon ends with the same ones", items(&icon).ends_with(&same));
+    check!("without shortcuts, which only work in the panel", items(&icon).iter().all(|i| i.2.is_empty()));
+    for menu in [&gear, &icon] {
+        menu.update();
+        let real = || menu.itemArray().iter().filter(|i| !i.isSeparatorItem()).collect::<Vec<_>>();
+        check!("every item can be chosen", real().iter().all(|i| i.isEnabled()));
+        let icons = real().iter().filter(|i| i.image().is_some()).count();
+        check!(
+            "and has an icon where menus have them",
+            icons == if available!(macos = 26.0) { real().len() } else { 0 }
+        );
+    }
+
+    // Quit is the one left out: it would end the tests too.
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let choose = |index: isize| {
+        app().open_panel(false);
+        spin(mtm, 0.05);
+        let button = app().with_panel(|p| p.gear()).flatten().expect("the gear");
+        let opens = button.action().is_some_and(|a| a.name() == c"openMenu:") && button.target().is_some();
+        let label = button.accessibilityLabel().map(|l| l.to_string());
+        // SAFETY: the constant is AppKit's own.
+        let role = button.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityMenuButtonRole });
+        check!("the gear opens a menu, and says so", opens && role && label.as_deref() == Some(tr().settings_and_more));
+        app().gear_menu().performActionForItemAtIndex(index);
+        spin(mtm, 0.3);
+    };
+    let page = || app().prefs().map(|p| (p.page_name(), p.window().frame().size));
+    let close = || {
+        if let Some(p) = app().prefs() {
+            p.window().close();
+        }
+        spin(mtm, 0.1);
+    };
+    choose(0);
+    let about = page();
+    check!("About opens its page", about.as_ref().is_some_and(|p| p.0 == tr().about) && !is_open());
+    close();
+    choose(2);
+    let first = page();
+    check!("Settings opens the first page", first.as_ref().is_some_and(|p| p.0 == tr().general) && !is_open());
+    app().open_about();
+    spin(mtm, 0.6);
+    check!("About turns the page of an open window", about.is_some() && page() == about && about != first);
+    app().open_settings();
+    spin(mtm, 0.1);
+    check!("Settings leaves it where it is", page() == about);
+    close();
+
+    // Still the feed that does not exist, from the tests of the updates.
+    let told = &app().updates().told;
+    told.take();
+    choose(1);
+    check!("Check for Updates closes the panel", !is_open());
+    let answered = (0..100).any(|_| {
+        spin(mtm, 0.05);
+        !told.borrow().is_empty()
+    });
+    check!("and gives an answer", answered);
+    told.take();
+
+    app().open_panel(false);
+    spin(mtm, 0.05);
+    press(mtm, 43, ",", NSEventModifierFlags::Command);
+    check!("⌘, still opens the settings right away", app().prefs().is_some() && !is_open());
+    close();
+}
+
 /// Swaps small made-up apps, signed on the spot.
 fn replacing(dir: &Path) {
     let tool = |program: &str, args: &[&str]| {
@@ -690,6 +907,7 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let show = |items: &[Item]| {
         copy(mtm, board, "CleanShot X", items);
         app().open_panel(false);
+        app().with_panel(|p| p.select_first());
         let preview = preview(mtm, 0.0).expect("the preview is open");
         let fits = beside(preview, frame()) && on_screen(mtm, preview);
         app().close_panel();
@@ -720,6 +938,15 @@ fn preview(mtm: MainThreadMarker, width: f64) -> Option<NSRect> {
 /// Where the panel is.
 fn frame() -> NSRect {
     app().with_panel(|p| p.windows().0.frame()).expect("the panel is open")
+}
+
+/// Whether the filters are all there, one after the other, in the middle of the
+/// panel like the search field.
+fn centered() -> bool {
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let (left, right) = (filters[0].origin.x, frame().size.width - filters[filters.len() - 1].max().x);
+    // Screens that are not Retina have only whole points: the left edge moves by less than one.
+    (left - right).abs() < 2.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
 }
 
 /// Not over each other.
@@ -754,9 +981,8 @@ fn arranged(mtm: MainThreadMarker) -> NSRect {
 
 /// Presses the mouse at a point of the panel, moves it and lets it go. Only the
 /// panel sees these events: the real pointer stays where it is.
-fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
+fn hold(mtm: MainThreadMarker, from: NSPoint, by: f64) {
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let before = window.frame();
     let event = |kind, by: f64| {
         NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind, NSPoint::new(from.x + by, from.y), NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
@@ -770,6 +996,12 @@ fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
     }
     ns.postEvent_atStart(&event(NSEventType::LeftMouseUp, by), false);
     window.sendEvent(&event(NSEventType::LeftMouseDown, 0.0));
+}
+
+/// Pulls the panel by a point, and says where it ends up.
+fn pull(mtm: MainThreadMarker, from: NSPoint, by: f64) -> NSRect {
+    let before = frame();
+    hold(mtm, from, by);
     (0..20).map(|_| arranged(mtm)).find(|now| *now != before).unwrap_or(before)
 }
 
@@ -786,6 +1018,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().close_panel();
         spin(mtm, 0.05);
         app().open_panel(from_icon);
+        app().with_panel(|p| p.select_first());
         spin(mtm, 0.05);
         frame()
     };
@@ -813,10 +1046,12 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     ["uno", "due"].iter().for_each(|s| text(s));
     copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, 6, NSBitmapImageFileType::PNG))]]);
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.05);
     let first = frame();
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
     check!("and its list fills it", filled());
+    check!("the filters are in the middle", centered());
     preview(mtm, 0.0);
     drag(moved(first, 3.0, -2.0));
     check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
@@ -832,10 +1067,24 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
         page.hitTest(NSPoint::new(x, height - from_top)).expect("something there").mouseDownCanMoveWindow()
     };
-    check!("its empty spots move it", moves(width - 20.0, 58.0) && moves(30.0, height - 18.0));
-    check!("what can be used does not", ![24.0, 58.0, 125.0].iter().any(|y| moves(40.0, *y)));
+    let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
+    let around = [20.0, (filters[0].max().x + filters[1].origin.x) / 2.0, width - 20.0];
+    check!("its empty spots move it", around.iter().all(|x| moves(*x, 58.0)) && moves(30.0, height - 18.0));
+    check!("what can be used does not", {
+        !filters.iter().any(|f| moves(f.mid().x, 58.0)) && ![24.0, 125.0].iter().any(|y| moves(40.0, *y))
+    });
     let pulled = pull(mtm, NSPoint::new(width - 1.0, height / 2.0), 100.0).size.width;
     check!("its edges can be pulled", pulled > width + 50.0 && mine().width == Some(pulled as u32));
+    check!("the filters stay in the middle", centered());
+    // As a slow hand does. What is lost in rounding must not add up.
+    let steps = |by: f64| {
+        for _ in 0..75 {
+            app().with_panel(|p| p.windows().0.setFrame_display(grown(frame(), by, 0.0), true));
+        }
+        centered()
+    };
+    check!("one point at a time too", steps(1.0) && steps(-1.0));
+    arranged(mtm);
     app().reset_panel();
 
     // One edge.
@@ -866,9 +1115,13 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Out of the screen.
     let screen = app().with_panel(|p| p.windows().0.screen()).flatten().expect("on a screen").frame();
-    let corner = drag(NSRect::new(NSPoint::new(screen.max().x - 80.0, screen.origin.y - 200.0), away.size));
-    check!("left halfway out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
+    // Mostly inside: beyond the edge there may be another screen, which would take it.
+    let out = NSPoint::new(screen.max().x - away.size.width * 0.9, screen.origin.y - away.size.height * 0.2);
+    let corner = drag(NSRect::new(out, away.size));
+    println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
+    check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
     let seen = preview(mtm, 0.0);
+    println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
     let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {
@@ -899,7 +1152,11 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings { panel: Arrangement { spot: None, width: Some(1), height: Some(1) }, ..app().settings() });
     let small = reopen(false);
     check!(format!("never too small ({} × {})", small.size.width, small.size.height), {
-        filled() && small.size.width > 250.0 && small.size.height > 200.0 && small.size.width < first.size.width
+        filled()
+            && centered()
+            && small.size.width > 250.0
+            && small.size.height > 200.0
+            && small.size.width < first.size.width
     });
 
     // The settings tell the same story.
@@ -931,6 +1188,114 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     if let Some(p) = app().prefs() {
         p.window().close();
     }
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+// MARK: Selection
+
+/// The panel opens with nothing selected, and waits for the user to choose.
+fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let (command, control) = (NSEventModifierFlags::Command, NSEventModifierFlags::Control);
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let count = || app().with_panel(|p| p.count());
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    // Waits for longer than a preview takes to open.
+    let nothing = || {
+        spin(mtm, 0.4);
+        selected().is_none() && app().with_panel(|p| p.windows().1.is_none()) == Some(true)
+    };
+    let at_the_top = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        list.documentVisibleRect().origin.y == 0.0
+    };
+    let reopen = |from_icon: bool| {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(from_icon);
+    };
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    (1..=30).for_each(|i| text(&format!("nota {i}")));
+    for (from_icon, how) in [(true, "icon"), (false, "shortcut")] {
+        reopen(from_icon);
+        check!(format!("from the {how}, it opens with nothing selected"), nothing() && at_the_top());
+    }
+
+    // Moving into the list.
+    press(mtm, 125, "\u{F701}", none);
+    check!("down selects the first clip, with its preview", is("nota 30") && preview(mtm, 0.0).is_some());
+    reopen(false);
+    press(mtm, 126, "\u{F700}", none);
+    check!("up selects the last one", is("nota 1") && !at_the_top());
+    press(mtm, 48, "\t", none);
+    check!("another filter starts over", nothing() && at_the_top() && count() == Some(30));
+    press(mtm, 45, "n", control);
+    check!("control-N is like down", is("nota 30"));
+    reopen(false);
+    press(mtm, 35, "p", control);
+    check!("control-P is like up", is("nota 1"));
+
+    // Searching.
+    app().with_panel(|p| p.type_text("nota 2"));
+    check!("a search selects its first result", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 48, "\t", none);
+    check!("in another filter too", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 53, "\u{1b}", none);
+    check!("escape clears it and the selection", nothing() && at_the_top() && count() == Some(30));
+    app().with_panel(|p| p.type_text("nota 2"));
+    app().with_panel(|p| p.type_text(""));
+    check!("so does deleting what was typed", nothing() && at_the_top() && count() == Some(30));
+
+    // The list changes while it is open.
+    text("arrivata");
+    check!("a new copy selects nothing", nothing() && count() == Some(31));
+    press(mtm, 125, "\u{F701}", none);
+    text("https://example.com/pagina");
+    check!("nor does it move the selection", is("arrivata"));
+    press(mtm, 51, "\u{7f}", command);
+    check!("after deleting a clip, the next one is selected", is("nota 30") && preview(mtm, 0.0).is_some());
+
+    // The window changes.
+    reopen(false);
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let (at, size) = (window.frame().origin, window.frame().size);
+    let larger = NSSize::new(size.width + 60.0, size.height - 40.0);
+    window.setFrame_display(NSRect::new(NSPoint::new(at.x - 90.0, at.y + 20.0), larger), true);
+    arranged(mtm);
+    check!("moving and resizing the panel opens no preview", app().settings().panel.spot.is_some() && nothing());
+    app().reset_panel();
+    check!("nor does undoing it", app().settings().panel == Arrangement::default() && nothing());
+
+    // Keys with nothing selected. The clip at the top is a link.
+    let before = titles("");
+    press(mtm, 35, "p", command);
+    press(mtm, 31, "o", command);
+    press(mtm, 51, "\u{7f}", command);
+    let pinned = app().store().rows(&Query::default(), None).expect("rows").iter().any(|r| r.pinned);
+    check!("pin, open and delete wait for a choice", nothing() && !pinned && titles("") == before);
+    press(mtm, 36, "\r", none);
+    let top = Some("https://example.com/pagina");
+    check!("return uses the clip at the top", pasted().as_deref() == top && app().with_panel(|_| ()).is_none());
+    reopen(false);
+    [0, 1].iter().for_each(|_| press(mtm, 125, "\u{F701}", none));
+    press(mtm, 36, "\r", none);
+    check!("or the selected one", pasted().as_deref() == Some("nota 30") && app().with_panel(|_| ()).is_none());
+    text("in cima");
+    reopen(false);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 8, "c", command);
+    check!("command-C does the same", pasted().as_deref() == Some("nota 30"));
+    app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
 }
@@ -991,6 +1356,7 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let open = || {
         app().open_panel(false);
+        app().with_panel(|p| p.select_first());
         let preview = preview(mtm, 0.0).is_some();
         let (panel, side) = app().with_panel(|p| p.windows()).expect("the panel is open");
         let page = panel.contentView().expect("contents");
@@ -1032,8 +1398,10 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     let (panel, side, page) = open();
     check!("the panel and its preview are dark too", is_dark(&panel) && side.is_some_and(|w| is_dark(&w)));
     check!("the selected clip has that color", shows(&page, green));
-    let all = page.subviews().iter().find_map(|v| v.downcast::<NSButton>().ok()).expect("the filters");
-    check!("and so does the filter", all.title().to_string() == tr().all && alike(painted(&all), green));
+    let groups = page.subviews();
+    let mut buttons = groups.iter().flat_map(|v| v.subviews()).filter_map(|v| v.downcast::<NSButton>().ok());
+    let all = buttons.find(|b| b.title().to_string() == tr().all).expect("the filters");
+    check!("and so does the filter", alike(painted(&all), green));
     app().with_panel(|p| p.set_filter(1));
     check!("until another one is chosen", !alike(painted(&all), green));
     app().close_panel();
@@ -1071,6 +1439,134 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let undone = app().look() == Look::default() && NSApplication::sharedApplication(mtm).appearance().is_none();
     check!("all of it can be undone", undone);
+}
+
+// MARK: Buttons in the footer
+
+/// The mouse enters or leaves a button. The real pointer stays where it is.
+fn point(b: &IconButton, inside: bool) {
+    let kind = if inside { NSEventType::MouseEntered } else { NSEventType::MouseExited };
+    let number = b.window().map_or(0, |w| w.windowNumber());
+    // SAFETY: no data goes with the event.
+    let event = unsafe {
+        NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+            kind, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, number, None, 0, 0, std::ptr::null_mut(),
+        )
+    }
+    .expect("an event");
+    if inside { b.mouseEntered(&event) } else { b.mouseExited(&event) }
+}
+
+/// How opaque the background of a button and the whole of it are, in hundredths.
+fn look(b: &IconButton) -> (i64, i64) {
+    let layer = b.layer().expect("a layer");
+    // SAFETY: a property of CALayer, with its type. These buttons always have a color.
+    let back = unsafe { msg_send![&*layer, backgroundColor] };
+    let back = NSColor::colorWithCGColor(back).map_or(0.0, |c| c.alphaComponent());
+    let hundredths = |part: f64| (part * 100.0).round() as i64;
+    (hundredths(back), hundredths(b.alphaValue()))
+}
+
+/// Whether a button is on its way to that look. How the fade goes on is up to
+/// macOS, which is in no hurry with windows that no one sees.
+fn fading(b: &IconButton) -> bool {
+    let layer = b.layer().expect("a layer");
+    // SAFETY: a method of CALayer, with its type.
+    let fades: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![&*layer, animationKeys] };
+    fades.is_some_and(|f| !f.is_empty())
+}
+
+/// Answers for the setting of macOS, which is the same for the whole Mac and not
+/// ours to change. Gives back the answer it replaces.
+fn answer_reduce_motion(answer: Imp) -> Imp {
+    let asked = NSWorkspace::class().instance_method(sel!(accessibilityDisplayShouldReduceMotion)).expect("a method");
+    // SAFETY: every answer passed here takes nothing and returns a boolean.
+    unsafe { asked.set_implementation(answer) }
+}
+
+fn reduce_motion(on: bool) -> Imp {
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+    let answer: extern "C-unwind" fn(&AnyObject, Sel) -> Bool = if on { yes } else { no };
+    // SAFETY: `Imp` stands for a function of any type.
+    answer_reduce_motion(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer) })
+}
+
+fn buttons(mtm: MainThreadMarker) {
+    let real = reduce_motion(false);
+    // Somewhere else than usual, so that all three are there.
+    let panel = Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() };
+    app().apply(Settings { panel, ..Settings::default() });
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+    let [gear, pause, reset] = &all[..] else { panic!("three buttons") };
+    let rest = look(gear);
+    let frames: Vec<NSRect> = all.iter().map(|b| b.frame()).collect();
+    check!("three buttons in the footer, in a row", {
+        let alike = |f: &NSRect| f.size == frames[0].size && f.origin.y == frames[0].origin.y;
+        frames.iter().all(alike) && frames[0].origin.x - frames[1].origin.x == frames[1].origin.x - frames[2].origin.x
+    });
+    check!("all quiet at rest", rest.0 == 0 && all.iter().all(|b| look(b) == rest));
+    let listens = |b: &IconButton| {
+        let wanted = NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::MouseEnteredAndExited;
+        b.trackingAreas().iter().any(|a| {
+            let mine = a.owner().is_some_and(|o| std::ptr::eq(&raw const *o, (&raw const *b).cast()));
+            mine && a.options().contains(wanted)
+        })
+    };
+    check!("they hear the mouse while another app is active", all.iter().all(|b| listens(b)));
+
+    for (b, name) in [(gear, "settings"), (pause, "pause"), (reset, "reset")] {
+        point(b, true);
+        let lit = look(b);
+        check!(format!("{name} fades in under the mouse"), lit.0 > rest.0 && lit.1 > rest.1 && fading(b));
+        check!("and only that one", all.iter().filter(|o| look(o) != rest).count() == 1);
+        b.highlight(true);
+        check!("more when pressed, and at once", look(b).0 > lit.0 && !fading(b));
+        b.highlight(false);
+        check!("then as before", look(b) == lit && fading(b));
+        point(b, false);
+        check!("and it fades out with the mouse", look(b) == rest && fading(b));
+    }
+
+    // Real clicks, and one that changes its mind.
+    let click = |b: &IconButton, slip: f64| {
+        hold(mtm, b.frame().mid(), slip);
+        spin(mtm, 0.2);
+    };
+    click(pause, 0.0);
+    let on = look(pause);
+    check!("a click pauses", app().paused());
+    check!("which shows without the mouse", on.1 > rest.1 && pause.contentTintColor() != gear.contentTintColor());
+    point(pause, true);
+    check!("and still lights up under it", look(pause).0 > on.0);
+    point(pause, false);
+    click(pause, -200.0);
+    check!("letting go elsewhere does nothing", app().paused() && look(pause) == on);
+    click(pause, 0.0);
+    check!("another click resumes", !app().paused() && look(pause) == rest);
+
+    reduce_motion(true);
+    point(gear, true);
+    let still = look(gear);
+    check!("with Reduce Motion it lights up at once", still.0 > rest.0 && still.1 > rest.1 && !fading(gear));
+    point(gear, false);
+    check!("and goes out at once", look(gear) == rest && !fading(gear));
+
+    // It goes away under the mouse, which will not be there when it comes back.
+    point(reset, true);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { reset.performClick(None) };
+    spin(mtm, 0.1);
+    check!("the reset button goes away unlit", reset.isHidden() && look(reset) == rest);
+    app().close_panel();
+    app().apply(Settings::default());
+    answer_reduce_motion(real);
 }
 
 // MARK: Real keys
@@ -1246,6 +1742,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
+        autoreleasepool(|_| app().with_panel(|p| p.select_first()));
         for _ in 0..12 {
             press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
         }
@@ -1338,40 +1835,28 @@ fn says(view: &NSView, text: &str) -> bool {
         || view.subviews().iter().any(|v| says(&v, text))
 }
 
-/// The date that takes the most room, in the language in use.
-fn widest_date(mtm: MainThreadMarker) -> String {
-    const A_DAY_IN_JANUARY: i64 = 1_769_256_000_000;
-    // One in each month, with two digits for the day and for the hour.
-    let day = |month: i32| system::day_start(A_DAY_IN_JANUARY, -30 * month);
-    let dates = (0..12).flat_map(|m| [644, 1364].map(|minute| views::full_date(day(m) + minute * 60_000)));
-    let width = |s: &String| views::label(mtm, s, 12.0, &NSColor::labelColor()).intrinsicContentSize().width;
-    dates.max_by(|a, b| width(a).total_cmp(&width(b))).expect("a date")
-}
-
-/// Puts a date in place of others. False when there is none.
-fn redate(view: &NSView, others: &[String], date: &str) -> bool {
-    let label = view.downcast_ref::<NSTextField>().filter(|l| others.contains(&l.stringValue().to_string()));
-    if let Some(l) = label {
-        l.setStringValue(&NSString::from_str(date));
-    }
-    view.subviews().iter().fold(label.is_some(), |found, v| redate(&v, others, date) || found)
-}
-
 /// Opens every window in every language. With `dir` it also saves them.
-fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
+fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
+    /// Noon in Greenwich.
+    const AUGUST_30: i64 = 1_788_091_200_000;
     app().store().clear().expect("cleared");
     app().apply(Settings::default());
-    // The clip with the most facts and buttons: pinned, formatted, from a page.
-    let page = b"https://example.com/a";
-    for _ in 0..2 {
-        let clip: Item = &[(uti::TEXT, b"Testo"), (uti::HTML, b"<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
-        copy(mtm, board, "Safari", &[clip]);
-    }
-    let id = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    // The clip with the most facts and buttons: pinned, formatted, from a page. Its
+    // date is the widest there is, or it would fit or not depending on the day.
+    let at = system::day_start(AUGUST_30, 0) + (10 * 60 + 44) * 60_000;
+    let page = "https://example.com/a";
+    let reps = [(uti::TEXT, "Testo"), (uti::HTML, "<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
+    let reps = reps.map(|(t, s)| Representation { item: 0, uti: t.into(), data: s.into() });
+    let clip = Capture { reps: reps.into(), app_name: Some("Safari".into()), ..Capture::default() };
+    let (clip, kind) = clip.normalize().expect("a clip");
+    // Past the pasteboard, which only knows the present.
+    let mut store = Store::open(&data.join("history.sqlite")).expect("the history");
+    let [_, id] = [1, 2].map(|_| store.insert(&clip, kind, None, at).expect("stored").id);
+    drop(store);
     app().toggle_pin(id);
     let before = strings::language();
     for l in Language::ALL {
-        let mut wrong = Vec::new();
+        let (mut wrong, mut off_center) = (Vec::new(), false);
         let mut look = |windows: &[Retained<NSWindow>], name: &str| {
             wrong.extend(windows.iter().flat_map(|w| cut(w)));
             if let Some(dir) = dir {
@@ -1380,12 +1865,8 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         };
         app().set_language(Some(l));
         app().open_panel(false);
-        preview(mtm, 0.0);
-        // With the date of today, whether it fits would depend on when this runs.
-        let clip = app().store().clip(id).expect("clip").expect("exists");
-        let (shown, widest) = ([clip.first_at, clip.last_at].map(views::full_date), widest_date(mtm));
-        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
-        let dated = page.is_some_and(|p| redate(&p, &shown, &widest));
+        app().with_panel(|p| p.select_first());
+        preview(mtm, 0.0).expect("the preview is open");
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().set_paused(paused);
@@ -1393,6 +1874,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1406,6 +1888,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(&[main], "narrow");
+                off_center |= !centered();
             }
         }
         app().close_panel();
@@ -1438,7 +1921,8 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
             app().updates().close();
         }
         spin(mtm, 0.05);
-        check!(format!("{} fits, up to {widest} {}", l.name(), wrong.join(", ")), dated && wrong.is_empty());
+        check!(format!("{} fits {}", l.name(), wrong.join(", ")), wrong.is_empty());
+        check!("with the filters in the middle", !off_center);
     }
 
     // The menu in the settings changes the texts right away.
@@ -1449,7 +1933,7 @@ fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         p.choose_language(Language::Japanese as isize + 1);
     }
     spin(mtm, 0.1);
-    check!("choosing a language changes the texts", tr().settings == "設定");
+    check!("choosing a language changes the texts", tr().open_settings == "設定…");
     let window = app().prefs().map(|p| p.window());
     let page = window.as_ref().filter(|w| w.isVisible()).and_then(|w| w.contentView());
     check!("and the open window", page.is_some_and(|p| says(&p, "言語:")));
@@ -1490,7 +1974,12 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
         ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
         app().open_panel(false);
-        spin(mtm, 0.2);
+        spin(mtm, 0.6);
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let path = dir.join(format!("panel-opened-{name}.png"));
+            check!(format!("screenshot: panel just opened, {name}"), preview.is_none() && shoot(&[main], &path));
+        }
+        app().with_panel(|p| p.select_first());
         press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
         spin(mtm, 0.6);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
@@ -1501,11 +1990,13 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().close_panel();
         spin(mtm, 0.2);
     }
+    footers(mtm, dir);
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
     let before = app().settings();
     let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
     app().apply(Settings { panel, ..before.clone() });
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.6);
     if let Some((main, _)) = app().with_panel(|p| p.windows()) {
         check!("screenshot: panel, another size", shoot(&[main], &dir.join("panel-resized.png")));
@@ -1561,6 +2052,32 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().updates().close();
         spin(mtm, 0.2);
     }
+}
+
+/// The buttons in the footer, all three of them, in every state.
+fn footers(mtm: MainThreadMarker, dir: &Path) {
+    let before = app().settings();
+    let panel = Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() };
+    app().apply(Settings { panel, ..before.clone() });
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        let look = NSAppearance::appearanceNamed(&NSString::from_str(look));
+        NSApplication::sharedApplication(mtm).setAppearance(look.as_deref());
+        app().open_panel(false);
+        let all = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        for state in ["rest", "hover", "pressed", "paused"] {
+            point(&all[0], state == "hover" || state == "pressed");
+            all[0].highlight(state == "pressed");
+            app().set_paused(state == "paused");
+            spin(mtm, 0.5);
+            let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+            let path = dir.join(format!("buttons-{name}-{state}.png"));
+            check!(format!("screenshot: buttons, {state}, {name}"), shoot(&[window], &path));
+        }
+        app().set_paused(false);
+        app().close_panel();
+        spin(mtm, 0.2);
+    }
+    app().apply(before);
 }
 
 /// Saves our own windows, shadows and translucency included.

@@ -25,7 +25,7 @@ pub const STRINGS: Strings = Strings {
     paused: "Gepauzeerd: kopieën worden niet bewaard",
     pause: "Pauzeer",
     resume: "Hervat",
-    settings: "Instellingen",
+    settings_and_more: "Instellingen en meer",
 
     now: "nu",
     minutes_ago: |n| format!("{n} min geleden"),
@@ -57,6 +57,7 @@ pub const STRINGS: Strings = Strings {
 
     open_history: "Open geschiedenis",
     clear_history: "Wis geschiedenis…",
+    about_clipstack: "Over ClipStack",
     open_settings: "Instellingen…",
     look_for_updates: "Zoek naar updates…",
     quit: "Stop ClipStack",
