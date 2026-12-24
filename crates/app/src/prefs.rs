@@ -8,7 +8,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall;
-use crate::views::{self, ClipCell, Sizes, rect};
+use crate::views::{self, ClipCell, Front, Sizes, rect};
 use crate::voice;
 use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint};
 use objc2::rc::Retained;
@@ -500,27 +500,28 @@ impl Prefs {
             bytes: 0,
             size: None,
         };
-        let ours = NSApplication::sharedApplication(mtm).applicationIconImage().and_then(|i| views::shrink(&i, 24.0));
+        let ours = NSApplication::sharedApplication(mtm).applicationIconImage();
         for old in v.sample.subviews().iter() {
             old.removeFromSuperview();
         }
         // From the bottom, where the coordinates begin.
         let clips = [
-            (clip(Kind::Link, REPOSITORY, "Safari"), views::app_icon("com.apple.Safari", 24.0)),
-            (clip(Kind::Text, tr().move_note, "Copylatch"), ours),
+            (clip(Kind::Link, REPOSITORY, "Safari"), views::app_icon("com.apple.Safari", &sizes)),
+            (clip(Kind::Text, tr().move_note, "Copylatch"), ours.and_then(|i| sizes.icon(&i, views::APP))),
         ];
-        for (i, (clip, icon)) in clips.iter().enumerate() {
+        let count = clips.len();
+        for (i, (clip, icon)) in clips.into_iter().enumerate() {
             let cell = ClipCell::new(mtm, sizes);
-            cell.show(WIDTH - 2.0 * MARGIN, clip, icon.as_deref(), false, Some(clips.len() - i), now);
+            cell.show(WIDTH - 2.0 * MARGIN, &clip, Front::of(&clip, icon), Some(count - i), now);
             cell.setFrameOrigin(NSPoint::new(MARGIN, MARGIN + i as f64 * sizes.row));
-            let selected = i + 1 == clips.len();
+            let selected = i + 1 == count;
             cell.setBackgroundStyle(if selected { NSBackgroundStyle::Emphasized } else { NSBackgroundStyle::Normal });
             v.sample.addSubview(&cell);
         }
         // Made-up clips to look at, not to read.
         // SAFETY: an empty list.
         unsafe { v.sample.setAccessibilityChildren(Some(&NSArray::new())) };
-        v.sample_height.setConstant(clips.len() as f64 * sizes.row + 2.0 * MARGIN);
+        v.sample_height.setConstant(count as f64 * sizes.row + 2.0 * MARGIN);
     }
 
     fn build(&self) {

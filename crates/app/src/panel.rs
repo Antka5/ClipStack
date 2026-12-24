@@ -6,7 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, HoverTable, IconButton, Sizes, rect};
+use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, Sizes, rect};
 use crate::voice;
 use block2::RcBlock;
 use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
@@ -1138,8 +1138,9 @@ impl Panel {
                 let (height, scale) = (v.sizes.header, v.sizes.scale);
                 let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, height));
                 let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
-                // Short enough to never need all the width.
-                l.setFrame(rect(10.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
+                // Short enough to never need all the width. Labels keep two points free on
+                // each side.
+                l.setFrame(rect(views::LEFT - 2.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
                 cell.addSubview(&l);
                 Some(Retained::into_super(cell))
             }
@@ -1153,14 +1154,18 @@ impl Panel {
                     c
                 });
                 let thumb = if clip.kind == Kind::Image {
-                    app().store().thumbnail(id).ok().flatten().and_then(|png| picture(&png))
+                    app()
+                        .store()
+                        .thumbnail(id)
+                        .ok()
+                        .flatten()
+                        .and_then(|png| views::square(&*picture(&png)?, v.sizes.tile))
                 } else {
                     None
                 };
-                let wide = thumb.is_some();
-                let image = thumb.or_else(|| self.icon(&clip));
+                let front = thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture);
                 let nth = (nth <= 9).then_some(nth as usize);
-                cell.show(width, &clip, image.as_deref(), wide, nth, system::now());
+                cell.show(width, &clip, front, nth, system::now());
                 cell.set_order(self.order(id));
                 cell.mark(&v.words.borrow());
                 Some(Retained::into_super(Retained::into_super(cell)))
@@ -1174,16 +1179,16 @@ impl Panel {
             Kind::File => file_type(&app().store().first_file(clip.id).ok().flatten().unwrap_or_default()).to_string(),
             _ => clip.app_id.clone().unwrap_or_default(),
         };
-        let load = || -> Option<Retained<NSImage>> {
+        let sizes = &self.ivars().sizes;
+        let load = || {
             if clip.kind != Kind::File {
-                let missing = || views::shrink(&*views::symbol("doc.on.clipboard", "")?, 24.0);
-                return views::app_icon(&key, 24.0).or_else(missing);
+                return views::app_icon(&key, sizes);
             }
             // By type, not by path: looking at the file could make macOS ask for
             // access to the user's folders.
             #[allow(deprecated)]
             let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(&key));
-            views::shrink(&icon, 24.0)
+            sizes.icon(&icon, views::FILE)
         };
         self.ivars()
             .icons

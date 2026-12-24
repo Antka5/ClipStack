@@ -14,10 +14,10 @@ use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
     NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
-    NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView,
-    NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration,
+    NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem,
+    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -43,6 +43,9 @@ pub struct Sizes {
     /// Compared with the usual text.
     pub scale: f64,
     lines: u32,
+    /// The side of what comes before the text: an icon, a picture or a color. It is as
+    /// large in every row, so the texts begin one under the other.
+    pub tile: f64,
     /// The text of a clip, on one line and on all that it can have.
     title: f64,
     tallest: f64,
@@ -60,9 +63,36 @@ impl Sizes {
         let (title, detail) = (of(16.0), of(14.0));
         let tallest = if look.lines > 2 { 2.0 * title } else { title };
         let texts = if look.lines == 1 { tallest } else { tallest + detail };
-        Sizes { row: texts + 8.0, header: detail + 8.0, scale, lines: look.lines, title, tallest, detail }
+        let row = texts + 8.0;
+        // Three quarters of the row, with whole points above and below. In the tallest rows,
+        // where an icon that large would be too much, two thirds.
+        let tile = row - 2.0 * (row / if look.lines > 2 { 6.0 } else { 8.0 }).ceil();
+        Sizes { row, header: detail + 8.0, scale, lines: look.lines, tile, title, tallest, detail }
+    }
+
+    /// An icon that takes as much room as a tile with `body` of its side. The rest of it
+    /// is a shadow, or nothing.
+    pub fn icon(&self, image: &NSImage, body: f64) -> Option<Retained<NSImage>> {
+        let (all, side) = (self.tile + 2.0 * self.shadow(), self.tile / body);
+        redraw(image, all, rect((all - side) / 2.0, (all - side) / 2.0, side, side))
+    }
+
+    /// The room for what an icon has around its body, on each side.
+    fn shadow(&self) -> f64 {
+        (self.tile / 8.0).ceil()
     }
 }
+
+/// Where the tiles begin, and the titles of the sections above them.
+pub const LEFT: f64 = 12.0;
+
+/// The round corners of an app icon, compared with its side. All tiles have them.
+const CORNERS: f64 = 0.26;
+
+/// How much of the side of an image the icon of an app takes, in Apple's own template.
+pub const APP: f64 = 824.0 / 1024.0;
+/// The same for a folder, the widest icon among those of files.
+pub const FILE: f64 = 0.92;
 
 /// The color of what is selected. White is readable on all of them but yellow.
 pub fn color(tint: Tint) -> Retained<NSColor> {
@@ -191,6 +221,28 @@ pub fn corner_mask(radius: f64) -> Retained<NSImage> {
 
 /// App icons carry versions up to 1024 pixels. Keep only the size on screen.
 pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
+    redraw(image, side, rect(0.0, 0.0, side, side))
+}
+
+/// The square of a picture that a tile shows.
+pub fn square(picture: &NSImage, side: f64) -> Option<Retained<NSImage>> {
+    let pixels = picture.representations().firstObject()?;
+    let size = NSSize::new(pixels.pixelsWide() as f64, pixels.pixelsHigh() as f64);
+    redraw(picture, side, fill_square(size, side))
+}
+
+/// Where a picture goes to fill a square, with its longer side out of it. Of a tall one,
+/// such as a page, more is left out at the bottom than at the top. A tiny one, or a thin
+/// strip, stays in the middle: with less than a pixel for each point, it would blur.
+fn fill_square(picture: NSSize, side: f64) -> NSRect {
+    let scale = (side / picture.width.min(picture.height).max(1.0)).min(1.0);
+    let (width, height) = (picture.width * scale, picture.height * scale);
+    let below = if height > side { 0.75 } else { 0.5 };
+    rect((side - width) / 2.0, (side - height) * below, width, height)
+}
+
+/// A square image with only the pixels for the screen, and another one drawn on it.
+fn redraw(image: &NSImage, side: f64, place: NSRect) -> Option<Retained<NSImage>> {
     let pixels = (side * 2.0) as NSInteger;
     // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
     let bitmap = unsafe {
@@ -202,7 +254,8 @@ pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
     let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&context));
-    image.drawInRect(rect(0.0, 0.0, side, side));
+    context.setImageInterpolation(NSImageInterpolation::High);
+    image.drawInRect(place);
     NSGraphicsContext::restoreGraphicsState_class();
     let small = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
     small.addRepresentation(&bitmap);
@@ -210,10 +263,10 @@ pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
 }
 
 /// The icon of an app, if it is installed.
-pub fn app_icon(id: &str, side: f64) -> Option<Retained<NSImage>> {
+pub fn app_icon(id: &str, sizes: &Sizes) -> Option<Retained<NSImage>> {
     let workspace = NSWorkspace::sharedWorkspace();
     let path = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?.path()?;
-    shrink(&workspace.iconForFile(&path), side)
+    sizes.icon(&workspace.iconForFile(&path), APP)
 }
 
 pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
@@ -221,6 +274,21 @@ pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
         &NSString::from_str(name),
         Some(&NSString::from_str(description)),
     )
+}
+
+/// A symbol in the middle of a square, about half as large.
+fn small_symbol(name: &str, side: f64, color: &NSColor) -> Option<Retained<NSImage>> {
+    // SAFETY: AppKit font weight constant.
+    let size =
+        NSImageSymbolConfiguration::configurationWithPointSize_weight(0.56 * side, unsafe { NSFontWeightMedium });
+    let look = size
+        .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithHierarchicalColor(color));
+    let symbol = symbol(name, "")?.imageWithSymbolConfiguration(&look)?;
+    // The wide ones have to fit too.
+    let (width, height) = (symbol.size().width, symbol.size().height);
+    let scale = (0.72 * side / width.max(height)).min(1.0);
+    let (width, height) = (width * scale, height * scale);
+    redraw(&symbol, side, rect((side - width) / 2.0, (side - height) / 2.0, width, height))
 }
 
 // MARK: Text
@@ -537,15 +605,39 @@ pub fn icon_button(
     b
 }
 
-// MARK: Colors
+// MARK: Tiles
 
 /// The color that a clip is the code of.
 pub fn clip_color(c: &Clip) -> Option<[u8; 4]> {
     text::color(&c.title).filter(|_| c.kind == Kind::Text)
 }
 
-pub struct SwatchIvars {
-    color: Cell<[u8; 4]>,
+/// What comes before the text of a clip.
+pub enum Front {
+    /// Of an app or of a file. It has a shape of its own.
+    Icon(Retained<NSImage>),
+    /// The name of a symbol, for a clip without an icon.
+    Symbol(&'static str),
+    Picture(Retained<NSImage>),
+    /// Red, green, blue and how opaque it is.
+    Color([u8; 4]),
+}
+
+impl Front {
+    /// The icon of a clip, or a symbol where there is none: another device does not say
+    /// which app it was, and an app may be gone.
+    pub fn of(clip: &Clip, icon: Option<Retained<NSImage>>) -> Front {
+        let elsewhere = || clip.app_name.as_deref().is_some_and(strings::is_another_device);
+        match icon {
+            Some(icon) => Front::Icon(icon),
+            None if elsewhere() => Front::Symbol("laptopcomputer.and.iphone"),
+            None => Front::Symbol("app.dashed"),
+        }
+    }
+}
+
+pub struct TileIvars {
+    front: RefCell<Front>,
     /// Of its corners.
     radius: f64,
     /// On a selected row.
@@ -553,36 +645,62 @@ pub struct SwatchIvars {
 }
 
 define_class!(
-    // SAFETY: NSView may be subclassed and Swatch has no Drop.
+    // SAFETY: NSView may be subclassed and Tile has no Drop.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "CopylatchSwatch"]
-    #[ivars = SwatchIvars]
-    /// Shows a color.
-    pub struct Swatch;
+    #[name = "CopylatchTile"]
+    #[ivars = TileIvars]
+    /// Shows a color, a picture or a symbol.
+    pub struct Tile;
 
-    unsafe impl NSObjectProtocol for Swatch {}
+    unsafe impl NSObjectProtocol for Tile {}
 
-    impl Swatch {
+    impl Tile {
+        /// It is part of a clip, and only the empty spots of the panel move it.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves_window(&self) -> bool { false }
+
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
-        /// The color of the layer, with a thin edge. Without it white would be lost on
-        /// a light panel, black on a dark one, and any color on a selection like it.
+        /// All of it belongs to the layer: the color behind, the picture and a thin edge.
+        /// Without that, white would be lost on a light panel, black on a dark one, and any
+        /// color on a selection like it.
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             let v = self.ivars();
-            let [r, g, b, a] = v.color.get().map(|c| f64::from(c) / 255.0);
-            let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
-            let color = if a < 1.0 { checkered(color, self.frame().size.height / 4.0) } else { color };
-            fill(self, Some(&color), v.radius);
             let Some(layer) = self.layer() else { return };
-            let edge = if v.selected.get() { color_over(app().look().tint) } else { ink(0.3, 0.45) };
             let paint = StackBlock::new(|| {
-                // SAFETY: two properties of CALayer, with their types.
+                let over = v.selected.get().then(|| color_over(app().look().tint));
+                // This much of the color of the text on a selected row, and of black or
+                // white on the others.
+                let shade = |selected: f64, light: f64, dark: f64| match &over {
+                    Some(over) => over.colorWithAlphaComponent(selected),
+                    None => ink(light, dark),
+                };
+                let side = self.frame().size.height;
+                // Around a symbol, or a small picture, and through a transparent one.
+                let quiet = shade(0.2, 0.08, 0.14);
+                let (picture, back, edge) = match &*v.front.borrow() {
+                    Front::Color(color) => {
+                        let [r, g, b, a] = color.map(|c| f64::from(c) / 255.0);
+                        let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+                        let color = if a < 1.0 { checkered(color, side / 4.0) } else { color };
+                        (None, color, shade(1.0, 0.3, 0.45))
+                    }
+                    Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
+                    Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
+                    // It is somewhere else, and the tile is hidden.
+                    Front::Icon(_) => return,
+                };
+                fill(self, Some(&back), v.radius);
+                let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
+                // SAFETY: properties of CALayer, with their types. The contents can be an
+                // image of AppKit.
                 unsafe {
+                    let _: () = msg_send![&*layer, setContents: picture.as_deref()];
                     let _: () = msg_send![&*layer, setBorderColor: &*edge.CGColor()];
-                    let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
+                    let _: () = msg_send![&*layer, setBorderWidth: pixel];
                 }
             });
             self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
@@ -590,22 +708,36 @@ define_class!(
     }
 );
 
-impl Swatch {
-    pub fn new(mtm: MainThreadMarker, radius: f64) -> Retained<Swatch> {
-        let ivars = SwatchIvars { color: Cell::default(), radius, selected: Cell::new(false) };
+impl Tile {
+    pub fn new(mtm: MainThreadMarker, radius: f64) -> Retained<Tile> {
+        let ivars = TileIvars { front: RefCell::new(Front::Color([0; 4])), radius, selected: Cell::new(false) };
         // SAFETY: NSView's designated initializer.
-        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: NSRect::ZERO] }
+        let this: Retained<Tile> =
+            unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: NSRect::ZERO] };
+        this.setWantsLayer(true);
+        if let Some(layer) = this.layer() {
+            // SAFETY: two properties of CALayer, with their types.
+            unsafe {
+                let _: () = msg_send![&*layer, setMasksToBounds: true];
+                let _: () = msg_send![&*layer, setCornerCurve: ns_string!("continuous")];
+            }
+        }
+        this
     }
 
-    /// Red, green, blue and how opaque it is.
-    pub fn show(&self, color: [u8; 4]) {
-        self.ivars().color.set(color);
+    pub fn show(&self, front: Front) {
+        self.ivars().front.replace(front);
         self.setNeedsDisplay(true);
     }
 
     fn select(&self, on: bool) {
         self.ivars().selected.set(on);
         self.setNeedsDisplay(true);
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn symbol(&self) -> Option<&'static str> {
+        if let Front::Symbol(name) = &*self.ivars().front.borrow() { Some(name) } else { None }
     }
 }
 
@@ -615,22 +747,17 @@ impl Swatch {
 /// pixels macOS turns to the GPU: 70 MB more while the panel is open.
 const MAX_DRAWN: f64 = 36_000.0;
 
-/// The longest side of a thumbnail. It has 128 pixels: any larger, it would blur.
-const MAX_THUMBNAIL: f64 = 64.0;
-
 pub struct CellIvars {
     sizes: Sizes,
     /// The clip on show.
     id: Cell<i64>,
-    /// A picture takes more room than an icon.
-    wide: Cell<bool>,
     /// Its place in the list, for the first nine.
     nth: Cell<Option<usize>>,
     /// Its place among the chosen clips, which takes the room of the other one.
     order: Cell<Option<usize>>,
+    /// Of an app or of a file. Without one there is the tile.
     icon: Retained<NSImageView>,
-    /// In place of the icon, when the clip is the code of a color.
-    swatch: Retained<Swatch>,
+    tile: Retained<Tile>,
     title: Retained<NSTextField>,
     /// The words of the search in the title, in UTF-16 units.
     found: RefCell<Vec<Range<usize>>>,
@@ -658,7 +785,7 @@ define_class!(
             // SAFETY: same signature as the overridden method.
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
             let v = self.ivars();
-            v.swatch.select(style == NSBackgroundStyle::Emphasized);
+            v.tile.select(style == NSBackgroundStyle::Emphasized);
             if style == NSBackgroundStyle::Emphasized {
                 let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
@@ -724,8 +851,7 @@ fn title_font(sizes: &Sizes) -> Retained<NSFont> {
 impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
-        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-        let swatch = Swatch::new(mtm, 5.0);
+        icon.setImageScaling(NSImageScaling::ScaleNone);
         let title = label(mtm, "", 0.0, &NSColor::labelColor());
         title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
@@ -743,11 +869,10 @@ impl ClipCell {
         let this = Self::alloc(mtm).set_ivars(CellIvars {
             sizes,
             id: Cell::new(0),
-            wide: Cell::new(false),
             nth: Cell::new(None),
             order: Cell::new(None),
             icon,
-            swatch,
+            tile: Tile::new(mtm, CORNERS * sizes.tile),
             title,
             found: RefCell::default(),
             marks: Flipped::new(mtm, NSRect::ZERO),
@@ -758,23 +883,22 @@ impl ClipCell {
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.swatch, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
+        for part in [&*v.icon as &NSView, &v.tile, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
             this.addSubview(part);
         }
         this
     }
 
-    pub fn show(&self, width: f64, clip: &Clip, picture: Option<&NSImage>, wide: bool, nth: Option<usize>, now: i64) {
+    /// A color takes the place of whatever comes with its code.
+    pub fn show(&self, width: f64, clip: &Clip, front: Front, nth: Option<usize>, now: i64) {
         let v = self.ivars();
         v.id.set(clip.id);
-        v.wide.set(wide);
-        v.icon.setImage(picture);
-        let color = clip_color(clip);
-        v.icon.setHidden(color.is_some());
-        v.swatch.setHidden(color.is_none());
-        if let Some(c) = color {
-            v.swatch.show(c);
-        }
+        let front = clip_color(clip).map_or(front, Front::Color);
+        let icon = if let Front::Icon(icon) = &front { Some(&**icon) } else { None };
+        v.icon.setImage(icon);
+        v.icon.setHidden(icon.is_none());
+        v.tile.setHidden(icon.is_some());
+        v.tile.show(front);
         v.found.take();
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
@@ -863,16 +987,9 @@ impl ClipCell {
         let v = self.ivars();
         let (s, width) = (&v.sizes, self.frame().size.width);
         let centered = |height: f64| ((s.row - height) / 2.0).floor();
-        let tall = (s.row - 6.0).min(MAX_THUMBNAIL);
-        let icon = match (v.wide.get(), s.lines) {
-            (true, _) => NSSize::new((tall * 16.0 / 9.0).min(MAX_THUMBNAIL), tall),
-            (false, 1) => NSSize::new(18.0, 18.0),
-            (false, _) => NSSize::new(24.0, 30.0),
-        };
-        v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
-        // Icons have some empty space around them.
-        let side = icon.width - 4.0;
-        v.swatch.setFrame(rect(12.0, centered(side), side, side));
+        let tile = rect(LEFT, centered(s.tile), s.tile, s.tile);
+        v.tile.setFrame(tile);
+        v.icon.setFrame(NSInsetRect(tile, -s.shadow(), -s.shadow()));
 
         // Round with one figure, and longer with more.
         let badge = NSSize::new((v.key.intrinsicContentSize().width + 6.0).max(s.detail + 4.0).ceil(), s.detail + 4.0);
@@ -880,7 +997,8 @@ impl ClipCell {
         v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
         v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
 
-        let x = 10.0 + icon.width + 8.0;
+        // Labels keep two points free on each side.
+        let x = LEFT + s.tile + if s.lines == 1 { 6.0 } else { 8.0 };
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
@@ -1144,4 +1262,25 @@ pub fn install_main_menu(mtm: MainThreadMarker) {
     holder.setSubmenu(Some(&edit));
     main.addItem(&holder);
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_fills_its_tile() {
+        let place = |width, height| {
+            let r = fill_square(NSSize::new(width, height), 28.0);
+            [r.origin.x, r.origin.y, r.size.width, r.size.height]
+        };
+        assert_eq!(place(112.0, 112.0), [0.0, 0.0, 28.0, 28.0]);
+        // As much is out on the left as on the right.
+        assert_eq!(place(128.0, 64.0), [-14.0, 0.0, 56.0, 28.0]);
+        // Out of a tall one, seven points at the top and 21 at the bottom.
+        assert_eq!(place(64.0, 128.0), [0.0, -21.0, 28.0, 56.0]);
+        // Never more than a point for each pixel.
+        assert_eq!(place(16.0, 16.0), [6.0, 6.0, 16.0, 16.0]);
+        assert_eq!(place(128.0, 6.0), [-50.0, 11.0, 128.0, 6.0]);
+    }
 }
