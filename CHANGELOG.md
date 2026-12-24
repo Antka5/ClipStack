@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- ClipStack is now called **Copylatch**, because many other apps had the same name. Your history, settings and permissions stay as they are.
+- In Applications, the app keeps the name ClipStack after this update. To change it, quit the app and rename it in Finder.
+- Images in the preview are small, and grow when you point at them.
+
 ## 0.3.0
 
 - Make ClipStack yours: the new **Appearance** page in the settings has a light or dark theme, eight colors, one to three lines for each clip and five text sizes. A sample shows the result while you choose.
