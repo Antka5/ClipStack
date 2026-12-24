@@ -727,11 +727,17 @@ impl Hand {
         taken
     }
 
-    /// Everything another app would receive.
+    /// Everything another app would receive. A picture becomes a file named after the
+    /// time, so what counts is what is in it.
     fn gives(&self) -> Vec<Vec<(String, Vec<u8>)>> {
+        let file = |data: &[u8]| {
+            let url = std::str::from_utf8(data).ok().filter(|s| s.starts_with("file://"))?;
+            std::fs::read(NSURL::URLWithString(&NSString::from_str(url))?.path()?.to_string()).ok()
+        };
         let data = |i: &NSPasteboardItem| {
+            let data = |t: &NSString| i.dataForType(t).map_or(Vec::new(), |d| d.to_vec());
             let all = i.types();
-            all.iter().map(|t| (t.to_string(), i.dataForType(&t).map_or(Vec::new(), |d| d.to_vec()))).collect()
+            all.iter().map(|t| (t.to_string(), data(&t))).map(|(t, d)| (t, file(&d).unwrap_or(d))).collect()
         };
         self.ivars().board.pasteboardItems().map_or(Vec::new(), |all| all.iter().map(|i| data(&i)).collect())
     }
@@ -783,10 +789,16 @@ fn by_hand(f: impl FnOnce()) {
 fn pull_row(mtm: MainThreadMarker, row: isize, by: f64) -> Option<Retained<Hand>> {
     let table = list();
     hold(mtm, table.convertRect_toView(table.rectOfRow(row), None).mid(), NSSize::new(0.0, -by));
-    // From there on a real drag takes them.
-    let rest = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
-    NSApplication::sharedApplication(mtm).discardEventsMatchingMask_beforeEvent(rest, None);
-    HAND.take()
+    let hand = HAND.take();
+    if hand.is_some() {
+        // The rest goes to the drag, and the list never sees it.
+        let rest = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+        NSApplication::sharedApplication(mtm).discardEventsMatchingMask_beforeEvent(rest, None);
+    } else {
+        // It is a click, which up to macOS 26 may still be waiting for the end of it.
+        spin(mtm, 0.1);
+    }
+    hand
 }
 
 /// A point of the list that is `part` of the way down a row.
@@ -956,8 +968,8 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let free = hand.gives();
         hand.release();
         app().toggle_pin(v[clip]);
-        let whole =
-            pinned.len() == if clip == 4 { 2 } else { 1 } && pinned.iter().flatten().any(|(_, d)| !d.is_empty());
+        let something = |d: &Vec<u8>| if clip == 3 { *d == png } else { !d.is_empty() };
+        let whole = pinned.len() == if clip == 4 { 2 } else { 1 } && pinned.iter().flatten().any(|(_, d)| something(d));
         check!(format!("{name} is dragged into other apps as before"), copies && whole && pinned == free);
     }
     let hand = pull_row(mtm, row(5), 12.0).expect("a drag");
@@ -970,7 +982,8 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // A click whose hand shakes. Last, because it closes the panel.
     reopen();
     let first = row(1);
-    check!("a few points are still a click", pull_row(mtm, first, 2.0).is_none() && !is_open());
+    check!("a few points do not drag a clip", pull_row(mtm, first, 2.0).is_none());
+    check!("they are still a click", wait(mtm, &|| !is_open()));
     let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
     check!("which uses the clip", text.as_deref() == Some("https://example.com/uno"));
     app().close_panel();
