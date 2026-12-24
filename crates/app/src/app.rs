@@ -42,12 +42,13 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const CHECK_EVERY: f64 = 0.5;
 /// Seconds. By then the app behind has got what we pasted.
 const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
+const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
@@ -112,6 +113,8 @@ pub struct Ivars {
     undo: RefCell<Vec<Undo>>,
     /// Deleted for good, and still on the disk if erasing them did not work.
     to_erase: RefCell<HashSet<i64>>,
+    /// When to try again, if nothing closes before.
+    erase_after: Cell<Instant>,
     /// Since when the app in front is there.
     in_front: Cell<Moment>,
     /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
@@ -144,6 +147,7 @@ define_class!(
             if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && !waiting {
                 self.purge();
             }
+            self.erase_if_due(Instant::now());
             self.ivars().updates.check_if_due();
             self.ivars().reader.read_others_if_idle();
         }
@@ -362,6 +366,7 @@ impl App {
             queue: Queue::default(),
             undo: RefCell::default(),
             to_erase: RefCell::default(),
+            erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
             purged: Cell::new(0),
@@ -543,7 +548,6 @@ impl App {
     pub fn purge(&self) {
         let now = system::now();
         self.ivars().purged.set(now);
-        self.erase_deleted();
         let limits = Retention::from(&*self.ivars().settings.borrow());
         check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
         // Files made for the other apps are only needed for a moment. Those on the
@@ -749,9 +753,12 @@ impl App {
     /// Changes a text of the history for good.
     pub fn rewrite(&self, id: i64, text: &str) {
         let Some((capture, kind)) = self.changed(id, text) else { return };
-        // What was written is not lost, not even with its clip.
-        self.not_deleted(id);
         let there = check("cannot change a clip", self.ivars().store.borrow_mut().rewrite(id, &capture, kind));
+        // What was written is not lost, not even with its clip. If it was not written, the
+        // old text is still to be erased.
+        if there == Some(true) {
+            self.not_deleted(id);
+        }
         if there == Some(false) {
             // It was erased in the meantime.
             let new = self.ivars().store.borrow_mut().insert(&capture, kind, None, system::now());
@@ -844,6 +851,8 @@ impl App {
     fn paste(&self) {
         let v = self.ivars();
         v.pastes.set(v.pastes.get() + 1);
+        // The paste comes first.
+        v.erase_after.set(v.erase_after.get().max(Instant::now() + Duration::from_secs_f64(PASTED_AFTER)));
         if !v.live {
             return;
         }
@@ -893,7 +902,7 @@ impl App {
     }
 
     /// Those that cannot be erased stay out of the list, and it tries again later: with
-    /// the next panel that closes, or with the limits.
+    /// the next panel that closes, or after a while.
     fn erase_deleted(&self) {
         let ids: Vec<i64> = self.ivars().to_erase.borrow().iter().copied().collect();
         if ids.is_empty() {
@@ -902,9 +911,18 @@ impl App {
         self.ivars().queue.forget(&ids);
         if check("cannot delete a clip", self.ivars().store.borrow().delete_all(&ids)).is_some() {
             self.ivars().to_erase.borrow_mut().clear();
+        } else {
+            self.ivars().erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
         }
         let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
         self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
+    }
+
+    /// Not every time: with a locked file each try can take seconds.
+    pub fn erase_if_due(&self, now: Instant) {
+        if now >= self.ivars().erase_after.get() {
+            self.erase_deleted();
+        }
     }
 
     // MARK: Undo
@@ -1552,6 +1570,12 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn set_pressing(&self, times: u32) {
         self.ivars().pressed.set((times > 0).then(|| (times, Instant::now())));
+    }
+
+    /// As if the time to try again to erase had come.
+    #[cfg(feature = "self-test")]
+    pub fn set_erase_due(&self) {
+        self.ivars().erase_after.set(Instant::now());
     }
 
     #[cfg(feature = "self-test")]
