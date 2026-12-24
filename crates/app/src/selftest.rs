@@ -334,10 +334,23 @@ fn keyboard(
     flags: NSEventModifierFlags,
     repeated: bool,
 ) {
+    keyboard_at(mtm, 0.0, kind, code, chars, flags, repeated);
+}
+
+/// The same, with the time when the key went down, in seconds since the Mac is on.
+fn keyboard_at(
+    mtm: MainThreadMarker,
+    time: f64,
+    kind: NSEventType,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) {
     let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
     let s = NSString::from_str(chars);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        kind, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
+        kind, NSPoint::new(0.0, 0.0), flags, time, window.windowNumber(), None, &s, &s, repeated, code,
     );
     send(mtm, window, event);
 }
@@ -4527,9 +4540,13 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         Some(app().store().clip(id).expect("clip").expect("exists").title)
     };
     let is = |title: &str| selected().as_deref() == Some(title);
+    let clock = || NSProcessInfo::processInfo().systemUptime();
+    let press = |mtm, code, chars: &str, flags| {
+        keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, flags, false);
+    };
     let key = |(code, chars): (u16, &str)| press(mtm, code, chars, none);
     let repeat = |(code, chars): (u16, &str), times: usize| {
-        (0..times).for_each(|_| keyboard(mtm, NSEventType::KeyDown, code, chars, none, true));
+        (0..times).for_each(|_| keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, none, true));
     };
     // The middle of a row, that far from the left of the list.
     let on_row = |row: isize, x: f64| {
@@ -4680,7 +4697,12 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         press(mtm, 51, "\u{7f}", none);
         press(mtm, 51, "\u{7f}", command);
         check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
+        let landed = clock();
         pause();
+        for (flags, late) in [(none, 0.1), (command, -0.3)] {
+            keyboard_at(mtm, landed + late, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
+        }
+        check!("not even with a key pressed then and heard later", titles("").len() == 30 && is("nota 6"));
         press(mtm, 51, "\u{7f}", none);
         check!("only after", titles("").len() == 29);
         press(mtm, 6, "z", command);
@@ -4694,6 +4716,19 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
             is("nota 6") && app().with_panel(|p| p.chosen().len()) == Some(1)
         });
         press(mtm, 53, "\u{1b}", none);
+        // The click is heard when the mouse is already somewhere else.
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        app().with_panel(|p| p.mouse_is_at(part(from, button, (on_row(5, x).y - from.y) / (button.y - from.y))));
+        app().with_panel(|p| p.click(6, command));
+        check!("it is about where it was, not where the mouse is now", {
+            is("nota 6") && app().with_panel(|p| p.chosen().len()) == Some(1)
+        });
+        press(mtm, 51, "\u{7f}", command);
+        check!("and what was clicked can be deleted at once", titles("").len() == 29);
+        press(mtm, 6, "z", command);
 
         // Any other direction.
         mouse(on_row(7, x));
@@ -4703,6 +4738,16 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         mouse(on_row(8, x));
         let away = on_row(6, if right { 20.0 } else { 380.0 });
         check!("and away from the preview", glide(on_row(8, x), away).len() == 3);
+
+        // The mouse stood still at the edge of the row, and then went to the preview.
+        let edge = by(on_row(8, x), 0.0, list().rectOfRow(8).size.height / 2.0);
+        mouse(on_row(7, x));
+        mouse(by(edge, 0.0, -3.0));
+        preview(mtm);
+        pause();
+        mouse(by(edge, if right { 6.0 } else { -6.0 }, 2.0));
+        check!("after a pause, only the new direction counts", is("nota 8"));
+        pause();
 
         // A key comes first.
         mouse(on_row(8, x));
@@ -4716,6 +4761,22 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         glide(from, near);
         roll(20.0);
         check!("and the wheel does not wait", selected().is_some() && !is("nota 8"));
+
+        // A flick, an arrow while the list still goes, and then to the preview.
+        start(spot);
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        roll(6.0);
+        key(DOWN);
+        let kept = selected();
+        let flick = std::time::Instant::now();
+        mouse(part(from, button, 0.05));
+        roll(6.0);
+        glide(part(from, button, 0.05), near);
+        roll(6.0);
+        let in_time = flick.elapsed().as_secs_f64() < 0.12;
+        check!("a list that goes by itself does not stop who goes to the preview", !in_time || selected() == kept);
     }
 
     // The wheel.

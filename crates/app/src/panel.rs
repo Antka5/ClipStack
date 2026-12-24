@@ -228,6 +228,22 @@ enum By {
     HeldKey,
 }
 
+/// Where the mouse has been in the list.
+#[derive(Clone, Copy)]
+struct Trail {
+    /// A moment ago, and a little later: at least `STRIDE` apart, while it moves.
+    from: NSPoint,
+    later: NSPoint,
+    /// The last time it moved.
+    last: NSPoint,
+    time: f64,
+}
+
+/// Seconds since the Mac is on, without those it slept: the clock of the events.
+fn uptime() -> f64 {
+    NSProcessInfo::processInfo().systemUptime()
+}
+
 /// What the wheel, or two fingers on a trackpad, did to the list.
 #[derive(Clone, Copy, Default)]
 struct Wheel {
@@ -352,7 +368,7 @@ define_class!(
                 NSEventType::FlagsChanged => p.modifiers(event.modifierFlags()),
                 NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
                     p.click_elsewhere(event);
-                    p.arrive();
+                    p.arrive(event);
                     p.stop_choosing()
                 }
                 _ => false,
@@ -438,14 +454,16 @@ pub struct Ivars {
     /// Where the mouse was when it stopped counting, for example at the last key. None
     /// once it has moved away from there.
     resting: Cell<Option<NSPoint>>,
-    /// Where it was a moment ago, and a little later: the direction it is going.
-    trail: Cell<Option<(NSPoint, NSPoint)>>,
+    /// The direction it is going.
+    trail: Cell<Option<Trail>>,
     /// It is over another clip than the selected one, maybe only on its way to the preview.
     passing: Cell<bool>,
     wheel: Cell<Wheel>,
     /// The last clip that came under a mouse that stood still, and when.
-    landed: Cell<Option<(i64, Instant)>>,
+    landed: Cell<Option<(i64, f64)>>,
     by: Cell<By>,
+    /// When the key being handled went down.
+    pressed: Cell<Option<f64>>,
     /// Where the self-tests say that the mouse is.
     #[cfg(feature = "self-test")]
     mouse: Cell<NSPoint>,
@@ -842,6 +860,7 @@ impl Panel {
             wheel: Cell::default(),
             landed: Cell::default(),
             by: Cell::new(By::Mouse),
+            pressed: Cell::default(),
             #[cfg(feature = "self-test")]
             mouse: Cell::default(),
             chosen: RefCell::default(),
@@ -1190,7 +1209,7 @@ impl Panel {
         // Every change of the text comes here, whatever made it.
         if v.searching.replace(!typed.is_empty()) && typed.is_empty() {
             // The clock of the events. A pause that has begun only gets longer.
-            let now = NSProcessInfo::processInfo().systemUptime();
+            let now = uptime();
             v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
         }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
@@ -1851,8 +1870,8 @@ impl Panel {
             return false;
         }
         v.resting.set(None);
-        if from.is_some() {
-            v.trail.set(from.zip(Some(now)));
+        if let Some(from) = from {
+            v.trail.set(Some(Trail { from, later: now, last: now, time: uptime() }));
         }
         true
     }
@@ -1907,13 +1926,23 @@ impl Panel {
     }
 
     /// Takes note of where the mouse is, and gives where it was a moment ago. Outside the
-    /// list it starts again.
+    /// list it starts again, and after a pause from where it stood still.
     fn follow_mouse(&self, row: NSInteger) -> Option<NSPoint> {
-        let (trail, now) = (&self.ivars().trail, self.mouse());
-        let (from, later) = trail.get().filter(|_| row >= 0).unwrap_or((now, now));
-        let next = if distance(later, now) < STRIDE { (from, later) } else { (later, now) };
-        trail.set((row >= 0).then_some(next));
-        (row >= 0).then_some(from)
+        let (trail, now, time) = (&self.ivars().trail, self.mouse(), uptime());
+        if row < 0 {
+            trail.set(None);
+            return None;
+        }
+        let mut t = trail.get().unwrap_or(Trail { from: now, later: now, last: now, time });
+        if time - t.time > STOPPED_AFTER {
+            (t.from, t.later) = (t.last, t.last);
+        }
+        let from = t.from;
+        if distance(t.later, now) >= STRIDE {
+            (t.from, t.later) = (t.later, now);
+        }
+        trail.set(Some(Trail { last: now, time, ..t }));
+        Some(from)
     }
 
     /// Going to the buttons of the preview, the mouse crosses other clips. If it selected
@@ -1934,8 +1963,13 @@ impl Panel {
     }
 
     fn row_under_mouse(&self) -> NSInteger {
-        let (table, window) = (&self.ivars().table, &self.ivars().window);
-        let at = table.convertPoint_fromView(window.convertPointFromScreen(self.mouse()), None);
+        self.row_at(self.ivars().window.convertPointFromScreen(self.mouse()))
+    }
+
+    /// The row at a point of the window, if that part of the list is on show.
+    fn row_at(&self, point: NSPoint) -> NSInteger {
+        let table = &self.ivars().table;
+        let at = table.convertPoint_fromView(point, None);
         if table.mouse_inRect(at, table.visibleRect()) { table.rowAtPoint(at) } else { -1 }
     }
 
@@ -1952,17 +1986,21 @@ impl Panel {
         let ignored = wheel.ignored && same;
         let turned = if ignored { 0.0 } else { wheel.turned + wheel.step.abs() };
         v.wheel.set(Wheel { turned, ignored, step: 0.0, last: Some(Instant::now()), ..wheel });
-        if v.resting.get().is_some() && turned <= SLIP {
+        if ignored || v.resting.get().is_some() && turned <= SLIP {
             return;
         }
         v.resting.set(None);
         self.land();
     }
 
-    /// A click says that the mouse was not on its way to anything else.
-    fn arrive(&self) {
-        if self.ivars().passing.get() {
-            self.land();
+    /// A click says that the mouse was not on its way to anything else. It is about the clip
+    /// where it happened: by now the mouse may be somewhere else.
+    fn arrive(&self, click: &NSEvent) {
+        let v = self.ivars();
+        v.landed.set(None);
+        if v.passing.get() {
+            v.trail.set(None);
+            self.point_at_row(self.row_at(click.locationInWindow()));
         }
     }
 
@@ -1973,14 +2011,16 @@ impl Panel {
         let before = v.table.selectedRow();
         self.point_at_row(self.row_under_mouse());
         if let Some(id) = self.selected().filter(|_| v.table.selectedRow() != before) {
-            v.landed.set(Some((id, Instant::now())));
+            v.landed.set(Some((id, uptime())));
         }
     }
 
-    /// Whether this clip came under the mouse by itself, and nobody can have seen it yet.
+    /// Whether this clip came under the mouse by itself, and nobody could have seen it yet
+    /// when the key went down. On a busy Mac the key may be handled much later.
     fn just_landed(&self, chosen: &[i64]) -> bool {
-        let landed = self.ivars().landed.get();
-        landed.is_some_and(|(id, when)| chosen == [id] && when.elapsed().as_secs_f64() < SEEN_AFTER)
+        let v = self.ivars();
+        let when = v.pressed.get().unwrap_or_else(uptime);
+        v.landed.get().is_some_and(|(id, landed)| chosen == [id] && when - landed < SEEN_AFTER)
     }
 
     /// The same, on a point of the preview or outside it.
@@ -2184,11 +2224,13 @@ impl Panel {
     /// A key is down. After any of them the mouse has to move again, and a check that was
     /// waiting for it to stop would change the clip that the key is about.
     pub fn key_down(&self, event: &NSEvent) -> bool {
-        let by = &self.ivars().by;
+        let (by, pressed) = (&self.ivars().by, &self.ivars().pressed);
         self.ignore_mouse();
+        pressed.set(Some(event.timestamp()));
         by.set(if event.isARepeat() { By::HeldKey } else { By::Key });
         let done = self.key(event);
         by.set(By::Mouse);
+        pressed.set(None);
         done
     }
 
@@ -2467,6 +2509,8 @@ impl Panel {
             self.select_first();
         }
         let Some(row) = self.chosen().last().and_then(|id| self.row_of(*id)) else { return };
+        // What is chosen in a menu is chosen on purpose.
+        self.ivars().landed.set(None);
         let menu = NSMenu::new(self.mtm());
         self.add_actions_to_chosen(&menu);
         let table = &self.ivars().table;
@@ -2784,6 +2828,12 @@ impl Panel {
         if self.mouse_counts() {
             self.point_at_row(self.row_under_mouse());
         }
+    }
+
+    /// The same, before the panel hears about it.
+    #[cfg(feature = "self-test")]
+    pub fn mouse_is_at(&self, at: NSPoint) {
+        self.ivars().mouse.set(at);
     }
 
     /// The button of what the footer says, when it has one.
