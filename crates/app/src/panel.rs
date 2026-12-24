@@ -29,7 +29,8 @@ use objc2_app_kit::{
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
     NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification, NSObject,
-    NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString, NSURL,
+    ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -375,7 +376,9 @@ pub struct Ivars {
     /// The user is still writing a search: the selected clip, if any, is there because the
     /// search found it, and not because they went to it.
     found: Cell<bool>,
-    /// When ⌫ last had a text to delete, or was pressed on after that. None once it has
+    /// The list is for a search with some text.
+    searching: Cell<bool>,
+    /// When the search was emptied, or ⌫ was last pressed on after that. None once it has
     /// been about clips.
     emptied: Cell<Option<f64>>,
     /// What was in the search at the last thing that can be undone, or undone.
@@ -742,6 +745,7 @@ impl Panel {
             resting: Cell::default(),
             chosen: RefCell::default(),
             found: Cell::new(false),
+            searching: Cell::new(false),
             emptied: Cell::new(None),
             typed: RefCell::default(),
             held: Cell::new(None),
@@ -1070,6 +1074,12 @@ impl Panel {
     fn load(&self) {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
+        // Every change of the text comes here, whatever made it.
+        if v.searching.replace(!typed.is_empty()) && typed.is_empty() {
+            // The clock of the events. A pause that has begun only gets longer.
+            let now = NSProcessInfo::processInfo().systemUptime();
+            v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
+        }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
@@ -1965,12 +1975,8 @@ impl Panel {
         let page = 8;
         // ⌫ alone, also when the modifiers of the shortcut are still down, is for clips
         // once there is no text left.
-        let others = NSEventModifierFlags::Command
-            | NSEventModifierFlags::Shift
-            | NSEventModifierFlags::Control
-            | NSEventModifierFlags::Option;
         let for_clips =
-            erases && v.search.stringValue().is_empty() && !self.not_held(event.modifierFlags()).intersects(others);
+            erases && v.search.stringValue().is_empty() && system::to_carbon(self.not_held(event.modifierFlags())) == 0;
         // One press is one clip deleted or pinned, however long it is.
         if event.isARepeat() && (for_clips || command && (code == 51 || letter(event) == "p")) {
             return true;

@@ -62,7 +62,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSProcessInfo, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -3943,7 +3943,7 @@ fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
     let down = |flags| press(mtm, 125, "\u{F701}", flags);
     let undo = || press(mtm, 6, "z", command);
     // The time is that of the event: the tests need not wait.
-    let clock = Cell::new(100.0);
+    let clock = Cell::new(0.0);
     let hit = |code: u16, flags: NSEventModifierFlags, after: f64, repeated: bool| {
         clock.set(clock.get() + after);
         let s = NSString::from_str(if code == BACK { "\u{7f}" } else { "\u{F728}" });
@@ -3968,6 +3968,7 @@ fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
         all.iter().rev().for_each(|s| text(s));
         app().open_panel(false);
         spin(mtm, 0.05);
+        clock.set(NSProcessInfo::processInfo().systemUptime());
     };
 
     for (key, code) in [("delete", BACK), ("forward delete", FORWARD)] {
@@ -4013,7 +4014,6 @@ fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
         if code == FORWARD {
             writing().setSelectedRange(NSRange::new(0, 0));
         }
-        point(1);
         let left = if code == BACK { ["tr", "t", ""] } else { ["re", "e", ""] };
         for left in left {
             point(1);
@@ -4043,6 +4043,33 @@ fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
         check!(format!("{key} kept down to empty the search deletes no clip"), titles("") == all && is("uno"));
         tap(code);
         check!("nor does letting go and pressing again", titles("") == all);
+
+        // Whatever emptied the search, the taps that were meant for it may still come.
+        let escape = || press(mtm, 53, "\u{1b}", none);
+        // As the clear button and Cut do, without the pasteboard.
+        let cut = || {
+            writing().setSelectedRange(NSRange::new(0, 3));
+            write("");
+        };
+        // The clip that comes back is not among the results, so the search goes away.
+        let bring_back = || {
+            point(1);
+            press(mtm, 51, "\u{7f}", command);
+            app().with_panel(|p| p.set_filter(2));
+            undo();
+        };
+        for (how, empty) in [("escape", &escape as &dyn Fn()), ("cutting", &cut), ("undoing", &bring_back)] {
+            start();
+            write("tre");
+            empty();
+            check!(format!("{how} empties the search"), typed().is_empty() && titles("") == all);
+            point(1);
+            (0..6).for_each(|_| tap(code));
+            keep(code);
+            check!(format!("{key} right after {how} deletes no clip"), titles("") == all && is("uno"));
+            delete(code);
+            check!("but it does after a pause", titles("") == all[1..]);
+        }
 
         // While an input method is composing, the key is its own.
         start();
