@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 /// Larger copies are left alone: they would only fill the disk. Several clips together
 /// have the same limit.
 pub const MAX_BYTES: usize = 100_000_000;
+/// Chromium has none longer.
+const MAX_ADDRESS: usize = 2 * 1024 * 1024;
 /// Set by macOS on content that arrived from another Apple device.
 const REMOTE: &str = "com.apple.is-remote-clipboard";
 /// Set on what is there only for a moment, so that no history keeps it.
@@ -52,16 +54,25 @@ fn marked(types: &[String]) -> bool {
     types.iter().any(|t| uti::PRIVATE.contains(&t.as_str()))
 }
 
-/// Whether an extension that keeps passwords copied this. It reads only the address of
-/// the page, in every item. One that is offered and does not come may be of any page.
-fn from_password_manager(board: &NSPasteboard, types: &[String]) -> bool {
+/// The address of the page that copied this, empty if no item offers one. It reads
+/// nothing else. `None` when the copy has to stay private: the page is of an extension
+/// that keeps passwords, or it may be, because the address does not come or is too long.
+fn page(board: &NSPasteboard, types: &[String]) -> Option<Vec<u8>> {
+    let mut first = Vec::new();
     if !types.iter().any(|t| t == uti::CHROMIUM_SOURCE) {
-        return false;
+        return Some(first);
     }
-    let page = NSString::from_str(uti::CHROMIUM_SOURCE);
-    let items = board.pasteboardItems().unwrap_or_default();
-    let mut offered = items.iter().filter(|i| i.types().containsObject(&page));
-    offered.any(|i| i.dataForType(&page).is_none_or(|d| keeps_passwords(&d.to_vec())))
+    let source = NSString::from_str(uti::CHROMIUM_SOURCE);
+    for item in board.pasteboardItems()?.iter().filter(|i| i.types().containsObject(&source)) {
+        let page = item.dataForType(&source).filter(|d| d.length() <= MAX_ADDRESS)?.to_vec();
+        if keeps_passwords(&page) {
+            return None;
+        }
+        if first.is_empty() {
+            first = page;
+        }
+    }
+    Some(first)
 }
 
 /// Whether the user copied this, saved or not. Programs also use the pasteboard for
@@ -71,11 +82,11 @@ pub fn is_a_copy(board: &NSPasteboard, types: &[String]) -> bool {
     if marked(types) {
         return uti::PASSWORD.into_iter().any(offers);
     }
-    if from_password_manager(board, types) {
-        return true;
-    }
     let only_text = offers(uti::TEXT) && !uti::STORED.into_iter().any(|t| t != uti::TEXT && offers(t));
-    !(only_text && board.dataForType(&NSString::from_str(uti::TEXT)).is_some_and(|d| d.is_empty()))
+    // Asking takes time, and only here can it change the answer.
+    !only_text
+        || page(board, types).is_none()
+        || board.dataForType(&NSString::from_str(uti::TEXT)).is_none_or(|d| !d.is_empty())
 }
 
 /// Reads the pasteboard, unless its contents are private, ignored or empty.
@@ -84,10 +95,12 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
     if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
         return None;
     }
+    let count = board.changeCount();
     let all = types(board);
-    if marked(&all) || from_password_manager(board, &all) {
+    if marked(&all) {
         return None;
     }
+    let source = page(board, &all)?;
     let items = board.pasteboardItems()?;
     let files = items.iter().filter(|i| i.types().iter().any(|t| t.to_string() == uti::FILE_URL)).count();
     // A single file is read anyway: it may be a screenshot, which is a picture.
@@ -101,6 +114,7 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
     };
 
     let mut capture = Capture { app_id: origin.id, app_name: origin.name, ..Default::default() };
+    capture.reps.push(Representation { item: 0, uti: uti::CHROMIUM_SOURCE.into(), data: source });
     let mut total = 0;
     for (index, item) in items.iter().enumerate() {
         let types: Vec<String> = item.types().iter().map(|t| t.to_string()).collect();
@@ -109,17 +123,22 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
         // The one that Finder adds to a file is its icon, not its contents.
         let icon = |t: &str| t == uti::TIFF && offers("com.apple.icns");
         let useful = |t: &&str| settings.save_images && files < 2 && !icon(t);
-        let image = uti::IMAGES.into_iter().find(|t| offers(t)).filter(useful);
-        let wanted = uti::STORED.into_iter().filter(|t| !is_image(t)).chain(image).chain([uti::CHROMIUM_SOURCE]);
-        for t in wanted.filter(|t| offers(t)) {
+        let mut has_image = false;
+        for t in uti::STORED.into_iter().filter(|t| offers(t) && (!is_image(t) || useful(t))) {
+            if is_image(t) && has_image {
+                continue;
+            }
             let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
             total += data.length();
             if total > MAX_BYTES {
                 return None;
             }
             let data = data.to_vec();
-            if is_image(t) && !images::is_known(&data) {
-                continue;
+            if is_image(t) {
+                has_image = images::is_known(&data);
+                if !has_image {
+                    continue;
+                }
             }
             capture.reps.push(Representation { item: index as u32, uti: t.into(), data });
         }
@@ -127,7 +146,11 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
     // An app may add the marker right after the contents, as browsers do with the page:
     // a password must not get through because we were quicker.
     let all = types(board);
-    if marked(&all) || from_password_manager(board, &all) {
+    if marked(&all) || page(board, &all).is_none() {
+        return None;
+    }
+    // Something else took its place, and those looks were at that one.
+    if board.changeCount() != count {
         return None;
     }
     (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture)

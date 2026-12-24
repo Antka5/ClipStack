@@ -238,9 +238,12 @@ pub fn is_known(data: &[u8]) -> bool {
     const HEIC: [&[u8]; 6] = [b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx"];
     let heic = || {
         // The length of the first box, its name, then the kinds of file this can be read as.
+        // The second is not a kind, but the version of the first.
         let Some((length, rest)) = data.split_first_chunk() else { return false };
         let kinds = rest.get(..(u32::from_be_bytes(*length) as usize).saturating_sub(4));
-        kinds.and_then(|k| k.strip_prefix(b"ftyp")).is_some_and(|k| k.chunks(4).any(|k| HEIC.contains(&k)))
+        kinds
+            .and_then(|k| k.strip_prefix(b"ftyp"))
+            .is_some_and(|k| k.chunks(4).enumerate().any(|(i, k)| i != 1 && HEIC.contains(&k)))
     };
     is_tiff(data) || STARTS.iter().any(|s| data.starts_with(s)) || heic()
 }
@@ -392,6 +395,8 @@ mod tests {
         // The name comes after the end of the first box, which is where the data ends too.
         assert!(!is_known(b"\0\0\0\x10ftypmp42\0\0\0\0heic"));
         assert!(!is_known(b"\xff\xff\xff\xffftypheic"));
+        // Here it is the version of the kind before it.
+        assert!(!is_known(b"\0\0\0\x14ftypavifheicavif"));
         for other in [&b"8BPS\0\x01"[..], b"BM", b"RIFF\0\0\0\0WEBP", b"%PDF-1.7", b"\0\0\0", b""] {
             assert!(!is_known(other));
         }

@@ -604,7 +604,7 @@ define_class!(
     #[name = "CopylatchSlowApp"]
     /// Hands over a password when asked, and only then says that it is one: with the
     /// marker for a text, with the address of the page for HTML. Asked for an address, it
-    /// gives nothing.
+    /// gives nothing. For RTF, another copy takes the place of its own.
     struct SlowApp;
 
     unsafe impl NSObjectProtocol for SlowApp {}
@@ -618,6 +618,9 @@ define_class!(
                 _ => ("org.nspasteboard.ConcealedType", &b""[..]),
             };
             item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
+            if kind.to_string() == uti::RTF {
+                return write_items(board.expect("a pasteboard"), &[&[(uti::TEXT, b"arrivata dopo")]]);
+            }
             if let Some(b) = board {
                 b.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(marker));
             }
@@ -653,26 +656,35 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // SAFETY: plain initializer.
     let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
-    let promise = |kinds: &[&str]| {
+    let promise = |kinds: &[&str], given: Item| {
         let item = NSPasteboardItem::new();
         let kinds: Vec<_> = kinds.iter().map(|k| NSString::from_str(k)).collect();
         item.setDataProvider_forTypes(
             objc2::runtime::ProtocolObject::from_ref(&*slow),
             &NSArray::from_retained_slice(&kinds),
         );
+        for (kind, data) in given {
+            item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(kind));
+        }
         board.clearContents();
         board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
         app().check_pasteboard(origin("Safari"));
     };
-    promise(&[uti::TEXT]);
+    promise(&[uti::TEXT], &[]);
     let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
     check!("the slow app was asked", read.as_deref() == Some("hunter3"));
     check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
-    promise(&[uti::HTML]);
+    promise(&[uti::HTML], &[]);
     check!("nor is one whose page is found then to keep passwords", titles("hunter3").is_empty());
-    promise(&[uti::TEXT, uti::CHROMIUM_SOURCE]);
+    promise(&[uti::TEXT, uti::CHROMIUM_SOURCE], &[]);
     let asked = crate::pasteboard::types(board).iter().any(|t| t == "org.nspasteboard.ConcealedType");
     check!("with an address that never comes, the contents are not even asked for", !asked);
+
+    let before = titles("").len();
+    promise(&[uti::RTF], &[(uti::TEXT, b"arrivata prima")]);
+    check!("a copy replaced while it is read is thrown away", titles("").len() == before);
+    app().check_pasteboard(origin("Notes"));
+    check!("and the one that took its place is stored", titles("")[0] == "arrivata dopo");
 
     let page = |url: &'static [u8]| (uti::CHROMIUM_SOURCE, url);
     copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"hunter4"), page(PASSWORD_PAGE)]]);
@@ -691,6 +703,10 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp), (uti::TEXT, b"https://example.com/finta")]]);
     let id = newest().expect("a clip");
     check!("and what comes with it is", titles("finta").len() == 1 && kinds(id) == [(0, uti::TEXT.to_string())]);
+    let good = painting(64, 64, 5, NSBitmapImageFileType::TIFF);
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp), (uti::TIFF, &good)]]);
+    let image = app().store().image(newest().expect("a clip")).expect("image");
+    check!("a good format next to a false one is used", image.is_some_and(|i| i.data.starts_with(b"\x89PNG")));
     let huge = crate::images::huge_tiff();
     copy(mtm, board, "Preview", &[&[(uti::TIFF, &huge)]]);
     let id = newest().expect("a clip");
