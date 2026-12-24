@@ -13,17 +13,17 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle,
     NSButton, NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
-    NSDragOperation, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView,
-    NSSearchField, NSSearchFieldDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWorkspace,
+    NSDragOperation, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
+    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardWriting,
+    NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate, NSTableCellView,
+    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
+    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSIndexSet, NSInteger, NSIntersectionRect, NSNotification, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -121,6 +121,17 @@ fn menu_corner(button: NSRect, menu: NSSize, area: NSRect) -> NSPoint {
     NSPoint::new(button.origin.x, if fits { below } else { button.max().y + GAP + menu.height })
 }
 
+/// What kind of file an address leads to, without looking at the file. Folders end
+/// with a slash.
+fn file_type(url: &str) -> &str {
+    let name = url.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    match name.rsplit_once('.') {
+        Some((before, extension)) if !before.is_empty() => extension,
+        _ if url.ends_with('/') => "public.folder",
+        _ => "public.data",
+    }
+}
+
 const WHOLE: f64 = 1_000_000.0;
 
 /// The top left corner of a window as `Arrangement` keeps it. That corner,
@@ -188,6 +199,9 @@ struct Opening {
     from_icon: bool,
 }
 
+/// Something that can be dragged into another app.
+type Writer = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
+
 pub struct Ivars {
     sizes: Sizes,
     window: Retained<KeyPanel>,
@@ -204,6 +218,8 @@ pub struct Ivars {
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
     preview: RefCell<Option<Preview>>,
     preview_left: Cell<bool>,
+    /// What is being dragged besides the first file, until the drag begins.
+    also_dragged: RefCell<Vec<Writer>>,
     opening: Opening,
     /// Without the changes of the user.
     usual_size: Cell<NSSize>,
@@ -226,8 +242,12 @@ define_class!(
         fn number_of_rows(&self, _: &NSTableView) -> NSInteger { self.ivars().entries.borrow().len() as NSInteger }
 
         #[unsafe(method_id(tableView:pasteboardWriterForRow:))]
-        fn drag_item(&self, _: &NSTableView, row: NSInteger) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
-            self.dragged(row)
+        fn drag_item(&self, _: &NSTableView, row: NSInteger) -> Option<Writer> { self.drag_first(row) }
+
+        /// A row can only give one thing. The other files of a clip join it here.
+        #[unsafe(method(tableView:draggingSession:willBeginAtPoint:forRowIndexes:))]
+        fn drag_begins(&self, _: &NSTableView, session: &NSDraggingSession, _: NSPoint, _: &NSIndexSet) {
+            self.drag_others(&session.draggingPasteboard());
         }
     }
 
@@ -320,7 +340,7 @@ define_class!(
         fn toggle_pause(&self, _: Option<&AnyObject>) { app().set_paused(!app().paused()) }
 
         #[unsafe(method(openMenu:))]
-        fn open_menu(&self, gear: &NSButton) { self.show_gear_menu(gear) }
+        fn open_menu(&self, gear: &IconButton) { self.show_gear_menu(gear) }
 
         #[unsafe(method(pasteClip:))]
         fn paste_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().use_clip(id, false, true)) }
@@ -417,6 +437,7 @@ impl Panel {
             icons: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
+            also_dragged: RefCell::default(),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
                 mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
@@ -811,7 +832,7 @@ impl Panel {
     /// Icon of the source app, or of the file type for files.
     fn icon(&self, clip: &clipstack_core::Clip) -> Option<Retained<NSImage>> {
         let key = match clip.kind {
-            Kind::File => clip.title.rsplit_once('.').map_or("public.folder", |(_, ext)| ext).to_string(),
+            Kind::File => file_type(&app().store().first_file(clip.id).ok().flatten().unwrap_or_default()).to_string(),
             _ => clip.app_id.clone().unwrap_or_default(),
         };
         let load = || -> Option<Retained<NSImage>> {
@@ -833,25 +854,44 @@ impl Panel {
             .clone()
     }
 
-    fn dragged(&self, row: NSInteger) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
-        let Entry::Clip { id, .. } = self.entry(row)? else { return None };
-        let clip = app().store().clip(id).ok().flatten()?;
-        match clip.kind {
-            Kind::Image => {
-                let path = app().image_file(id)?;
-                let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
-                Some(ProtocolObject::from_retained(url))
+    fn drag_first(&self, row: NSInteger) -> Option<Writer> {
+        let mut all = self.dragged(row).into_iter();
+        let first = all.next();
+        self.ivars().also_dragged.replace(all.collect());
+        first
+    }
+
+    fn drag_others(&self, board: &NSPasteboard) {
+        let others = self.ivars().also_dragged.take();
+        if !others.is_empty() {
+            board.writeObjects(&NSArray::from_retained_slice(&others));
+        }
+    }
+
+    /// What another app receives: every file or picture of the clip, or its text.
+    fn dragged(&self, row: NSInteger) -> Vec<Writer> {
+        let Some(Entry::Clip { id, .. }) = self.entry(row) else { return Vec::new() };
+        let kind = app().store().clip(id).ok().flatten().map(|c| c.kind);
+        let url = |u: Retained<NSURL>| -> Writer { ProtocolObject::from_retained(u) };
+        match kind {
+            Some(Kind::Image) => {
+                let files = app().image_files(id);
+                files
+                    .iter()
+                    .filter_map(|f| Some(url(NSURL::fileURLWithPath(&NSString::from_str(f.to_str()?)))))
+                    .collect()
             }
-            Kind::File => {
-                let reps = app().store().representations(id).ok()?;
-                let url = reps.into_iter().find(|r| r.uti == clipstack_core::uti::FILE_URL)?;
-                let url = NSURL::URLWithString(&NSString::from_str(std::str::from_utf8(&url.data).ok()?))?;
-                Some(ProtocolObject::from_retained(url))
+            Some(Kind::File) => {
+                let reps = app().store().representations(id).unwrap_or_default();
+                let files = reps.iter().filter(|r| r.uti == clipstack_core::uti::FILE_URL);
+                let files = files.filter_map(|r| std::str::from_utf8(&r.data).ok());
+                files.filter_map(|f| NSURL::URLWithString(&NSString::from_str(f))).map(url).collect()
             }
-            Kind::Text | Kind::Link => {
-                let text = app().store().text(id, 10_000_000).ok().flatten()?;
-                Some(ProtocolObject::from_retained(NSString::from_str(&text)))
+            Some(Kind::Text | Kind::Link) => {
+                let text = app().store().text(id, 10_000_000).ok().flatten();
+                text.map(|t| ProtocolObject::from_retained(NSString::from_str(&t))).into_iter().collect()
             }
+            None => Vec::new(),
         }
     }
 
@@ -860,7 +900,7 @@ impl Panel {
     fn select(&self, row: NSInteger) {
         let t = &self.ivars().table;
         // SAFETY: selecting a row by index has no memory requirements.
-        let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
+        let set = NSIndexSet::indexSetWithIndex(row as usize);
         t.selectRowIndexes_byExtendingSelection(&set, false);
         t.scrollRowToVisible(row);
     }
@@ -920,7 +960,7 @@ impl Panel {
             return;
         }
         if self.is_clip(row) && row != self.ivars().table.selectedRow() {
-            let set = objc2_foundation::NSIndexSet::indexSetWithIndex(row as usize);
+            let set = NSIndexSet::indexSetWithIndex(row as usize);
             self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
         }
     }
@@ -1063,13 +1103,14 @@ impl Panel {
 
     /// Waits until the menu is closed. Its items belong to the app, so they work
     /// also when they close the panel.
-    fn show_gear_menu(&self, gear: &NSButton) {
+    fn show_gear_menu(&self, gear: &IconButton) {
         let window = &self.ivars().window;
         let (Some(page), Some(screen)) = (window.contentView(), window.screen()) else { return };
         let menu = app().gear_menu();
         let button = window.convertRectToScreen(gear.convertRect_toView(gear.bounds(), None));
         let corner = window.convertPointFromScreen(menu_corner(button, menu.size(), screen.visibleFrame()));
         menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
+        gear.look_for_mouse();
     }
 
     fn fill_menu(&self, menu: &NSMenu) {
@@ -1192,6 +1233,16 @@ impl Panel {
         page.subviews().iter().filter_map(|v| v.downcast::<IconButton>().ok()).collect()
     }
 
+    /// What macOS does with a pasteboard when a row is dragged.
+    #[cfg(feature = "self-test")]
+    pub fn drag(&self, row: NSInteger, board: &NSPasteboard) {
+        board.clearContents();
+        if let Some(first) = self.drag_first(row) {
+            board.writeObjects(&NSArray::from_retained_slice(&[first]));
+        }
+        self.drag_others(board);
+    }
+
     /// Whether the last change to the window has been taken in.
     #[cfg(feature = "self-test")]
     pub fn settled(&self) -> bool {
@@ -1217,6 +1268,16 @@ pub fn picture(data: &[u8]) -> Option<Retained<NSImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_folders_look_like_folders() {
+        assert_eq!(file_type("file:///Users/me/Report.pdf"), "pdf");
+        assert_eq!(file_type("file:///Users/me/Makefile"), "public.data");
+        assert_eq!(file_type("file:///Users/me/.zshrc"), "public.data");
+        assert_eq!(file_type("file:///Users/me.you/Pictures/"), "public.folder");
+        assert_eq!(file_type("file:///Applications/Safari.app/"), "app");
+        assert_eq!(file_type(""), "public.data");
+    }
 
     #[test]
     fn clips_are_grouped_by_day() {

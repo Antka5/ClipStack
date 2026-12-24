@@ -365,6 +365,12 @@ impl IconButton {
         }
     }
 
+    /// An open menu keeps the mouse for itself, so nobody tells that it has left.
+    pub fn look_for_mouse(&self) {
+        let at = self.window().map(|w| self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None));
+        self.hover(at.is_some_and(|p| self.mouse_inRect(p, self.bounds())));
+    }
+
     pub fn set_active(&self, on: bool) {
         self.ivars().active.set(on);
         // On glass, white has to be stronger than black to stand out as much.

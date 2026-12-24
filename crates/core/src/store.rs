@@ -285,6 +285,14 @@ impl Store {
             .collect()
     }
 
+    /// The address of the first file, as the pasteboard gave it.
+    pub fn first_file(&self, id: i64) -> Result<Option<String>> {
+        self.db
+            .prepare_cached("SELECT data FROM reps WHERE clip = ?1 AND uti = 'public.file-url' ORDER BY item LIMIT 1")?
+            .query_row([id], |r| Ok(String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)?).into_owned()))
+            .optional()
+    }
+
     /// The original picture, in the format it was copied.
     pub fn image(&self, id: i64) -> Result<Option<Representation>> {
         Ok(self.representations(id)?.into_iter().find(|r| is_image(&r.uti)))

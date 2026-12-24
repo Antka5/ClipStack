@@ -50,7 +50,8 @@ use std::path::{Path, PathBuf};
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
 const MAX_USED_MB: f64 = 40.0;
-const MAX_GROWTH_MB: f64 = 3.0;
+/// In 20 openings: 25 KB for each one.
+const MAX_GROWTH_MB: f64 = 0.5;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
 
@@ -319,8 +320,9 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         check!("TIFF is compressed to PNG", data.uti == uti::PNG && data.data.len() * 10 < tiff.len());
         check!("source page is kept", clip.source_url.as_deref() == Some("https://example.com/foto"));
         check!("thumbnail is made", app().store().thumbnail(r.id).expect("thumb").is_some_and(|t| t.len() < 40_000));
-        let file = app().image_file(r.id);
-        check!("dragged image becomes a file", file.is_some_and(|f| std::fs::read(f).is_ok_and(|d| d == data.data)));
+        let files = app().image_files(r.id);
+        let same = |f: &PathBuf| std::fs::read(f).is_ok_and(|d| d == data.data);
+        check!("dragged image becomes a file", files.len() == 1 && files.iter().all(same));
     }
 
     let urls: Vec<String> = ["uno.pdf", "due file.txt"]
@@ -531,13 +533,44 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the first one alone is another clip", newest() != Some(both));
 
     let id = newest().expect("a clip");
-    let files: Vec<PathBuf> = [both, id].iter().filter_map(|id| app().image_file(*id)).collect();
-    let year = |f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().contains(" 20"));
-    check!("dragged pictures are named after the date", files.len() == 2 && files.iter().all(year));
+    let files: Vec<PathBuf> = [both, id].iter().flat_map(|id| app().image_files(*id)).collect();
+    let names: Vec<_> = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy()).collect();
+    let dated = |n: &str| n.starts_with(&format!("{} 20", tr().image));
+    check!("dragged pictures are named after the date", names.len() == 3 && names.iter().all(|n| dated(n)));
+    check!("and the second of a clip has a number", names[1].ends_with(" 2.png") && !names[2].ends_with(" 2.png"));
+    let here = || files.iter().map(|f| f.exists()).collect::<Vec<_>>();
     app().delete(id);
-    check!("deleting a clip deletes its file too", files[0].exists() && !files[1].exists());
+    check!("deleting a clip deletes its file too", here() == [true, true, false]);
     app().clear();
-    check!("and so does clearing the history", titles("").is_empty() && !files[0].exists());
+    check!("and so does clearing the history", titles("").is_empty() && here() == [false; 3]);
+
+    // A row of the list can only give one thing: the others join it when the drag begins.
+    let files = ["file:///tmp/uno.pdf", "file:///tmp/Cartella/", "file:///tmp/Makefile"];
+    let items = files.map(|f| [(uti::FILE_URL, f.as_bytes())]);
+    copy(mtm, board, "Finder", &items.each_ref().map(|i| &i[..]));
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"una")], &[(uti::TEXT, b"due")]]);
+    app().open_panel(false);
+    let dragged =
+        |row| app().with_panel(|p| p.drag(row, board)).map(|()| board.pasteboardItems().map_or(0, |i| i.len()));
+    check!(
+        "dragging a text gives its text",
+        dragged(1) == Some(1) && {
+            board.stringForType(&NSString::from_str(uti::TEXT)).is_some_and(|s| s.to_string() == "una\ndue")
+        }
+    );
+    check!("dragging two pictures gives two files", dragged(2) == Some(2));
+    check!(
+        "dragging three files gives them all",
+        dragged(3) == Some(3) && {
+            let items = board.pasteboardItems().expect("items");
+            let urls = items.iter().filter_map(|i| i.stringForType(&NSString::from_str(uti::FILE_URL)));
+            urls.map(|u| u.to_string()).eq(files)
+        }
+    );
+    check!("and a title gives nothing", dragged(0) == Some(0));
+    app().close_panel();
+    spin(mtm, 0.05);
 }
 
 /// Whether the preview says where a clip came from.
@@ -1704,6 +1737,26 @@ fn footprint() -> f64 {
     }
 }
 
+/// What was allocated and not freed yet. The footprint also counts what the app has
+/// given back and macOS has not taken yet, which goes up and down by several MB.
+fn in_use() -> f64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Statistics {
+        blocks: u32,
+        in_use: usize,
+        most: usize,
+        reserved: usize,
+    }
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut c_void, out: *mut Statistics);
+    }
+    let mut all = Statistics::default();
+    // SAFETY: fills a plain struct. A null zone means "all zones".
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut all) };
+    all.in_use as f64 / 1_048_576.0
+}
+
 /// What is left once the system has freed the last picture shown. That can take
 /// it several seconds, and would look like growth.
 fn settled(mtm: MainThreadMarker) -> f64 {
@@ -1755,14 +1808,16 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
-        autoreleasepool(|_| app().with_panel(|p| p.select_first()));
-        for _ in 0..12 {
-            press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
-        }
-        // Ends on a picture, the heaviest thing to preview.
-        for _ in 0..3 {
-            press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
-        }
+        autoreleasepool(|_| {
+            app().with_panel(|p| p.select_first());
+            for _ in 0..12 {
+                press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
+            }
+            // Ends on a picture, the heaviest thing to preview.
+            for _ in 0..3 {
+                press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+            }
+        });
         pictures.set(pictures.get() && preview(mtm, crate::preview::WIDTH + 1.0).is_some());
         spin(mtm, 0.15);
         let open = footprint();
@@ -1776,14 +1831,20 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         open = open.max(cycle(&mut opening));
     }
     let after_ten = settled(mtm);
-    for _ in 0..30 {
+    for _ in 0..10 {
         open = open.max(cycle(&mut opening));
     }
-    let after_forty = settled(mtm);
+    // By now macOS has filled its own caches.
+    let held = in_use();
+    for _ in 0..20 {
+        open = open.max(cycle(&mut opening));
+    }
+    let (after_forty, growth) = (settled(mtm), in_use() - held);
     asleep |= display_asleep();
     opening.sort_by(f64::total_cmp);
     println!("     panel open on a picture: {open:.1} MB at most");
     println!("     closed after 10 openings: {after_ten:.1} MB, after 40: {after_forty:.1} MB");
+    println!("     in use: {held:.1} MB, and {growth:.2} MB more after 20 openings");
     println!("     opening takes {:.0} ms (median)", opening[opening.len() / 2]);
     check!("a large picture was shown every time", pictures.get());
     check!(format!("idle under {MAX_IDLE_MB} MB"), idle < MAX_IDLE_MB);
@@ -1791,7 +1852,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     if asleep {
         return println!("skip: growth and large panels, which take a display that is on");
     }
-    check!(format!("no growth over {MAX_GROWTH_MB} MB in 30 openings"), after_forty - after_ten < MAX_GROWTH_MB);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 20 openings"), growth < MAX_GROWTH_MB);
 
     // Wide rows with something drawn in them would make macOS turn to the GPU.
     let large_text = Look { lines: 3, text_size: 150, ..Look::default() };

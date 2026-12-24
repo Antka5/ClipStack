@@ -8,6 +8,7 @@ use crate::strings::{self, Language, tr};
 use crate::system::{self, RegisteredHotkey};
 use crate::update::Updates;
 use crate::{images, views};
+use clipstack_core::classify::is_image;
 use clipstack_core::store::Thumbnail;
 use clipstack_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
 use objc2::rc::Retained;
@@ -414,7 +415,8 @@ impl App {
     fn remove_dragged(&self, unwanted: impl Fn(&std::fs::DirEntry) -> bool) {
         let files = std::fs::read_dir(self.drag_dir()).into_iter().flatten().flatten();
         for f in files.filter(unwanted) {
-            let _ = std::fs::remove_file(f.path());
+            // A folder for each clip. Version 0.2 left files here.
+            let _ = std::fs::remove_dir_all(f.path()).or_else(|_| std::fs::remove_file(f.path()));
         }
     }
 
@@ -507,7 +509,7 @@ impl App {
 
     pub fn delete(&self, id: i64) {
         check("cannot delete a clip", self.ivars().store.borrow().delete(id));
-        self.remove_dragged(|f| f.file_name().to_string_lossy().starts_with(&format!("{id} ")));
+        self.remove_dragged(|f| f.file_name().to_string_lossy() == id.to_string());
         self.with_panel(Panel::reload);
     }
 
@@ -558,7 +560,7 @@ impl App {
         let mtm = self.mtm();
         come_forward(mtm);
         let save = NSSavePanel::savePanel(mtm);
-        save.setNameFieldStringValue(&NSString::from_str(&image_name(&image)));
+        save.setNameFieldStringValue(&NSString::from_str(&image_name(&image, 0)));
         if save.runModal() != NSModalResponseOK {
             return;
         }
@@ -571,10 +573,12 @@ impl App {
         }
     }
 
-    /// Writes the picture to a file, for the app it is being dragged to.
-    pub fn image_file(&self, id: i64) -> Option<PathBuf> {
-        let image = check("cannot read a clip", self.ivars().store.borrow().image(id)).flatten()?;
-        check("cannot prepare the drag", export(&self.drag_dir(), id, &image))
+    /// Writes the pictures to files, for the app they are being dragged to.
+    pub fn image_files(&self, id: i64) -> Vec<PathBuf> {
+        let reps = check("cannot read a clip", self.ivars().store.borrow().representations(id)).unwrap_or_default();
+        let images = reps.iter().filter(|r| is_image(&r.uti)).enumerate();
+        let dir = self.drag_dir().join(id.to_string());
+        images.filter_map(|(n, r)| check("cannot prepare the drag", export(&dir, n, r))).collect()
     }
 
     // MARK: Settings
@@ -865,14 +869,15 @@ fn prepare(mut capture: Capture, at: i64) -> Prepared {
     Prepared { capture, thumb, at }
 }
 
-fn export(dir: &Path, id: i64, image: &Representation) -> std::io::Result<PathBuf> {
+/// The name is the one the file keeps where it is dropped.
+fn export(dir: &Path, nth: usize, image: &Representation) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{id} {}", image_name(image)));
+    let path = dir.join(image_name(image, nth));
     std::fs::write(&path, &image.data)?;
     Ok(path)
 }
 
-fn image_name(image: &Representation) -> String {
+fn image_name(image: &Representation, nth: usize) -> String {
     let ext = match image.uti.as_str() {
         uti::JPEG => "jpg",
         uti::HEIC => "heic",
@@ -880,7 +885,8 @@ fn image_name(image: &Representation) -> String {
         uti::TIFF => "tiff",
         _ => "png",
     };
-    format!("{} {}.{ext}", tr().image, views::file_stamp(system::now()))
+    let several = if nth > 0 { format!(" {}", nth + 1) } else { String::new() };
+    format!("{} {}{several}.{ext}", tr().image, views::file_stamp(system::now()))
 }
 
 /// macOS refuses notifications from programs that are not in an app bundle.
