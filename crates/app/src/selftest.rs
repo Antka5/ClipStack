@@ -5039,6 +5039,8 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     });
     window().setFrame_display(usual_frame, true);
     check!("until it is small again", shown() == [false, true]);
+    // The fades above have to end first.
+    wait(mtm, &|| !moving());
     reduce_motion(true);
     app().with_panel(|p| p.step(10));
     app().with_panel(|p| p.step(3));
