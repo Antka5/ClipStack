@@ -5155,10 +5155,11 @@ fn settings_pages(mtm: MainThreadMarker) {
     prefs.add_apps(&NSArray::from_retained_slice(&[
         app_url("/System/Applications/Calculator.app"),
         app_url("/System/Applications/Chess.app"),
+        app_url("/System/Applications/Calculator.app"),
     ]));
     let added = &app().settings().ignored_apps;
     check!(
-        "several apps are added together",
+        "several apps are added together, each one once",
         added.ends_with(&["com.apple.calculator", "com.apple.Chess"].map(String::from))
     );
     check!("the button follows the choice", remove.isEnabled() == (table.selectedRow() >= 0));
@@ -5180,6 +5181,17 @@ fn settings_pages(mtm: MainThreadMarker) {
     close();
     app().open_settings();
     check!("which a look at About does not change", on_show() == left);
+    app().open_about();
+    for tab in [2, 4] {
+        if let Some(p) = app().prefs() {
+            p.select_tab(tab);
+        }
+        spin(mtm, 0.4);
+    }
+    close();
+    app().open_settings();
+    let about = on_show().is_some_and(|(name, _)| name == tr().about);
+    check!("unless About is then chosen in the window", about);
     if let Some(p) = app().prefs() {
         p.select_tab(0);
     }

@@ -21,11 +21,11 @@ use objc2_app_kit::{
     NSBezierPath, NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn,
     NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSGridCellPlacement, NSGridRowAlignment,
     NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
-    NSObjectNSKeyValueBindingCreation, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController,
-    NSTabViewControllerTabStyle, NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource,
-    NSTableViewDelegate, NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWorkspace,
+    NSObjectNSKeyValueBindingCreation, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabView,
+    NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView,
+    NSViewController, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -353,10 +353,26 @@ pub struct Ivars {
     apps: RefCell<Vec<String>>,
     /// Enabled only when an app is chosen.
     remove: OnceCell<Retained<NSButton>>,
-    /// The page on show was not chosen in this window, but in a menu.
-    sent_to_about: Cell<bool>,
-    _tabs: OnceCell<Retained<NSTabViewController>>,
+    _tabs: OnceCell<Retained<Tabs>>,
 }
+
+define_class!(
+    // SAFETY: the method of NSTabViewController is called first, and Tabs has no Drop.
+    #[unsafe(super(NSTabViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchPrefsTabs"]
+    pub struct Tabs;
+
+    impl Tabs {
+        /// The settings open again on the last page chosen.
+        #[unsafe(method(tabView:didSelectTabViewItem:))]
+        fn did_select(&self, view: &NSTabView, item: Option<&NSTabViewItem>) {
+            // SAFETY: the same method, with the same arguments.
+            let _: () = unsafe { msg_send![super(self), tabView: view, didSelectTabViewItem: item] };
+            app().settings_page().set(self.selectedTabViewItemIndex());
+        }
+    }
+);
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and Prefs has no Drop.
@@ -483,7 +499,6 @@ impl Prefs {
             sounds: OnceCell::new(),
             apps: RefCell::default(),
             remove: OnceCell::new(),
-            sent_to_about: Cell::new(false),
             _tabs: OnceCell::new(),
         });
         // SAFETY: NSObject's designated initializer.
@@ -501,23 +516,13 @@ impl Prefs {
     /// next time: whoever asked for it was not looking for them.
     pub fn turn_to_about(&self) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        self.remember_page();
-        self.ivars().sent_to_about.set(true);
+        let page = app().settings_page().get();
         tabs.setSelectedTabViewItemIndex(tabs.tabViewItems().len() as NSInteger - 1);
-    }
-
-    fn remember_page(&self) {
-        let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let page = tabs.selectedTabViewItemIndex();
-        let about = page == tabs.tabViewItems().len() as NSInteger - 1;
-        if !(about && self.ivars().sent_to_about.get()) {
-            app().settings_page().set(page);
-        }
+        app().settings_page().set(page);
     }
 
     /// Before the window closes. The title follows the pages, and would keep them.
     pub fn leave(&self) {
-        self.remember_page();
         let w = &self.ivars().window;
         w.setDelegate(None);
         // SAFETY: a constant of AppKit.
@@ -646,7 +651,10 @@ impl Prefs {
 
     fn build(&self) {
         let mtm = self.mtm();
-        let tabs = NSTabViewController::new(mtm);
+        // Adding the pages already selects one.
+        let page = app().settings_page().get();
+        // SAFETY: the designated initializer, through the one of NSViewController.
+        let tabs: Retained<Tabs> = unsafe { msg_send![Tabs::alloc(mtm), init] };
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
         let pages = [
             (tr().general, "gearshape", self.general()),
@@ -677,13 +685,14 @@ impl Prefs {
             tabs.addTabViewItem(&item);
         }
         let w = &self.ivars().window;
-        tabs.setSelectedTabViewItemIndex(app().settings_page().get());
+        tabs.setSelectedTabViewItemIndex(page);
         w.setContentViewController(Some(&tabs));
         // The controller has the title of the page on show.
         // SAFETY: both objects have a title, and it is a string.
         unsafe { w.bind_toObject_withKeyPath_options(NSTitleBinding, &tabs, ns_string!("title"), None) };
         w.setDelegate(Some(ProtocolObject::from_ref(self)));
         w.center();
+        app().settings_page().set(page);
         let _ = self.ivars()._tabs.set(tabs);
     }
 
@@ -1123,9 +1132,14 @@ impl Prefs {
     }
 
     pub fn add_apps(&self, chosen: &NSArray<NSURL>) {
+        let mut s = app().settings();
         for id in chosen.iter().filter_map(|u| NSBundle::bundleWithURL(&u)?.bundleIdentifier()) {
-            app().ignore_app(&id.to_string());
+            let id = id.to_string();
+            if !s.ignored_apps.contains(&id) {
+                s.ignored_apps.push(id);
+            }
         }
+        app().apply(s);
         self.refresh();
     }
 
