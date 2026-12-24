@@ -21,7 +21,7 @@ ClipStack ricorda quello che copi e te lo ridà con una scorciatoia. È scritto 
 - **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
 - **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.
 - **Cerca** ignorando maiuscole e accenti.
-- **Immagini** con un'anteprima grande quando ci passi sopra, da trascinare in altre app o salvare come file.
+- **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.

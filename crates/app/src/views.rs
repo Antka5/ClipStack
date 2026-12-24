@@ -434,22 +434,7 @@ pub fn icon_button(
         b.setTarget(Some(target));
         b.setAction(Some(action));
     }
-    // Always, because the panel never makes the app active.
-    let options = NSTrackingAreaOptions::MouseEnteredAndExited
-        | NSTrackingAreaOptions::MouseMoved
-        | NSTrackingAreaOptions::ActiveAlways
-        | NSTrackingAreaOptions::InVisibleRect;
-    // SAFETY: the owner is this button, which owns the area.
-    let area = unsafe {
-        NSTrackingArea::initWithRect_options_owner_userInfo(
-            NSTrackingArea::alloc(),
-            rect(0.0, 0.0, 0.0, 0.0),
-            options,
-            Some(&b),
-            None,
-        )
-    };
-    b.addTrackingArea(&area);
+    track(&b, &b);
     b.set_active(false);
     b
 }
@@ -632,16 +617,7 @@ define_class!(
             // SAFETY: same signature as the overridden method.
             let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
             if self.trackingAreas().is_empty() {
-                let options = NSTrackingAreaOptions::MouseMoved
-                    | NSTrackingAreaOptions::ActiveAlways
-                    | NSTrackingAreaOptions::InVisibleRect;
-                // SAFETY: the owner is this view, which owns the area.
-                let area = unsafe {
-                    NSTrackingArea::initWithRect_options_owner_userInfo(
-                        NSTrackingArea::alloc(), rect(0.0, 0.0, 0.0, 0.0), options, Some(self), None,
-                    )
-                };
-                self.addTrackingArea(&area);
+                track(self, self);
             }
         }
 
@@ -651,6 +627,9 @@ define_class!(
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             app().with_panel(|p| p.hover(row));
         }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) { app().with_panel(|p| p.hover(-1)); }
 
         /// Clips are there to be clicked and dragged. The titles and the space
         /// under the last clip move the panel, like its other empty spots.
@@ -698,6 +677,26 @@ impl Flipped {
         // SAFETY: NSView's designated initializer.
         unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
     }
+}
+
+/// Tells `owner` when the mouse enters a view, moves over it and leaves it, also
+/// while another app is active. The owner lives at least as long as the view.
+pub fn track(view: &NSView, owner: &AnyObject) {
+    let options = NSTrackingAreaOptions::MouseEnteredAndExited
+        | NSTrackingAreaOptions::MouseMoved
+        | NSTrackingAreaOptions::ActiveAlways
+        | NSTrackingAreaOptions::InVisibleRect;
+    // SAFETY: the owner is still there when the area goes away with its view.
+    let area = unsafe {
+        NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            NSRect::ZERO,
+            options,
+            Some(owner),
+            None,
+        )
+    };
+    view.addTrackingArea(&area);
 }
 
 // MARK: Menus

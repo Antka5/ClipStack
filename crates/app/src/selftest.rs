@@ -35,9 +35,10 @@ use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuItem, NSPasteboard,
-    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController,
-    NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView,
+    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -134,12 +135,17 @@ pub fn run(mtm: MainThreadMarker) {
         menus(mtm);
         replacing(&dir);
         pictures(mtm, &board, &dir);
+        pointing(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
+        }
+        // Only on a machine that nobody is using, or without touching anything.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("DRY_MOUSE").is_some() {
+            follow_mouse(mtm, &board);
         }
     }
     // SAFETY: gives the private pasteboard back to the system.
@@ -344,7 +350,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
     app().with_panel(|p| p.select_first());
-    check!("preview is shown", preview(mtm, 0.0).is_some());
+    check!("preview is shown", preview(mtm).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
     let second = app().with_panel(|p| p.selected()).flatten();
@@ -891,7 +897,7 @@ fn replacing(dir: &Path) {
 
 // MARK: Pictures
 
-/// Pictures come in different ways from different apps, and are shown large.
+/// Pictures come in different ways from different apps, and the mouse makes them large.
 fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
     // In the middle, so the room for the preview does not depend on the pointer.
@@ -938,36 +944,160 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("without images, only their file is", (count(Kind::Image), count(Kind::File)) == (0, 1));
     app().apply(settings);
 
-    // Every preview, from the same place.
+    // Every preview, from the same place, without the mouse on it and with it.
     let show = |items: &[Item]| {
         copy(mtm, board, "CleanShot X", items);
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
-        let preview = preview(mtm, 0.0).expect("the preview is open");
-        let fits = beside(preview, frame()) && on_screen(mtm, preview);
+        let look = || {
+            let place = preview(mtm).expect("the preview is open");
+            let whole = app().with_panel(|p| p.windows().1).flatten().is_some_and(|w| cut(&w).is_empty());
+            (place.size, whole && beside(place, frame()) && on_screen(mtm, place))
+        };
+        let (usual, usual_fits) = look();
+        app().with_panel(|p| p.point_at(p.selected()));
+        // Enough for those that grow to begin.
+        spin(mtm, 0.3);
+        let (pointed, pointed_fits) = look();
         app().close_panel();
         spin(mtm, 0.1);
-        (preview.size, fits)
+        (usual, pointed, usual_fits && pointed_fits)
     };
-    let (text, text_fits) = show(&[&[(uti::TEXT, b"solo testo")]]);
-    let (small, small_fits) = show(&[&[(uti::PNG, &painting(120, 80, 2, NSBitmapImageFileType::PNG))]]);
-    let (large, large_fits) = show(&[shot]);
-    let (tall, tall_fits) = show(&[&[(uti::PNG, &painting(900, 4500, 5, NSBitmapImageFileType::PNG))]]);
-    check!(format!("a large picture is shown large ({} points wide)", large.width), large.width > text.width);
-    check!("a small one is not blown up", small.width == text.width && small.height < large.height);
+    let (text, text_pointed, text_fits) = show(&[&[(uti::TEXT, b"solo testo")]]);
+    let (icon, icon_pointed, icon_fits) = show(&[&[(uti::PNG, &painting(120, 80, 2, NSBitmapImageFileType::PNG))]]);
+    let (shot, large, large_fits) = show(&[shot]);
+    let (scroll, tall, tall_fits) = show(&[&[(uti::PNG, &painting(900, 4500, 5, NSBitmapImageFileType::PNG))]]);
+    check!("pictures are small without the mouse", [icon, shot, scroll].iter().all(|s| s.width == text.width));
+    check!(format!("and large under it ({} × {})", large.width, large.height), {
+        large.width > shot.width && large.height > shot.height
+    });
+    check!("a small one is not blown up, nor a text", icon_pointed == icon && text_pointed == text);
     check!(format!("a tall one uses the height of the screen ({})", tall.height), tall.height > large.height);
-    check!("previews stay on the screen, beside the panel", text_fits && small_fits && large_fits && tall_fits);
+    check!("previews stay on the screen, beside the panel, and whole", {
+        text_fits && icon_fits && large_fits && tall_fits
+    });
     app().apply(Settings::default());
 }
 
-/// Where the preview is, once it is at least this wide. It follows the selection
-/// with a small delay.
-fn preview(mtm: MainThreadMarker, width: f64) -> Option<NSRect> {
-    (0..40).find_map(|_| {
-        spin(mtm, 0.05);
-        let frame = app().with_panel(|p| p.windows().1).flatten()?.frame();
-        (frame.size.width >= width).then_some(frame)
-    })
+/// The preview, once it shows the selected clip and stands still, with a picture as
+/// large as asked. It follows the selection and the mouse with a small delay.
+fn settled_preview(mtm: MainThreadMarker, large: Option<bool>) -> Option<NSRect> {
+    let ready = || {
+        let (selected, preview) = app().with_panel(|p| (p.selected(), p.preview()))?;
+        let size = preview.as_ref()?.is_large()?;
+        preview.filter(|p| p.clip() == selected && large.is_none_or(|l| l == size))
+    };
+    wait(mtm, &|| ready().is_some());
+    Some(ready()?.window().frame())
+}
+
+/// The same, whatever is in it. After a move, the one from before may still be there.
+fn preview(mtm: MainThreadMarker) -> Option<NSRect> {
+    spin(mtm, 0.05);
+    settled_preview(mtm, None)
+}
+
+/// The same, once the mouse has made its picture large, or its absence small.
+fn resized(mtm: MainThreadMarker, large: bool) -> Option<NSRect> {
+    settled_preview(mtm, Some(large))
+}
+
+/// A picture is large only while the mouse is on it, and gets there step by step.
+fn pointing(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const TITLE: isize = 0;
+    app().store().clear().expect("cleared");
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, "Una riga dopo l'altra.\n".repeat(60).as_bytes())]]);
+    for seed in [8, 9] {
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, seed, NSBitmapImageFileType::PNG))]]);
+    }
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    let side = || app().with_panel(|p| p.preview()).flatten().expect("the preview is open");
+    let point = |row: isize| app().with_panel(|p| p.point_at_row(row));
+    // Without waiting for the delays, to look at what happens in between.
+    let now = || app().with_panel(|p| p.update_preview());
+    // From the top: a title, two pictures and a text.
+    let look = |spot: u32| {
+        app().close_panel();
+        let panel = Arrangement { spot: Some((spot, 100_000)), ..Arrangement::default() };
+        app().apply(Settings { panel, ..Settings::default() });
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        let small = preview(mtm).expect("the preview is open");
+        check!("without the mouse a picture is small", side().is_large() == Some(false));
+        point(1);
+        now();
+        let waits = side().is_large().is_none() && side().window().frame() == small;
+        check!("under the mouse it starts from there", waits || still);
+        let large = resized(mtm, true).expect("it gets large");
+        check!("and gets large", large.size.width > small.size.width && large.size.height > small.size.height);
+        (small, large)
+    };
+    let (small, large) = look(950_000);
+    check!("on the left of the panel, the right edge stays", small.max().x == large.max().x);
+    let (small, large) = look(50_000);
+    check!("on its right, the left one", small.origin.x == large.origin.x);
+    app().close_panel();
+    app().open_panel(false);
+    point(1);
+    now();
+    check!("with nothing selected, it starts small too", side().window().frame() == small || still);
+    check!("and gets as large", resized(mtm, true) == Some(large));
+
+    point(2);
+    now();
+    check!("another picture is large right away", side().is_large() == Some(true) && side().window().frame() == large);
+
+    // From the list to the preview, and back out.
+    point(TITLE);
+    check!("away from it, a picture waits a little", side().is_large() == Some(true));
+    let button = NSPoint::new(20.0, 20.0);
+    app().with_panel(|p| p.point_at_preview(Some(button)));
+    spin(mtm, 0.5);
+    check!("on the preview it stays large, also over the buttons", side().is_large() == Some(true));
+    app().with_panel(|p| p.point_at_preview(None));
+    check!("without the mouse it goes back", resized(mtm, false) == Some(small));
+    app().with_panel(|p| p.point_at_preview(Some(button)));
+    spin(mtm, 0.5);
+    check!("the buttons of a small one do nothing", side().is_large() == Some(false));
+    let middle = side().content().expect("a picture").mid();
+    app().with_panel(|p| p.point_at_preview(Some(middle)));
+    check!("the picture itself does", resized(mtm, true) == Some(large));
+
+    // The keyboard.
+    press(mtm, 126, "\u{F700}", NSEventModifierFlags::empty());
+    check!("with the arrows it is small again", wait(mtm, &|| side().is_large() == Some(false)));
+    check!("at once", side().window().frame() == small);
+
+    // The menu of a clip, which keeps the mouse for itself.
+    point(1);
+    check!("the mouse makes it large again", resized(mtm, true) == Some(large));
+    app().with_panel(|p| p.menuDidClose(&NSMenu::new(mtm)));
+    check!("after a menu it is small until the mouse moves", resized(mtm, false) == Some(small));
+
+    // Halfway.
+    point(1);
+    now();
+    side().grow(false);
+    spin(mtm, 0.06);
+    point(TITLE);
+    now();
+    check!("it can change its mind", resized(mtm, false) == Some(small));
+
+    // A text is left alone, wherever it was scrolled.
+    point(3);
+    preview(mtm);
+    let text = || side().window().contentView().and_then(|v| v.subviews().firstObject()).expect("a page");
+    let before = text();
+    point(TITLE);
+    spin(mtm, 0.5);
+    check!("a text stays as it is", text() == before);
+    point(1);
+    now();
+    let start = side().window().frame().size;
+    check!("after it, a picture starts small", start == small.size || still);
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
 }
 
 /// Where the panel is.
@@ -1087,13 +1217,13 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
     check!("and its list fills it", filled());
     check!("the filters are in the middle", centered());
-    preview(mtm, 0.0);
+    preview(mtm);
     drag(moved(first, 3.0, -2.0));
-    check!("a click that slips changes nothing", mine() == usual && preview(mtm, 0.0).is_some());
+    check!("a click that slips changes nothing", mine() == usual && preview(mtm).is_some());
     let slipped = frame();
     app().with_panel(|p| p.windows().0.setFrame_display(grown(slipped, 90.0, 0.0), true));
     drag(slipped);
-    check!("nor does an edge put back where it was", mine() == usual && preview(mtm, 0.0).is_some());
+    check!("nor does an edge put back where it was", mine() == usual && preview(mtm).is_some());
 
     // The hand on it. From here on the frame is set instead, to know what to expect.
     let first = reopen(false);
@@ -1130,7 +1260,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         mine() == Arrangement { width: Some(560), ..usual } && wide.size.width == 560.0
     );
     check!("the list grows with it", filled());
-    let seen = preview(mtm, 0.0);
+    let seen = preview(mtm);
     check!("the preview comes back next to it", seen.is_some_and(|p| beside(p, wide) && on_screen(mtm, p)));
     ["tre", "quattro", "cinque", "sei", "sette", "otto"].iter().for_each(|s| text(s));
     let longer = reopen(false);
@@ -1155,7 +1285,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     let corner = drag(NSRect::new(out, away.size));
     println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
     check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
-    let seen = preview(mtm, 0.0);
+    let seen = preview(mtm);
     println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
@@ -1164,7 +1294,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     }));
     check!("pulled out, it ends at the edge", cut == corner);
     let all = drag(screen);
-    let seen = preview(mtm, 0.0);
+    let seen = preview(mtm);
     check!("it can fill the screen", all.size.width == screen.size.width && on_screen(mtm, all) && filled());
     check!("the preview is then over it", seen.is_some_and(|p| inside(p, all)));
 
@@ -1178,7 +1308,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.3);
     check!("size and place are the usual ones", mine() == usual && frame() == first && filled());
     check!("and the button is gone", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
-    check!("with the preview next to it", preview(mtm, 0.0).is_some_and(|p| beside(p, first)));
+    check!("with the preview next to it", preview(mtm).is_some_and(|p| beside(p, first)));
 
     // Closed in a hurry, or with odd settings.
     app().with_panel(|p| p.windows().0.setFrame_display(moved(first, 70.0, 0.0), true));
@@ -1267,7 +1397,7 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Moving into the list.
     press(mtm, 125, "\u{F701}", none);
-    check!("down selects the first clip, with its preview", is("nota 30") && preview(mtm, 0.0).is_some());
+    check!("down selects the first clip, with its preview", is("nota 30") && preview(mtm).is_some());
     reopen(false);
     press(mtm, 126, "\u{F700}", none);
     check!("up selects the last one", is("nota 1") && !at_the_top());
@@ -1281,9 +1411,9 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Searching.
     app().with_panel(|p| p.type_text("nota 2"));
-    check!("a search selects its first result", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    check!("a search selects its first result", is("nota 29") && count() == Some(12) && preview(mtm).is_some());
     press(mtm, 48, "\t", none);
-    check!("in another filter too", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    check!("in another filter too", is("nota 29") && count() == Some(12) && preview(mtm).is_some());
     press(mtm, 53, "\u{1b}", none);
     check!("escape clears it and the selection", nothing() && at_the_top() && count() == Some(30));
     app().with_panel(|p| p.type_text("nota 2"));
@@ -1297,7 +1427,7 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
     text("https://example.com/pagina");
     check!("nor does it move the selection", is("arrivata"));
     press(mtm, 51, "\u{7f}", command);
-    check!("after deleting a clip, the next one is selected", is("nota 30") && preview(mtm, 0.0).is_some());
+    check!("after deleting a clip, the next one is selected", is("nota 30") && preview(mtm).is_some());
 
     // The window changes.
     reopen(false);
@@ -1397,7 +1527,7 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     let open = || {
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
-        let preview = preview(mtm, 0.0).is_some();
+        let preview = preview(mtm).is_some();
         let (panel, side) = app().with_panel(|p| p.windows()).expect("the panel is open");
         let page = panel.contentView().expect("contents");
         wait(mtm, &|| clips(&page).len() >= 4);
@@ -1818,7 +1948,9 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
                 press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
             }
         });
-        pictures.set(pictures.get() && preview(mtm, crate::preview::WIDTH + 1.0).is_some());
+        autoreleasepool(|_| app().with_panel(|p| p.point_at(p.selected())));
+        let shown = resized(mtm, true);
+        pictures.set(pictures.get() && shown.is_some_and(|f| f.size.width > crate::preview::WIDTH));
         spin(mtm, 0.15);
         let open = footprint();
         autoreleasepool(|_| app().close_panel());
@@ -1940,7 +2072,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         app().set_language(Some(l));
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
-        preview(mtm, 0.0).expect("the preview is open");
+        preview(mtm).expect("the preview is open");
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().set_paused(paused);
@@ -2066,6 +2198,16 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     footers(mtm, dir);
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
+    app().open_panel(false);
+    preview(mtm);
+    // After a title, the pinned text and another title.
+    app().with_panel(|p| p.point_at_row(3));
+    let large = resized(mtm, true).is_some();
+    if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+        let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+        check!("screenshot: panel, large picture", large && shoot(&windows, &dir.join("panel-picture.png")));
+    }
+    app().close_panel();
     let before = app().settings();
     let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
     app().apply(Settings { panel, ..before.clone() });
@@ -2232,4 +2374,164 @@ struct CgImage {
 // SAFETY: matches the encoding of CGImageRef.
 unsafe impl objc2::RefEncode for CgImage {
     const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGImage", &[]));
+}
+
+// MARK: Temporary, to see what macOS says about a real mouse
+
+static REAL_MOUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn real_mouse() -> bool {
+    REAL_MOUSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    static SAID: std::cell::RefCell<std::collections::HashMap<&'static str, String>> = Default::default();
+    static START: std::time::Instant = std::time::Instant::now();
+}
+
+/// Says what happens, once until it changes.
+pub fn trace(who: &'static str, what: String) {
+    if real_mouse() && SAID.with(|s| s.borrow_mut().insert(who, what.clone())) != Some(what.clone()) {
+        println!("  {:>7.0} ms  {who}: {what}", START.with(|s| s.elapsed()).as_secs_f64() * 1000.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Do {
+    Mouse(u32, NSPoint),
+    Key(u16),
+    Wait(u64),
+}
+
+fn act(what: Do, dry: bool) {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateMouseEvent(source: *mut c_void, kind: u32, at: NSPoint, button: u32) -> *mut c_void;
+        fn CGEventPost(tap: u32, event: *mut c_void);
+        fn CFRelease(object: *mut c_void);
+    }
+    match what {
+        Do::Wait(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        _ if dry => {}
+        Do::Key(code) => system::press_key(code, 0),
+        // SAFETY: the event is checked for null and released once.
+        Do::Mouse(kind, at) => unsafe {
+            let e = CGEventCreateMouseEvent(std::ptr::null_mut(), kind, at, u32::from(kind == 3 || kind == 4));
+            if !e.is_null() {
+                CGEventPost(0, e);
+                CFRelease(e);
+            }
+        },
+    }
+}
+
+fn follow_mouse(mtm: MainThreadMarker, board: &NSPasteboard) {
+    unsafe extern "C" {
+        fn CGPreflightPostEventAccess() -> bool;
+    }
+    const MOVED: u32 = 5;
+    const DRAGGED: u32 = 6;
+    let dry = std::env::var_os("GITHUB_ACTIONS").is_none();
+    // SAFETY: only asks.
+    println!("REAL MOUSE: may post events {}", unsafe { CGPreflightPostEventAccess() });
+    // Whatever happens, it neither hangs nor fails the tests that came before.
+    let failed = FAILED.with(Cell::get);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(90));
+        println!("REAL MOUSE: gave up");
+        std::process::exit(i32::from(failed > 0));
+    });
+    app().store().clear().expect("cleared");
+    app().apply(Settings {
+        panel: Arrangement { spot: Some((50_000, 100_000)), ..Arrangement::default() },
+        ..Settings::default()
+    });
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Una riga")]]);
+    for seed in [8, 9] {
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, seed, NSBitmapImageFileType::PNG))]]);
+    }
+    let screen = NSScreen::screens(mtm).objectAtIndex(0).frame();
+    println!("     screen {:?}", screen.size);
+    let up = |p: NSPoint| NSPoint::new(p.x, screen.size.height - p.y);
+    // Under the panel and the preview, on the desktop.
+    let away = NSPoint::new(100.0, screen.size.height - 150.0);
+    let below = NSPoint::new(600.0, away.y);
+    let here = Cell::new(away);
+    let state = |name: &str| {
+        let now = app().with_panel(|p| (p.selected(), p.preview()));
+        let (selected, preview) = now.unwrap_or_default();
+        let large = preview.as_ref().map(|p| p.is_large());
+        let frame = preview.as_ref().map(|p| p.window().frame());
+        let mouse = up(NSEvent::mouseLocation());
+        println!("  == {name}: selected {selected:?}, large {large:?}, preview {frame:?}, mouse {mouse:?}");
+    };
+    let go = |name: &str, steps: Vec<Do>| {
+        println!("  -- {name}");
+        let hand = std::thread::spawn(move || steps.into_iter().for_each(|s| act(s, dry)));
+        while !hand.is_finished() {
+            spin(mtm, 0.01);
+        }
+        spin(mtm, 0.9);
+        state(name);
+    };
+    // As a hand does it: in small steps, 12 points every 8 thousandths of a second.
+    let path = |to: NSPoint, kind: u32| -> Vec<Do> {
+        let from = here.replace(to);
+        let steps = ((to.x - from.x).hypot(to.y - from.y) / 12.0).ceil().max(1.0);
+        let at = |i: f64| NSPoint::new(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
+        (1..=steps as u32).flat_map(|i| [Do::Mouse(kind, at(f64::from(i))), Do::Wait(8)]).collect()
+    };
+    let main = || app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let row = |n: isize| {
+        let page = main().contentView().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        let table = list.documentView().and_then(|v| v.downcast::<NSTableView>().ok()).expect("a table");
+        let on_screen = main().convertRectToScreen(table.convertRect_toView(table.rectOfRow(n), None));
+        up(on_screen.mid())
+    };
+    let side = || app().with_panel(|p| p.preview()).flatten();
+    let in_side = |x: f64, y: f64| {
+        side().map_or(away, |p| {
+            let f = p.window().frame();
+            up(NSPoint::new(f.origin.x + x, f.origin.y + y))
+        })
+    };
+    let picture = || side().and_then(|p| p.content()).map_or(away, |c| in_side(c.mid().x, c.mid().y));
+
+    REAL_MOUSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    go("far away", vec![Do::Mouse(MOVED, away)]);
+    app().open_panel(false);
+    spin(mtm, 0.5);
+    state("open");
+    go("1. onto the first picture", path(row(1), MOVED));
+    go("2. onto the second one", path(row(2), MOVED));
+    let across = NSPoint::new(in_side(60.0, 0.0).x, row(2).y);
+    go("3. straight into the preview", path(across, MOVED));
+    go("4. onto its buttons", path(in_side(30.0, 20.0), MOVED));
+    go("5. down and out", path(NSPoint::new(here.get().x, away.y), MOVED));
+    path(below, MOVED);
+    go("6. onto the small picture", [vec![Do::Mouse(MOVED, below)], path(picture(), MOVED)].concat());
+    go("7. out again", path(below, MOVED));
+    path(away, MOVED);
+    go("8. back to the first row", [vec![Do::Mouse(MOVED, away)], path(row(1), MOVED)].concat());
+    let at = here.get();
+    let mut menu = vec![Do::Mouse(3, at), Do::Wait(60), Do::Mouse(4, at), Do::Wait(700)];
+    menu.extend(path(away, MOVED));
+    menu.extend([Do::Wait(500), Do::Key(53), Do::Wait(100)]);
+    go("9. its menu, left open while the mouse goes away", menu);
+    go("10. back again", path(row(1), MOVED));
+    let at = here.get();
+    let mut drag = vec![Do::Mouse(1, at), Do::Wait(120)];
+    drag.extend(path(away, DRAGGED));
+    drag.extend([Do::Wait(1200), Do::Mouse(2, away), Do::Wait(50)]);
+    go("11. dragged away", drag);
+    go("12. back once more", path(row(1), MOVED));
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    spin(mtm, 0.9);
+    state("13. an arrow, with the mouse still");
+    let near = NSPoint::new(here.get().x + 30.0, here.get().y);
+    go("14. the mouse moves a little", path(near, MOVED));
+    app().close_panel();
+    REAL_MOUSE.store(false, std::sync::atomic::Ordering::Relaxed);
+    println!("REAL MOUSE: done");
 }
