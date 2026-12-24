@@ -99,6 +99,12 @@ pub const STRINGS: Strings = Strings {
     startup: "Opstarten",
     open_at_login: "Open bij inloggen",
     change_refused: "macOS heeft de wijziging geweigerd",
+    settings: "Instellingen",
+    export: "Exporteer…",
+    import: "Importeer…",
+    import_note: "De instellingen uit het bestand vervangen de huidige. Nieuwe limieten voor de geschiedenis gelden na een paar minuten.",
+    not_settings: "Dit bestand bevat geen instellingen van Copylatch",
+    settings_not_exported: "De instellingen zijn niet geëxporteerd",
     sounds: SoundNames {
         modern: "Modern",
         natural: "Natuurlijk",

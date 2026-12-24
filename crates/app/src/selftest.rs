@@ -17,6 +17,7 @@
 use crate::app::{App, app};
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
+use crate::settings_file;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
@@ -143,6 +144,7 @@ pub fn run(mtm: MainThreadMarker) {
         selecting(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
+        moving(mtm, &dir);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -920,6 +922,55 @@ fn replacing(dir: &Path) {
     );
     check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
     check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/Copylatch").exists());
+}
+
+/// Settings go to a file and come back, as they would on another Mac.
+fn moving(mtm: MainThreadMarker, dir: &Path) {
+    let language = strings::language();
+    let (file, other) = (dir.join("Copylatch Settings.json"), dir.join("other.json"));
+    let there = Settings {
+        hotkey: Hotkey { key_code: 9, modifiers: modifier::CONTROL | modifier::OPTION },
+        look: Look { theme: Theme::Dark, tint: Tint::Green, lines: 3, text_size: 115 },
+        image_days: 7,
+        ignored_apps: vec!["com.example.\"quoted\"".into(), "com.example.due".into()],
+        skipped_version: "9.9.9".into(),
+        ..Settings::default()
+    };
+    app().apply(there.clone());
+    let mut pairs = settings_file::current();
+    pairs.insert("language".into(), "pl".into());
+    check!("settings are exported", settings_file::write(&file, &pairs).is_ok());
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    check!("without what is about this Mac", text.contains("\"image_days\"") && !text.contains("9.9.9"));
+    check!("and read back as they were", settings_file::read(&file).is_ok_and(|p| p == pairs));
+
+    app().apply(Settings::default());
+    app().open_settings();
+    let before = app().prefs().map(|p| p.window());
+    let done = settings_file::read(&file).map(|p| settings_file::apply(&p));
+    let here = Settings { skipped_version: String::new(), ..there };
+    check!("importing them changes everything", done == Ok(Ok(())) && app().settings() == here);
+    check!("the language too", strings::language() == Language::Polish);
+    let window = app().prefs().map(|p| p.window());
+    let page = window.as_ref().filter(|w| w.isVisible()).and_then(|w| w.contentView());
+    let shown = page.is_some_and(|p| find::<NSButton>(&p).iter().any(|b| b.title().to_string() == "⌃⌥V"));
+    check!("and the open window shows them", shown && before != window);
+
+    let refused = |contents: &str| {
+        std::fs::write(&other, contents).expect("a file");
+        settings_file::read(&other).map_or(true, |p| settings_file::apply(&p).is_err()) && app().settings() == here
+    };
+    let wrong = ["", "[]", "{}", r#"{"settings":{"sound":"1"}}"#, r#"{"copylatch":"1.0.0","settings":{}}"#];
+    check!("other files change nothing", wrong.into_iter().all(refused));
+    check!("nor do huge ones", refused(&format!(r#"{{"copylatch":"1.0.0","x":"{}"}}"#, "x".repeat(1_000_000))));
+    check!("nor files that are gone", settings_file::read(&dir.join("nowhere.json")).is_err());
+
+    if let Some(w) = window {
+        w.close();
+    }
+    app().apply(Settings::default());
+    strings::speak(Some(language));
+    spin(mtm, 0.6);
 }
 
 /// Up to 0.3.0 the app was called ClipStack, and kept the history in a folder with that name.

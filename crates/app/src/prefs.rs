@@ -2,6 +2,7 @@
 
 use crate::app::{app, ask_for_notifications};
 use crate::panel::{MARGIN, RADIUS, WIDTH};
+use crate::settings_file;
 use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
@@ -37,8 +38,8 @@ fn style_note(note: &NSTextField, width: f64) {
     note.widthAnchor().constraintEqualToConstant(width).setActive(true);
 }
 
-const DAYS: [u32; 7] = [1, 7, 30, 90, 180, 365, 0];
-const SPACE: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
+const DAYS: [u32; 7] = Settings::DAYS;
+const SPACE: [u32; 6] = Settings::SPACES;
 
 fn days_name(days: u32) -> &'static str {
     match days {
@@ -106,6 +107,21 @@ impl Field {
         Field::Files,
         Field::Updates,
     ];
+}
+
+pub fn opens_at_login() -> bool {
+    // SAFETY: reading the status of our own login item.
+    unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
+}
+
+/// The error is what macOS says about it.
+pub fn open_at_login(on: bool) -> Result<(), String> {
+    // SAFETY: registers or removes this very app as a login item.
+    let result = unsafe {
+        let service = SMAppService::mainAppService();
+        if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
+    };
+    result.map_err(|e| e.localizedDescription().to_string())
 }
 
 // MARK: Shortcut recorder
@@ -199,13 +215,11 @@ impl Recorder {
             self.stop();
             return true;
         }
-        // Without a real modifier the shortcut would swallow normal typing.
-        let function_key = matches!(code, 96..=101 | 103 | 109 | 111 | 118 | 120 | 122);
-        if modifiers & !modifier::SHIFT == 0 && !function_key {
+        let hotkey = Hotkey { key_code: u32::from(code), modifiers };
+        if !hotkey.spares_typing() {
             return true;
         }
         let old = app().settings();
-        let hotkey = Hotkey { key_code: u32::from(code), modifiers };
         app().apply(Settings { hotkey, ..old.clone() });
         if !app().set_hotkey_enabled(true) {
             app().apply(old);
@@ -293,6 +307,12 @@ define_class!(
             app().reset_panel();
             self.refresh();
         }
+
+        #[unsafe(method(exportSettings:))]
+        fn export_settings(&self, _: Option<&AnyObject>) { settings_file::export() }
+
+        #[unsafe(method(importSettings:))]
+        fn import_settings(&self, _: Option<&AnyObject>) { settings_file::import() }
 
         #[unsafe(method(clear:))]
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
@@ -560,9 +580,10 @@ impl Prefs {
         sounding.addArrangedSubview(&which);
         let _ = v.sounds.set(which);
         let notify = self.checkbox(Field::Notify, tr().notify, s.notify);
-        // SAFETY: reading the status of our own login item.
-        let at_login = unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled;
-        let login = self.checkbox(Field::Login, tr().open_at_login, at_login);
+        let login = self.checkbox(Field::Login, tr().open_at_login, opens_at_login());
+        let file = NSStackView::new(mtm);
+        file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
+        file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
         self.page(&[
             (tr().language, &language),
             (tr().shortcut, &recorder),
@@ -572,6 +593,7 @@ impl Prefs {
             ("", &sounding),
             ("", &notify),
             (tr().startup, &login),
+            (tr().settings, &file),
         ])
     }
 
@@ -860,16 +882,11 @@ impl Prefs {
     }
 
     fn set_login(&self, on: bool, control: &NSButton) {
-        // SAFETY: registers or removes this very app as a login item.
-        let result = unsafe {
-            let service = SMAppService::mainAppService();
-            if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
-        };
-        if let Err(e) = result {
+        if let Err(why) = open_at_login(on) {
             control.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
             let alert = NSAlert::new(self.mtm());
             alert.setMessageText(&NSString::from_str(tr().change_refused));
-            alert.setInformativeText(&e.localizedDescription());
+            alert.setInformativeText(&NSString::from_str(&why));
             alert.runModal();
         }
     }

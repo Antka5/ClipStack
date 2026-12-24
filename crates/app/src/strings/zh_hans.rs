@@ -99,6 +99,12 @@ pub const STRINGS: Strings = Strings {
     startup: "启动",
     open_at_login: "登录时打开",
     change_refused: "macOS 拒绝了此更改",
+    settings: "设置",
+    export: "导出…",
+    import: "导入…",
+    import_note: "文件中的设置将替换当前设置。历史记录的新限制会在几分钟后生效。",
+    not_settings: "此文件不包含 Copylatch 的设置",
+    settings_not_exported: "设置未能导出",
     sounds: SoundNames {
         modern: "现代",
         natural: "自然",

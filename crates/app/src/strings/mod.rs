@@ -120,6 +120,12 @@ pub struct Strings {
     pub startup: &'static str,
     pub open_at_login: &'static str,
     pub change_refused: &'static str,
+    pub settings: &'static str,
+    pub export: &'static str,
+    pub import: &'static str,
+    pub import_note: &'static str,
+    pub not_settings: &'static str,
+    pub settings_not_exported: &'static str,
     pub sounds: SoundNames,
 
     pub theme: &'static str,
@@ -301,7 +307,7 @@ impl Language {
 
     /// Reads codes such as "pt-PT" or "zh-Hans-CN". Whoever reads traditional
     /// Chinese gets their next language instead of the wrong script.
-    fn from_tag(tag: &str) -> Option<Language> {
+    pub fn from_tag(tag: &str) -> Option<Language> {
         let mut parts = tag.split(['-', '_']);
         let base = parts.next()?;
         if base == "zh" && parts.any(|p| matches!(p, "Hant" | "TW" | "HK" | "MO")) {

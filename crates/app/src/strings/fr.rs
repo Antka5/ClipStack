@@ -101,6 +101,12 @@ pub const STRINGS: Strings = Strings {
     startup: "Démarrage",
     open_at_login: "Ouvrir avec la session",
     change_refused: "macOS a refusé la modification",
+    settings: "Réglages",
+    export: "Exporter…",
+    import: "Importer…",
+    import_note: "Les réglages du fichier remplacent les réglages actuels. Les nouvelles limites de l’historique s’appliquent après quelques minutes.",
+    not_settings: "Ce fichier ne contient pas de réglages de Copylatch",
+    settings_not_exported: "Les réglages n’ont pas été exportés",
     sounds: SoundNames {
         modern: "Modernes",
         natural: "Naturels",

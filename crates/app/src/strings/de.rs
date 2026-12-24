@@ -101,6 +101,12 @@ pub const STRINGS: Strings = Strings {
     startup: "Start",
     open_at_login: "Bei der Anmeldung öffnen",
     change_refused: "macOS hat die Änderung abgelehnt",
+    settings: "Einstellungen",
+    export: "Exportieren\u{a0}…",
+    import: "Importieren\u{a0}…",
+    import_note: "Die Einstellungen aus der Datei ersetzen die aktuellen. Neue Limits für den Verlauf gelten nach einigen Minuten.",
+    not_settings: "Diese Datei enthält keine Einstellungen von Copylatch",
+    settings_not_exported: "Die Einstellungen wurden nicht exportiert",
     sounds: SoundNames {
         modern: "Modern",
         natural: "Natürlich",

@@ -99,6 +99,12 @@ pub const STRINGS: Strings = Strings {
     startup: "Avvio",
     open_at_login: "Apri all'avvio del Mac",
     change_refused: "macOS ha rifiutato la modifica",
+    settings: "Impostazioni",
+    export: "Esporta…",
+    import: "Importa…",
+    import_note: "Le impostazioni del file sostituiscono quelle attuali. I nuovi limiti della cronologia valgono dopo qualche minuto.",
+    not_settings: "Questo file non contiene impostazioni di Copylatch",
+    settings_not_exported: "Le impostazioni non sono state esportate",
     sounds: SoundNames {
         modern: "Moderni",
         natural: "Naturali",

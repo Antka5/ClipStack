@@ -99,6 +99,12 @@ pub const STRINGS: Strings = Strings {
     startup: "起動",
     open_at_login: "ログイン時に開く",
     change_refused: "macOSが変更を拒否しました",
+    settings: "設定",
+    export: "書き出す…",
+    import: "読み込む…",
+    import_note: "ファイルの設定が現在の設定に置き換わります。履歴の新しい上限は数分後に適用されます。",
+    not_settings: "このファイルにはCopylatchの設定が含まれていません",
+    settings_not_exported: "設定を書き出せませんでした",
     sounds: SoundNames {
         modern: "モダン",
         natural: "ナチュラル",

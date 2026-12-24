@@ -118,6 +118,14 @@ pub const STRINGS: Strings = Strings {
     startup: "Startup",
     open_at_login: "Open at login",
     change_refused: "macOS refused the change",
+    // Two buttons on one line, after "Settings:", which is also in the name of the file.
+    // The long text is in the window that asks which file to import.
+    settings: "Settings",
+    export: "Export…",
+    import: "Import…",
+    import_note: "The settings in the file replace the current ones. New limits for the history apply after a few minutes.",
+    not_settings: "This file does not contain Copylatch settings",
+    settings_not_exported: "The settings were not exported",
 
     // The sounds, in the menu next to "Play a sound", under two titles.
     sounds: SoundNames {

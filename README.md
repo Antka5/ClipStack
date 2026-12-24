@@ -44,6 +44,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.
+- **Settings that move.** Export them to a file and import them again, on this Mac or another one.
 - **Your look.** Light, dark or like the Mac, with the color, the lines per clip and the text size you prefer. The settings show a sample while you choose.
 
 ## Install
