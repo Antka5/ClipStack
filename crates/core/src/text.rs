@@ -98,6 +98,24 @@ pub fn is_link(s: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|p| lower.starts_with(p) && s.len() > p.len())
 }
 
+/// The color when the whole text is a code like #F80, #FF8800 or #FF8800CC: red,
+/// green, blue and how opaque it is, in sRGB. Without the # it could be a number or
+/// a word, and with four digits it is more often the number of an issue.
+pub fn color(s: &str) -> Option<[u8; 4]> {
+    let digits = s.trim().strip_prefix('#')?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let code = u32::from_str_radix(digits, 16).ok()?;
+    match digits.len() {
+        // Each digit counts twice: #F80 is #FF8800.
+        3 => Some([code >> 8, code >> 4, code, 0xF].map(|c| (c & 0xF) as u8 * 0x11)),
+        6 => Some((code << 8 | 0xFF).to_be_bytes()),
+        8 => Some(code.to_be_bytes()),
+        _ => None,
+    }
+}
+
 /// Host of an address, without "www.".
 pub fn host(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
@@ -164,6 +182,21 @@ mod tests {
         assert!(!is_link("see https://example.com"));
         assert!(!is_link("https://a.com https://b.com"));
         assert!(!is_link("èèèèèèèèèè"));
+    }
+
+    #[test]
+    fn colors() {
+        assert_eq!(color("#F80"), Some([0xFF, 0x88, 0x00, 0xFF]));
+        assert_eq!(color("#FF8800"), Some([0xFF, 0x88, 0x00, 0xFF]));
+        assert_eq!(color("#ff8800cc"), Some([0xFF, 0x88, 0x00, 0xCC]));
+        assert_eq!(color(" \t#FFFFFF\n"), Some([0xFF; 4]));
+        assert_eq!(color("#00000000"), Some([0; 4]));
+        for s in ["", "#", "123456", "facade", "FF8800", "#F8", "#1234", "#FF880", "#FF8800C", "#FF8800CC0"] {
+            assert_eq!(color(s), None, "{s}");
+        }
+        for s in ["##F80", "# F80", "#+80", "#FG8800", "#F80;", "color: #F80", "#F80 #08F", "#è0", "#１２３"] {
+            assert_eq!(color(s), None, "{s}");
+        }
     }
 
     #[test]

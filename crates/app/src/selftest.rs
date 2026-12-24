@@ -25,7 +25,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, IconButton};
+use crate::views::{self, ClipCell, IconButton, Swatch};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
@@ -39,7 +39,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
-    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
     NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
     NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSStringDrawing, NSTabViewController, NSTableCellView,
@@ -159,6 +159,7 @@ pub fn run(mtm: MainThreadMarker) {
         buttons(mtm);
         looks(mtm, &board);
         moving(mtm, &dir);
+        colors(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -3131,6 +3132,182 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("all of it can be undone", undone);
 }
 
+// MARK: Colors
+
+/// The colors on show in a view, and the views that show them.
+fn swatches(view: &NSView) -> Vec<Retained<Swatch>> {
+    find::<Swatch>(view).into_iter().filter(|s| !s.isHiddenOrHasHiddenAncestor()).collect()
+}
+
+/// The edge of a view, as opaque as it is over a color.
+fn edge(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = unsafe { msg_send![&*view.layer()?, borderColor] };
+    let color = NSColor::colorWithCGColor(color?)?;
+    let (own, part) = (parts(&color)?, color.alphaComponent());
+    Some([0, 1, 2].map(|i| (f64::from(own[i]) * part + f64::from(over[i]) * (1.0 - part)).round() as i32))
+}
+
+/// How much two colors stand out from each other, from 1 to 21, as WCAG counts it.
+fn contrast(a: [i32; 3], b: [i32; 3]) -> f64 {
+    let light = |c: [i32; 3]| {
+        let [r, g, b] = c.map(|n| {
+            let n = f64::from(n) / 255.0;
+            if n <= 0.04045 { n / 12.92 } else { ((n + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    light(a).max(light(b)) / light(a).min(light(b))
+}
+
+/// A clip that is the code of a color shows it.
+fn colors(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    let open = || {
+        app().close_panel();
+        app().open_panel(false);
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        wait(mtm, &|| !clips(&page).is_empty());
+        page
+    };
+    // What a row says, and the color next to it.
+    let says = |c: &ClipCell| find::<NSTextField>(c)[0].stringValue().to_string();
+    let color = |c: &ClipCell| swatches(c).first().map(|s| painted(s));
+    let icon = |c: &ClipCell| find::<NSImageView>(c).iter().any(|i| !i.isHidden() && i.image().is_some());
+
+    app().store().clear().expect("cleared");
+    app().apply(usual.clone());
+    ["123456", "facade", "Il colore #FF8800", "#1234"].iter().for_each(|s| text(s));
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, b"file:///tmp/%23FF8800")]]);
+    let page = open();
+    check!("numbers, words and files are not colors", {
+        let all = clips(&page);
+        all.len() == 5 && all.iter().all(|c| color(c).is_none() && icon(c))
+    });
+
+    app().store().clear().expect("cleared");
+    ["  #0af\n", "#FF8800"].iter().for_each(|s| text(s));
+    let page = open();
+    let all = clips(&page);
+    check!("the code of a color shows it, in place of the icon", {
+        let is = |c: &ClipCell, rgb| alike(color(c).flatten(), Some(rgb)) && !icon(c);
+        all.len() == 2 && is(&all[0], [0xFF, 0x88, 0x00]) && is(&all[1], [0x00, 0xAA, 0xFF])
+    });
+    app().with_panel(|p| p.select_first());
+    let shown = preview(mtm).and_then(|_| app().with_panel(|p| p.windows().1).flatten()?.contentView());
+    check!("the preview shows it larger, with its code", {
+        let large = shown.as_ref().and_then(|page| swatches(page).pop());
+        large.is_some_and(|s| {
+            let (large, small) = (s.frame().size, swatches(&all[0])[0].frame().size);
+            alike(painted(&s), Some([0xFF, 0x88, 0x00])) && large.height > 2.0 * small.height
+        }) && shown.is_some_and(|page| self::says(&page, "#FF8800"))
+    });
+
+    // Rows are used again for other clips.
+    app().store().clear().expect("cleared");
+    for i in 0..60 {
+        text(&if i % 2 == 0 { format!("#{:06X}", i * 0x04_03_02) } else { format!("nota {i}") });
+    }
+    let page = open();
+    let mut seen = std::collections::HashSet::new();
+    let mut right = true;
+    let mut look = || {
+        spin(mtm, 0.05);
+        for c in clips(&page) {
+            let title = says(&c);
+            let own = u32::from_str_radix(title.trim_start_matches('#'), 16).ok().filter(|_| title.starts_with('#'));
+            let own = own.map(|n| [n >> 16, n >> 8, n].map(|b| (b & 0xFF) as i32));
+            right &= icon(&c) == own.is_none() && color(&c).is_some() == own.is_some();
+            right &= own.is_none() || alike(color(&c).flatten(), own);
+            seen.insert(title);
+        }
+    };
+    look();
+    for (code, key) in [(121, "\u{F72D}"), (116, "\u{F72C}")] {
+        for _ in 0..8 {
+            press(mtm, code, key, NSEventModifierFlags::empty());
+            look();
+        }
+    }
+    for q in ["nota", "#", ""] {
+        app().with_panel(|p| p.type_text(q));
+        look();
+    }
+    check!(format!("each of {} rows has its own color, or none", seen.len()), right && seen.len() == 60);
+
+    // Over a selection of the same color, and where the usual suspects disappear.
+    let suspects = ["#FFFFFF", "#000000", "#FFFFFF00"];
+    let (mut lost, mut opaque) = (Vec::new(), true);
+    for theme in [Theme::Light, Theme::Dark] {
+        for tint in Tint::ALL {
+            app().store().clear().expect("cleared");
+            app().apply(Settings { look: Look { theme, tint, ..Look::default() }, ..usual.clone() });
+            let same = parts(&views::color(tint)).expect("a color");
+            text(&format!("#{:02X}{:02X}{:02X}", same[0], same[1], same[2]));
+            suspects.iter().for_each(|s| text(s));
+            let page = open();
+            for _ in 0..4 {
+                press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+                for c in clips(&page) {
+                    let selected = c.backgroundStyle() == NSBackgroundStyle::Emphasized;
+                    // About as light and as dark as the glass of the panel gets.
+                    let glass = if theme == Theme::Light { [225; 3] } else { [60; 3] };
+                    let back = if selected { painted(&c).unwrap_or(same) } else { glass };
+                    let swatch = &swatches(&c)[0];
+                    let enough = edge(swatch, back).is_some_and(|e| contrast(e, back) >= 1.5);
+                    if !enough {
+                        lost.push(format!("{} on {tint:?}, {theme:?}, selected: {selected}", says(&c)));
+                    }
+                    // What is behind a transparent one is not the panel.
+                    opaque &= (says(&c) == "#FFFFFF00") == is_pattern(swatch);
+                }
+            }
+        }
+    }
+    check!("every color stands out, on every selection, in light and dark", lost.is_empty());
+    lost.iter().for_each(|l| println!("     {l}"));
+    check!("squares show through the transparent ones only", opaque);
+    app().close_panel();
+    app().apply(Settings::default());
+}
+
+fn is_pattern(view: &NSView) -> bool {
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = view.layer().and_then(|l| unsafe { msg_send![&*l, backgroundColor] });
+    color.and_then(NSColor::colorWithCGColor).is_some_and(|c| c.r#type() == NSColorType::Pattern)
+}
+
+/// The panel with a few colors, and those that are hard to see.
+fn color_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    let text = |from: &str, s: &str| copy(mtm, board, from, &[&[(uti::TEXT, s.as_bytes())]]);
+    text("Mail", "Lunch on Thursday at 12:30, usual place?");
+    ["#000000", "#FFFFFF", "#00000000", "#0A84FF80"].iter().for_each(|c| text("Safari", c));
+    text("Notes", "The new orange is #FF8800");
+    ["#34C759", "#F80", "#FF8800CC", "#FF8800"].iter().for_each(|c| text("Notes", c));
+    let before = app().settings();
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        for (size, lines) in [("", 2), ("-compact", 1)] {
+            let look = Look { theme, tint: Tint::Blue, lines, ..Look::default() };
+            app().apply(Settings { look, ..before.clone() });
+            app().open_panel(false);
+            // After the pinned text and an opaque color.
+            (0..3).for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty()));
+            let open = preview(mtm).is_some();
+            spin(mtm, 0.3);
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                let path = dir.join(format!("panel-colors{size}-{name}.png"));
+                check!(format!("screenshot: colors{size}, {name}"), open && shoot(&windows, &path));
+            }
+            app().close_panel();
+        }
+    }
+    app().apply(before);
+}
+
 // MARK: Buttons in the footer
 
 /// The mouse enters or leaves a button. The real pointer stays where it is.
@@ -3487,6 +3664,10 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
             let mut png = painting(2560, 1440, i / 10, NSBitmapImageFileType::PNG);
             png.extend(i.to_le_bytes());
             copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+        } else if i % 10 == 5 {
+            // Half of them transparent.
+            let color = if i % 20 == 5 { format!("#{:06X}", i * 5003) } else { format!("#{:06X}80", i * 5003) };
+            copy(mtm, board, "Notes", &[&[(uti::TEXT, color.as_bytes())]]);
         } else {
             let text = format!("Appunto numero {i}. {}", "Testo di prova abbastanza lungo. ".repeat(20));
             copy(mtm, board, "Notes", &[&[(uti::TEXT, text.as_bytes())]]);
@@ -4134,6 +4315,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         window.orderOut(None);
         spin(mtm, 0.2);
     }
+    color_shots(mtm, board, dir);
 }
 
 /// The buttons in the footer, all three of them, in every state.

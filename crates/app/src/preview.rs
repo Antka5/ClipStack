@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
-use crate::views::{self, Flipped, Sizes, rect};
+use crate::views::{self, Flipped, Sizes, Swatch, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -31,6 +31,8 @@ const MAX_PICTURE: NSSize = NSSize::new(720.0, 600.0);
 pub const MAX_ROOM: f64 = MAX_PICTURE.width + 2.0 * (PAD + GAP);
 /// From the panel, and from the edges of the screen.
 const GAP: f64 = 8.0;
+/// How tall a color is.
+const SWATCH: f64 = 96.0;
 const LINE: f64 = 20.0;
 const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
@@ -393,6 +395,9 @@ fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
 
 /// The clip itself, and the room it takes. Only pictures go beyond `INNER`.
 fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Option<(Retained<NSView>, NSSize)> {
+    if let Some(color) = views::clip_color(clip) {
+        return Some(color_view(mtm, color, &clip.title));
+    }
     match clip.kind {
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
@@ -411,6 +416,21 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
             text_view(mtm, text.trim_end())
         }
     }
+}
+
+/// A color, with its code under it.
+fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NSView>, NSSize) {
+    let page = Flipped::new(mtm, NSRect::ZERO);
+    let swatch = Swatch::new(mtm, 8.0);
+    swatch.setFrame(rect(0.0, 0.0, INNER, SWATCH));
+    swatch.show(color);
+    page.addSubview(&swatch);
+    let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &NSColor::labelColor());
+    let (y, height) = (SWATCH + 8.0, code.intrinsicContentSize().height.ceil());
+    // Labels keep two points free on each side.
+    code.setFrame(rect(-2.0, y, INNER + 4.0, height));
+    page.addSubview(&code);
+    (Retained::into_super(page), NSSize::new(INNER, y + height))
 }
 
 fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
