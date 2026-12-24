@@ -741,6 +741,78 @@ impl Tile {
     }
 }
 
+pub struct PictureIvars {
+    /// How thick its edge is.
+    pixel: f64,
+}
+
+define_class!(
+    // SAFETY: NSImageView may be subclassed and Picture has no Drop.
+    #[unsafe(super(NSImageView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchPicture"]
+    #[ivars = PictureIvars]
+    /// A whole picture, with round corners and a thin edge as in the list, for the same reasons.
+    pub struct Picture;
+
+    unsafe impl NSObjectProtocol for Picture {}
+
+    impl Picture {
+        /// Less round when it is small: an icon would become a circle, and a strip a pill.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the same method of the superclass, and a property of CALayer.
+            unsafe {
+                let _: () = msg_send![super(self), setFrameSize: size];
+                if let Some(layer) = self.layer() {
+                    let radius = (size.width.min(size.height) / 8.0).min(8.0);
+                    let _: () = msg_send![&*layer, setCornerRadius: radius];
+                }
+            }
+        }
+
+        /// Also when it enters a window.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: the same method of the superclass.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.draw_edge();
+        }
+    }
+);
+
+impl Picture {
+    pub fn new(mtm: MainThreadMarker, image: &NSImage, pixel: f64) -> Retained<Picture> {
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Picture> = unsafe {
+            msg_send![super(Self::alloc(mtm).set_ivars(PictureIvars { pixel })), initWithFrame: NSRect::ZERO]
+        };
+        this.setImage(Some(image));
+        this.setWantsLayer(true);
+        if let Some(layer) = this.layer() {
+            // SAFETY: two properties of CALayer, with their types.
+            unsafe {
+                let _: () = msg_send![&*layer, setMasksToBounds: true];
+                let _: () = msg_send![&*layer, setCornerCurve: ns_string!("continuous")];
+            }
+        }
+        this.draw_edge();
+        this
+    }
+
+    fn draw_edge(&self) {
+        let Some(layer) = self.layer() else { return };
+        let paint = StackBlock::new(|| {
+            // SAFETY: two properties of CALayer, with their types.
+            unsafe {
+                let _: () = msg_send![&*layer, setBorderColor: &*ink(0.12, 0.2).CGColor()];
+                let _: () = msg_send![&*layer, setBorderWidth: self.ivars().pixel];
+            }
+        });
+        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+    }
+}
+
 // MARK: List
 
 /// The most that one part of a row can draw, in square points. Beyond 384 × 384

@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
-use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
+use crate::views::{self, Flipped, Front, Picture, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -14,8 +14,8 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
-    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSImageScaling, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView,
+    NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -25,7 +25,7 @@ use std::time::Instant;
 pub const WIDTH: f64 = 272.0;
 const PAD: f64 = 12.0;
 const INNER: f64 = WIDTH - 2.0 * PAD;
-const MAX_CONTENT: f64 = 260.0;
+pub const MAX_CONTENT: f64 = 260.0;
 /// Under the mouse a picture grows up to this size, where the screen has room.
 const MAX_PICTURE: NSSize = NSSize::new(720.0, 600.0);
 /// Room that a preview may need next to the panel.
@@ -35,6 +35,8 @@ const GAP: f64 = 8.0;
 /// How tall a color is.
 const SWATCH: f64 = 96.0;
 const LINE: f64 = 20.0;
+/// Between the buttons, as between the filters of the panel.
+const BETWEEN: f64 = 6.0;
 const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
 const MAX_TEXT: u32 = 20_000;
@@ -193,7 +195,8 @@ impl Preview {
             Subject::One(clip) => (facts(clip), actions(clip), clip.size),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
-        let buttons = buttons(actions, target);
+        // The last fact leaves some room of its own, and the list of several clips does not.
+        let buttons = buttons(actions, if facts.is_empty() { 0.0 } else { 6.0 }, target);
         // Under something this wide.
         let rows = |width: f64| facts.len().div_ceil(columns(width));
         let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
@@ -370,11 +373,11 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page
 }
 
-/// What can be done with what is on show.
-fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
+/// What can be done with what is on show, this far from what comes before.
+fn buttons(actions: Vec<(String, Sel)>, top: f64, target: &Panel) -> Retained<Flipped> {
     let mtm = target.mtm();
     let page = Flipped::new(mtm, NSRect::ZERO);
-    let (mut x, mut y) = (PAD, 6.0);
+    let (mut x, mut y) = (PAD, top);
     for (title, action) in actions {
         // SAFETY: the actions exist on Panel, which outlives this window.
         let b = unsafe {
@@ -388,10 +391,10 @@ fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
         // In some languages three buttons are too many for one line.
         if x > PAD && x + w > WIDTH - PAD {
             x = PAD;
-            y += 24.0;
+            y += 20.0 + BETWEEN;
         }
         b.setFrame(rect(x, y, w, 20.0));
-        x += w + 4.0;
+        x += w + BETWEEN;
         page.addSubview(&b);
     }
     page.setFrameSize(NSSize::new(WIDTH, y + 20.0 + PAD));
@@ -407,11 +410,12 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
             let (png, size) = images::shown(&data, limit, scale)?;
-            let view = NSImageView::imageViewWithImage(&*picture(&png)?, mtm);
-            // It has the size of the picture, also on its way to another.
-            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            let view = Picture::new(mtm, &*picture(&png)?, 1.0 / scale);
+            // It has the size of the picture, also on its way to another. Keeping the
+            // proportions would round it down, and leave a gap before its edge.
+            view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
             view.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
-            Some((Retained::into_super(Retained::into_super(view)), size))
+            Some((view.into_super().into_super().into_super(), size))
         }
         Kind::File => {
             let paths = paths(clip.id);
@@ -436,13 +440,14 @@ fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NS
     // Labels keep two points free on each side.
     code.setFrame(rect(-2.0, y, INNER + 4.0, height));
     page.addSubview(&code);
-    (Retained::into_super(page), NSSize::new(INNER, y + height))
+    // A code hardly ever goes below its line: without this it would seem further from the
+    // facts than anything else.
+    (Retained::into_super(page), NSSize::new(INNER, y + height - 2.0))
 }
 
-fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
+/// Of a text, all of it up to `MAX_CONTENT`. Beyond that it scrolls.
+pub fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
     let font = NSFont::systemFontOfSize(12.0 * Sizes::chosen().scale);
-    let wanted = views::text_height(mtm, s, &font, INNER);
-
     let scroll = NSTextView::scrollableTextView(mtm);
     let view = scroll.documentView()?.downcast::<NSTextView>().ok()?;
     view.setString(&NSString::from_str(s));
@@ -452,9 +457,25 @@ fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize
     view.setSelectable(false);
     view.setDrawsBackground(false);
     view.setTextContainerInset(NSSize::new(0.0, 0.0));
+    // In line with the facts.
+    // SAFETY: the container belongs to the view.
+    if let Some(container) = unsafe { view.textContainer() } {
+        container.setLineFragmentPadding(0.0);
+    }
     scroll.setDrawsBackground(false);
     scroll.setAutohidesScrollers(true);
-    Some((Retained::into_super(scroll), NSSize::new(INNER, wanted.clamp(18.0, MAX_CONTENT))))
+    // A bar that is always visible takes room from the text, which then may need one more
+    // line, and the bar would stay because of itself.
+    scroll.setHasVerticalScroller(false);
+    scroll.setFrameSize(NSSize::new(INNER, MAX_CONTENT));
+    // Asked to the layout itself: a label breaks some lines elsewhere, and its lines are
+    // not as high. Of a long text, only what is on show.
+    let height = view.textLayoutManager().map_or(MAX_CONTENT, |layout| {
+        layout.ensureLayoutForBounds(rect(0.0, 0.0, INNER, MAX_CONTENT));
+        layout.usageBoundsForTextContainer().size.height.ceil()
+    });
+    scroll.setHasVerticalScroller(height > MAX_CONTENT);
+    Some((Retained::into_super(scroll), NSSize::new(INNER, height.min(MAX_CONTENT))))
 }
 
 fn paths(id: i64) -> Vec<String> {
@@ -546,6 +567,9 @@ impl Several {
             let height = l.sizeThatFits(NSSize::new(INNER + 4.0, 1000.0)).height.ceil();
             add(&l, 0.0, y + 6.0, height);
             y += 6.0 + height;
+        } else {
+            // What a line leaves free under it.
+            y -= 4.0;
         }
         page.setFrameSize(NSSize::new(INNER, y));
         (Retained::into_super(page), NSSize::new(INNER, y))
