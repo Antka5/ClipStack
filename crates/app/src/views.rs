@@ -12,16 +12,18 @@ use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
     NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
-    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
-    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
+    NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment,
+    NSTextContainer, NSTextField, NSTextStorage, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -79,6 +81,22 @@ pub fn color(tint: Tint) -> Retained<NSColor> {
 /// The color of the text over it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
     if tint == Tint::Yellow { NSColor::blackColor() } else { NSColor::alternateSelectedControlTextColor() }
+}
+
+/// The color behind the words of a search. On the selected row it moves away from the
+/// color of the text, which gets easier to read. On dark glass some colors are as
+/// dark as the glass, so there all of them are lighter.
+fn color_behind(tint: Tint, selected: bool) -> Retained<NSColor> {
+    let color = color(tint);
+    match (selected, tint) {
+        (true, Tint::Yellow) => NSColor::colorWithWhite_alpha(1.0, 0.5),
+        (true, _) => NSColor::colorWithWhite_alpha(0.0, 0.25),
+        (false, _) if is_dark(&NSAppearance::currentDrawingAppearance()) => {
+            let lighter = color.blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
+            lighter.unwrap_or(color).colorWithAlphaComponent(0.3)
+        }
+        (false, _) => color.colorWithAlphaComponent(0.4),
+    }
 }
 
 // MARK: Drawing
@@ -195,15 +213,17 @@ pub fn soft_text() -> Retained<NSColor> {
     ink(0.65, 0.65)
 }
 
+fn is_dark(look: &NSAppearance) -> bool {
+    // SAFETY: constants of AppKit.
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    look.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark])).is_some_and(|n| &*n == dark)
+}
+
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
     let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
-        // SAFETY: AppKit passes a valid appearance, and the constants are its own.
-        let is_dark = unsafe {
-            let names = NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]);
-            let best = look.as_ref().bestMatchFromAppearancesWithNames(&names);
-            best.is_some_and(|n| &*n == NSAppearanceNameDarkAqua)
-        };
+        // SAFETY: AppKit passes a valid appearance.
+        let is_dark = is_dark(unsafe { look.as_ref() });
         let color =
             if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) };
         NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
@@ -454,6 +474,10 @@ pub struct CellIvars {
     wide: Cell<bool>,
     icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
+    /// The words of the search in the title, in UTF-16 units.
+    found: RefCell<Vec<Range<usize>>>,
+    /// The colors behind them.
+    marks: Retained<Flipped>,
     subtitle: Retained<NSTextField>,
     key: Retained<NSTextField>,
 }
@@ -495,8 +519,10 @@ define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             let paint = StackBlock::new(|| {
-                let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
-                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 7.0);
+                let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
+                fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
+                let mark = color_behind(tint, selected);
+                self.ivars().marks.subviews().iter().for_each(|m| fill(&m, Some(&mark), 3.0));
             });
             // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
@@ -526,11 +552,20 @@ impl ClipCell {
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
         key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        let this = Self::alloc(mtm).set_ivars(CellIvars {
+            sizes,
+            wide: Cell::new(false),
+            icon,
+            title,
+            found: RefCell::default(),
+            marks: Flipped::new(mtm, NSRect::ZERO),
+            subtitle,
+            key,
+        });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.key] {
+        for part in [&*v.icon as &NSView, &v.marks, &v.title, &v.subtitle, &v.key] {
             this.addSubview(part);
         }
         this
@@ -540,11 +575,38 @@ impl ClipCell {
         let v = self.ivars();
         v.wide.set(wide);
         v.icon.setImage(picture);
+        v.found.take();
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
         v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
+    }
+
+    /// Makes the words of a search stand out in the title, until the cell shows
+    /// something else.
+    pub fn mark(&self, words: &[String]) {
+        *self.ivars().found.borrow_mut() = text::find(&self.ivars().title.stringValue().to_string(), words);
+        self.place_marks();
+    }
+
+    /// Colored layers behind the title, which is drawn as always. With a background
+    /// in the text itself, macOS gives all of it another shade and four times the
+    /// memory.
+    fn place_marks(&self) {
+        let v = self.ivars();
+        v.marks.setSubviews(&NSArray::new());
+        let found = v.found.borrow();
+        if found.is_empty() {
+            return;
+        }
+        v.marks.setFrame(v.title.frame());
+        for r in places(&v.title, &found) {
+            // A little wider than the word, and apart from the one on the next line.
+            v.marks.addSubview(&Flipped::new(self.mtm(), NSInsetRect(r, -1.0, 0.5)));
+        }
+        // They take their color together with the row.
+        self.setNeedsDisplay(true);
     }
 
     /// Puts every part in its place, whatever the width.
@@ -572,7 +634,49 @@ impl ClipCell {
         v.subtitle.setFrame(rect(x, bottom, room, s.detail));
         v.title.setFrame(rect(x, bottom + below, room, title));
         v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
+        self.place_marks();
     }
+}
+
+/// Where some parts of a label are, from its top left corner. What is cut at the end
+/// is nowhere.
+fn places(label: &NSTextField, parts: &[Range<usize>]) -> Vec<NSRect> {
+    let text = NSTextStorage::new();
+    text.setAttributedString(&label.attributedStringValue());
+    let layout = NSLayoutManager::new();
+    let room = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(label.frame().size.width, 1000.0));
+    // As in a label.
+    room.setLineFragmentPadding(2.0);
+    room.setMaximumNumberOfLines(label.maximumNumberOfLines().max(1) as usize);
+    room.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    layout.addTextContainer(&room);
+    text.addLayoutManager(&layout);
+    layout.ensureLayoutForTextContainer(&room);
+    let all = layout.numberOfGlyphs();
+    // When nothing is cut, this is far beyond the end.
+    let seen = layout.truncatedGlyphRangeInLineFragmentForGlyphAtIndex(all.saturating_sub(1)).location.min(all);
+    let places = Rc::new(RefCell::new(Vec::new()));
+    let add = RcBlock::new({
+        let places = places.clone();
+        move |r: NSRect, _| places.borrow_mut().push(r)
+    });
+    for part in parts {
+        // SAFETY: a null pointer means that nobody wants the second result.
+        let glyphs = unsafe {
+            let part = NSRange::new(part.start, part.len());
+            layout.glyphRangeForCharacterRange_actualCharacterRange(part, std::ptr::null_mut())
+        };
+        let end = glyphs.end().min(seen);
+        if end > glyphs.location {
+            layout.enumerateEnclosingRectsForGlyphRange_withinSelectedGlyphRange_inTextContainer_usingBlock(
+                NSRange::new(glyphs.location, end - glyphs.location),
+                NSRange::new(NSNotFound as usize, 0),
+                &room,
+                &add,
+            );
+        }
+    }
+    places.take()
 }
 
 define_class!(

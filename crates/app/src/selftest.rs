@@ -21,7 +21,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, IconButton};
+use crate::views::{self, ClipCell, Flipped, IconButton};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
@@ -141,6 +141,7 @@ pub fn run(mtm: MainThreadMarker) {
         selecting(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
+        marking(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -1632,6 +1633,89 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("all of it can be undone", undone);
 }
 
+// MARK: Words of a search
+
+/// The colors behind the words found in a clip, from left to right and from the top.
+fn marks(clip: &ClipCell) -> Vec<Retained<NSView>> {
+    clip.subviews().iter().filter_map(|v| v.downcast::<Flipped>().ok()).flat_map(|v| v.subviews()).collect()
+}
+
+fn marking(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    let hidden = format!("{} infine una nota", "Un testo molto lungo. ".repeat(6));
+    for s in [hidden.as_str(), "👋 Perché, NOTA e perche\u{301} nota!", "nota"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    }
+    let shown = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        spin(mtm, 0.05);
+        clips(&page)
+    };
+    let title = |c: &ClipCell| c.subviews().iter().find_map(|v| v.downcast::<NSTextField>().ok()).expect("a title");
+    // From the last copy to the first.
+    let count = |search: &str| {
+        app().with_panel(|p| p.type_text(search));
+        shown().iter().map(|c| marks(c).len()).collect::<Vec<_>>()
+    };
+
+    app().apply(usual.clone());
+    app().open_panel(false);
+    check!("nothing is marked before a search", count("") == [0, 0, 0]);
+    check!("a word is marked every time, unless it is cut", count("nota") == [1, 2, 0]);
+    check!("without looking at case and accents", count("PERCHE") == [2]);
+    check!("so are several words", count("perche nota") == [4]);
+    check!("but not the filters", count("app:notes type:text") == [0, 0, 0]);
+    check!("an emptied search leaves no marks", count("nota").len() == 3 && count("") == [0, 0, 0]);
+    app().close_panel();
+
+    let mut wrong = Vec::new();
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
+            app().open_panel(false);
+            app().with_panel(|p| p.type_text("nota perche"));
+            let clip = shown().remove(0);
+            let title = title(&clip);
+            let width = |s: &str| {
+                let l = views::label(mtm, s, 0.0, &NSColor::labelColor());
+                l.setFont(title.font().as_deref());
+                // Without the margins of a label.
+                l.sizeThatFits(NSSize::new(10_000.0, 100.0)).width - 4.0
+            };
+            let text = title.stringValue().to_string();
+            for (mark, word) in marks(&clip).iter().zip(["Perché", "NOTA", "perche\u{301}", "nota"]) {
+                let (at, before) = (mark.frame(), text.split_once(word).expect("in the title").0);
+                // On the second line there is no telling what is before it.
+                let far = at.origin.y < 5.0 && (at.origin.x - 1.0 - width(before)).abs() > 2.0;
+                if far || (at.size.width - 2.0 - width(word)).abs() > 2.0 || !inside(at, title.bounds()) {
+                    wrong.push(format!("{word}, {lines} lines at {text_size}%: {at:?}"));
+                }
+            }
+            app().close_panel();
+        }
+    }
+    check!("marks are behind their words, with every size", wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+
+    for tint in [Tint::Green, Tint::Yellow] {
+        app().apply(Settings { look: Look { theme: Theme::Light, tint, ..Look::default() }, ..usual.clone() });
+        app().open_panel(false);
+        app().with_panel(|p| p.type_text("nota"));
+        let selected = Some(if tint == Tint::Yellow { [255; 3] } else { [0; 3] });
+        let others = parts(&views::color(tint));
+        let are = |colors: [_; 2]| {
+            let same = |(c, color): (&Retained<ClipCell>, _)| marks(c).iter().all(|m| alike(painted(m), color));
+            wait(mtm, &|| shown().iter().zip(colors).all(same))
+        };
+        let before = are([selected, others]);
+        press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+        check!(format!("marks change color with the selection, {tint:?}"), before && are([others, selected]));
+        app().close_panel();
+    }
+    app().apply(Settings::default());
+}
+
 // MARK: Buttons in the footer
 
 /// The mouse enters or leaves a button. The real pointer stays where it is.
@@ -2001,6 +2085,9 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 20 openings"), growth < MAX_GROWTH_MB);
 
+    let (found, typing) = search(mtm);
+    println!("     with a search: {found:.1} MB, {typing:.1} ms for each letter");
+
     // Wide rows with something drawn in them would make macOS turn to the GPU.
     let large_text = Look { lines: 3, text_size: 150, ..Look::default() };
     for (name, width, look) in [("the widest panel", 10_000, Look::default()), ("large text", 900, large_text)] {
@@ -2009,7 +2096,35 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         let large = cycle(&mut opening);
         println!("     {name}, on the same picture: {large:.1} MB");
         check!(format!("{name} takes no more than {MAX_LARGE_MB} MB over that"), large - open < MAX_LARGE_MB);
+        let (found, typing) = search(mtm);
+        println!("     {name}, with a search: {found:.1} MB, {typing:.1} ms for each letter");
+        check!(format!("nor does a search in {name}"), found - open < MAX_LARGE_MB);
     }
+}
+
+/// Types two words that are many times in every text. Gives the memory with the
+/// panel open on what they find, and the time a letter takes to be on the screen.
+fn search(mtm: MainThreadMarker) -> (f64, f64) {
+    autoreleasepool(|_| app().open_panel(false));
+    let words = "testo prova";
+    let mut typing: Vec<f64> = (1..=words.len())
+        .map(|typed| {
+            let t = std::time::Instant::now();
+            autoreleasepool(|_| {
+                app().with_panel(|p| p.type_text(&words[..typed]));
+                app().with_panel(|p| p.windows().0.displayIfNeeded());
+            });
+            let took = t.elapsed().as_secs_f64() * 1000.0;
+            spin(mtm, 0.05);
+            took
+        })
+        .collect();
+    spin(mtm, 0.5);
+    let open = footprint();
+    autoreleasepool(|_| app().close_panel());
+    spin(mtm, 0.15);
+    typing.sort_by(f64::total_cmp);
+    (open, typing[typing.len() / 2])
 }
 
 // MARK: Languages
@@ -2271,6 +2386,14 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.6);
         if let Some((main, _)) = app().with_panel(|p| p.windows()) {
             check!(format!("screenshot: full, {name}"), shoot(&[main], &dir.join(format!("panel-full-{name}.png"))));
+        }
+        app().with_panel(|p| p.type_text("on"));
+        spin(mtm, 0.6);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            check!(
+                format!("screenshot: search, {name}"),
+                shoot(&[main], &dir.join(format!("panel-search-{name}.png")))
+            );
         }
         app().close_panel();
     }
