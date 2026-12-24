@@ -43,11 +43,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
         # Marks from forks do not count: there anyone can leave one without testing.
         run: |
           tree=$(gh api "repos/$REPO/git/commits/$GITHUB_SHA" --jq .tree.sha) &&
           marks=$(gh api "repos/$REPO/actions/artifacts?name=tested-$tree" --jq '[.artifacts[] | select(.expired == false
-            and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length') || marks=0
+            and .workflow_run.head_repository_id == (env.REPO_ID | tonumber))] | length') || marks=0
           echo "Marks for these files: $marks"
           if [ "$marks" -gt 0 ]; then echo same=true >> "$GITHUB_OUTPUT"; fi
 
@@ -132,8 +133,10 @@ jobs:
         run: |
           echo "$RESULTS"
           [ "$RESULTS" = /success/success ] || [ "$RESULTS" = true/skipped/skipped ]
+      # Only saves time later: if it goes wrong, the result stays what it is.
       - name: Name the files that passed
         id: files
+        continue-on-error: true
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,7 +145,8 @@ jobs:
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "$tree" > tested
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
+        if: steps.files.outputs.tree != ''
+        continue-on-error: true
         with:
           name: tested-${{ steps.files.outputs.tree }}
           path: tested
