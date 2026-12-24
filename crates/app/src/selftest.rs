@@ -5294,9 +5294,13 @@ fn display_asleep() -> bool {
 /// Reads a queue of screenshots. The work is in another process: here only the image
 /// goes by, and nothing may stay.
 fn measure_reading(mtm: MainThreadMarker, board: &NSPasteboard) {
+    /// As many to warm up as to measure. Each one takes about 5 seconds on CI.
+    const HALF: usize = 4;
+    /// 62 KB for each one, far less than any screenshot. Nothing at all stays today.
+    const MAX_LEFT_MB: f64 = MAX_GROWTH_MB / 2.0;
     app().store().clear().expect("cleared");
     let (white, black) = (NSColor::whiteColor(), NSColor::blackColor());
-    for i in 0..16 {
+    for i in 0..2 * HALF {
         let lines: Vec<String> = (0..30).map(|n| format!("Riga {n} della schermata {i}, con del testo")).collect();
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         copy(mtm, board, "Safari", &[&[(uti::PNG, &written(2560, 1440, 26.0, Some(&white), &black, &lines))]]);
@@ -5314,18 +5318,18 @@ fn measure_reading(mtm: MainThreadMarker, board: &NSPasteboard) {
     };
     let quiet = settled(mtm);
     app().reader().hold(false);
-    let mut all = read(8);
+    let mut all = read(HALF);
     let held = in_use();
     let start = std::time::Instant::now();
-    all &= read(16);
-    let each = start.elapsed().as_secs_f64() / 8.0;
+    all &= read(2 * HALF);
+    let each = start.elapsed().as_secs_f64() / HALF as f64;
     let (growth, after) = (in_use() - held, settled(mtm));
     println!("     before reading: {quiet:.1} MB, while it reads: {:.1} MB at most, then: {after:.1} MB", most.get());
-    println!("     in use: {held:.1} MB after 8 screenshots, and {growth:.2} MB more after 16");
+    println!("     in use: {held:.1} MB after {HALF} screenshots, and {growth:.2} MB more after {}", 2 * HALF);
     println!("     each one takes {each:.1} s");
-    check!("a queue of images is read to the end", all && found() == 16);
+    check!("a queue of images is read to the end", all && found() == 2 * HALF);
     check!(format!("reading adds no more than {MAX_READING_MB} MB to the app"), most.get() - quiet < MAX_READING_MB);
-    check!(format!("no growth over {MAX_GROWTH_MB} MB in 8 readings"), growth < MAX_GROWTH_MB);
+    check!(format!("no growth over {MAX_LEFT_MB} MB in {HALF} readings"), growth < MAX_LEFT_MB);
 }
 
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings
