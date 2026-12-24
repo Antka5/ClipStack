@@ -59,7 +59,13 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 - **They stay on this Mac.** With Universal Clipboard another device could ask for them too, and that is not a paste.
 - **It never leaves an empty pasteboard behind.** The last clip stays there. So does the one whose turn it was, if the user stops halfway from the menu bar icon or quits Copylatch. A new copy, or another clip from the panel, ends it too.
 
-**Deleting several clips takes two presses.** There is no undo, and with ⇧↓ held down it is easy to choose more than one can see. The first ⌘⌫ asks in the preview, the second deletes. A key that repeats does not count, and anything else is a no. One clip still goes at once.
+**Deleting is undone, not confirmed.** One clip or several go at once, and ⌘Z brings back the last ones, several times, for as long as the panel is open. A question would stop those who are sure every time, and it does not help who answers without reading. So ⌘⌫ only takes the clips out of the list. The history does not change, and they come back in their place, with their pin and their name. There is one list of what can be undone, because "Never save from Safari" is in it too, and the last thing done is the first undone.
+
+- **They are erased when the panel has closed**, right after and not while it closes: erasing means overwriting, and a paste must not wait for it. Quitting, uninstalling, clearing the history and whatever opens a window erase them first. If the app is killed before that, they are in the list again: better a clip too many than one lost.
+- **Copied again, a deleted clip is not deleted any more.** The history knows that it is the same one, so the new copy is that very clip, and it would be erased with it.
+- **A key that repeats does not count**, for ⌘⌫ and ⌘P. In a second it would do its work on fifteen clips.
+- **⌘⌫ is also a key for texts.** While one writes a search, and has not gone to a clip with the arrows or the mouse, it deletes what is written, as everywhere else on the Mac. In the same way ⌘Z takes back the last thing done, whether to the text or to a clip.
+- **The footer says it, with a button.** It stays until the next key or click, without a timer: some people need longer to read it, or to get there.
 
 **Moving a pinned clip moves only that one.** It takes the place of another pinned clip, and the ones in between make room. With a search or a filter some of them may be hidden: the clip goes past those too, and all the others, hidden or not, keep their order. So it always lands next to the clip it was put next to, and nothing changes behind the user's back.
 

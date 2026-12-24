@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "pegar",
     key_plain: "sin formato",
     key_pin: "fijar",
+    undo: "Deshacer",
     paused: "En pausa: las copias no se guardan",
     still_to_paste: |n| format!("Quedan por pegar: {n}"),
     pause: "Pausa",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "El texto y los enlaces no se pueden copiar junto con imágenes y archivos.",
     too_large: |size| format!("Juntos superan {size}: demasiado para una sola copia."),
     delete_clips: |n| format!("Eliminar {n} elementos"),
-    delete_again: "Pulsa ⌘⌫ otra vez para eliminarlos. Esta acción no se puede deshacer.",
     one_by_one: "Pegar uno por uno",
 
     paste: "Pegar",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fijado",
     did_unpin: "Ya no está fijado",
     did_delete: "Eliminado",
+    did_restore: "Restaurado",
+    undo_hint: "⌘Z para deshacer",
 
     general: "General",
     appearance: "Aspecto",

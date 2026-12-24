@@ -15,16 +15,16 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlStateValueOff,
+    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate,
     NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
     NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSSearchField, NSSearchFieldDelegate,
-    NSTableCellView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView,
-    NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWorkspace,
+    NSStandardKeyBindingResponding, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
+    NSTextView, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
@@ -47,6 +47,9 @@ const FOOTER: f64 = 32.0;
 const GAP: f64 = 6.0;
 /// At the right of the text in the footer.
 const BUTTONS: f64 = 112.0;
+/// Where the footer begins, and how much there is between a notice and its button.
+const FOOTER_LEFT: f64 = MARGIN + 10.0;
+const NOTICE_GAP: f64 = 6.0;
 pub const RADIUS: f64 = 14.0;
 
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
@@ -277,7 +280,10 @@ define_class!(
             let done = app().with_panel(|p| match event.r#type() {
                 NSEventType::KeyDown => p.key(event),
                 NSEventType::FlagsChanged => p.modifiers(event.modifierFlags()),
-                NSEventType::LeftMouseDown | NSEventType::RightMouseDown => p.stop_choosing(),
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
+                    p.click_elsewhere(event);
+                    p.stop_choosing()
+                }
                 _ => false,
             });
             if done == Some(true) {
@@ -285,6 +291,16 @@ define_class!(
             }
             // SAFETY: same signature as the overridden method.
             unsafe { msg_send![super(self), sendEvent: event] }
+        }
+
+        /// While one of our windows is active there is an Edit menu, which comes before
+        /// `sendEvent:`. Its ⌘Z only knows about the text of the search.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, event: &NSEvent) -> bool {
+            let command = event.modifierFlags().contains(NSEventModifierFlags::Command);
+            let ours = command && letter(event) == "z" && app().with_panel(|p| p.key(event)) == Some(true);
+            // SAFETY: same signature as the overridden method.
+            ours || unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
 
         /// Since macOS 15 the keys for the menu of what is selected can be chosen, and
@@ -314,6 +330,13 @@ struct Naming {
 /// in another place. No other app knows this type.
 pub const PLACE_ONLY: &str = "io.github.antka5.clipstack.place";
 
+/// Something that has just happened, said in the footer in place of the keys.
+struct Notice {
+    text: String,
+    /// The title of its button and what that does, if anything can be done about it.
+    button: Option<(&'static str, Sel)>,
+}
+
 /// Something that can be dragged into another app.
 type Writer = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
 
@@ -324,6 +347,9 @@ pub struct Ivars {
     search: Retained<NSSearchField>,
     empty: Retained<NSTextField>,
     hint: Retained<NSTextField>,
+    /// There until the user does something else. No timer: some need longer to read it.
+    notice: RefCell<Option<Notice>>,
+    notice_button: OnceCell<Retained<NSButton>>,
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
     reset: OnceCell<Retained<IconButton>>,
@@ -344,8 +370,11 @@ pub struct Ivars {
     /// The clips chosen to be used together, in that order. Empty as long as the only
     /// selected one follows the mouse and the arrows.
     chosen: RefCell<Vec<i64>>,
-    /// ⌘⌫ was pressed with several of them, and the next one deletes them.
-    asked: Cell<bool>,
+    /// The user is still writing a search: the selected clip, if any, is there because the
+    /// search found it, and not because they went to it.
+    found: Cell<bool>,
+    /// What was in the search at the last thing that can be undone, or undone.
+    typed: RefCell<String>,
     /// What is being dragged and no row has given yet, until the drag begins.
     also_dragged: RefCell<VecDeque<Writer>>,
     /// The clip being dragged. By name and not by row: a new copy may move the rows.
@@ -491,6 +520,7 @@ define_class!(
             self.ivars().window.invalidateShadow();
             // It steps aside, instead of running after the edge.
             self.close_preview();
+            self.lay_notice();
             self.soon(sel!(settle:), SETTLE_AFTER);
         }
     }
@@ -611,11 +641,14 @@ define_class!(
         fn ignore_app(&self, _: Option<&AnyObject>) {
             self.act(|id| {
                 let clip = app().store().clip(id).ok().flatten();
-                if let Some(bundle) = clip.and_then(|c| c.app_id) {
-                    app().ignore_app(&bundle);
+                if let Some((bundle, name)) = clip.and_then(|c| c.app_id.zip(c.app_name)) {
+                    app().never_save_from(&bundle, &name);
                 }
             });
         }
+
+        #[unsafe(method(undoLast:))]
+        fn undo_last(&self, _: Option<&AnyObject>) { self.undo() }
     }
 );
 
@@ -687,6 +720,8 @@ impl Panel {
             search: NSSearchField::new(mtm),
             empty: views::label(mtm, "", 13.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
+            notice: RefCell::default(),
+            notice_button: OnceCell::new(),
             pause: OnceCell::new(),
             reset: OnceCell::new(),
             chips: RefCell::default(),
@@ -700,7 +735,8 @@ impl Panel {
             pointed: Cell::new(None),
             resting: Cell::default(),
             chosen: RefCell::default(),
-            asked: Cell::new(false),
+            found: Cell::new(false),
+            typed: RefCell::default(),
             held: Cell::new(None),
             also_dragged: RefCell::default(),
             in_hand: Cell::new(None),
@@ -835,9 +871,26 @@ impl Panel {
         v.empty.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
         page.addSubview(&v.empty);
 
-        v.hint.setFrame(rect(MARGIN + 10.0, 11.0, WIDTH - BUTTONS, 15.0));
+        v.hint.setFrame(rect(FOOTER_LEFT, 11.0, WIDTH - BUTTONS, 15.0));
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
         page.addSubview(&v.hint);
+        // Its title and its action come with each notice.
+        // SAFETY: the action exists on this class.
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(tr().undo),
+                Some(self),
+                Some(sel!(undoLast:)),
+                mtm,
+            )
+        };
+        button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+        button.setControlSize(NSControlSize::Small);
+        button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        button.setRefusesFirstResponder(true);
+        button.setHidden(true);
+        page.addSubview(&button);
+        let _ = v.notice_button.set(button);
         let gear = views::icon_button(mtm, "gearshape", tr().settings_and_more, self, sel!(openMenu:));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
         for b in [&gear, &pause] {
@@ -864,7 +917,9 @@ impl Panel {
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let least = footer.into_iter().fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
+        let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
+        self.end_notice();
+        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.header + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, TOP + shortest + FOOTER + MARGIN));
@@ -1009,10 +1064,14 @@ impl Panel {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
-        let rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
+        let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
             Vec::new()
         });
+        if app().can_undo() {
+            let deleted = app().deleted();
+            rows.retain(|r| !deleted.contains(&r.id));
+        }
         *v.entries.borrow_mut() = sections(&rows, system::now());
         *v.words.borrow_mut() = query.terms;
     }
@@ -1026,8 +1085,11 @@ impl Panel {
     /// Lists what is wanted now, from the top.
     fn search(&self) {
         self.stop_naming(true);
+        self.end_notice();
         self.refill();
         self.start_over();
+        let v = self.ivars();
+        v.found.set(!v.search.stringValue().is_empty());
         if voice::on() {
             self.soon(sel!(sayResults:), voice::PAUSE);
         }
@@ -1041,11 +1103,12 @@ impl Panel {
             return;
         }
         let (row, id, chosen) = (v.table.selectedRow(), self.selected(), v.chosen.take());
+        let found = v.found.get();
         self.refill();
         if !chosen.is_empty() {
             let clips: HashSet<i64> = v.entries.borrow().iter().filter_map(Entry::clip).collect();
             let left: Vec<i64> = chosen.iter().copied().filter(|id| clips.contains(id)).collect();
-            // With all of several gone, nothing is selected: one more ⌘⌫ does no harm.
+            // With all of several gone, nothing is selected.
             if !left.is_empty() || chosen.len() > 1 {
                 self.set_chosen(left);
                 return self.schedule_preview(0.0);
@@ -1057,7 +1120,10 @@ impl Panel {
             (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.is_clip(*r))
         };
         match id.and_then(|id| self.row_of(id).or_else(near)) {
-            Some(r) => self.select(r),
+            Some(r) => {
+                self.select(r);
+                v.found.set(found);
+            }
             None => self.schedule_preview(0.0),
         }
     }
@@ -1089,8 +1155,10 @@ impl Panel {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
-        let hint = app().still_to_paste().or(text).unwrap_or_else(keys);
+        let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
+        let hint = notice.or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
         v.hint.setStringValue(&NSString::from_str(&hint));
+        self.lay_notice();
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
             b.setImage(views::symbol(name, tip).as_deref());
@@ -1099,6 +1167,61 @@ impl Panel {
             says_it_has_a_menu(b, !paused);
             b.set_active(paused);
         }
+    }
+
+    /// Says something in the footer until the user does something else or the panel closes.
+    /// `button` is a title and an action of this class. Gives the width it would like.
+    pub fn show_notice(&self, text: &str, button: Option<(&'static str, Sel)>) -> f64 {
+        self.ivars().notice.replace(Some(Notice { text: text.into(), button }));
+        self.update_footer();
+        self.lay_notice()
+    }
+
+    pub fn end_notice(&self) {
+        if self.ivars().notice.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    /// Any click ends a notice, except the one on its button.
+    fn click_elsewhere(&self, event: &NSEvent) {
+        let on_it = self.ivars().notice_button.get().is_some_and(|b| {
+            !b.isHidden() && b.mouse_inRect(b.convertPoint_fromView(event.locationInWindow(), None), b.bounds())
+        });
+        if !on_it {
+            self.end_notice();
+        }
+    }
+
+    /// Puts the button of the notice right after its text, which is cut to make room.
+    /// Gives the width of both.
+    fn lay_notice(&self) -> f64 {
+        let v = self.ivars();
+        let Some(b) = v.notice_button.get() else { return 0.0 };
+        let room = v.window.frame().size.width - BUTTONS;
+        let notice = v.notice.borrow();
+        let button = notice.as_ref().and_then(|n| n.button);
+        b.setHidden(button.is_none());
+        let text = v.hint.cell().map_or(0.0, |c| c.cellSize().width).ceil();
+        let (width, all) = match button {
+            None => (room, text),
+            Some((title, action)) => {
+                b.setTitle(&NSString::from_str(&format!("{title}  ⌘Z")));
+                // The keys are said after the notice.
+                b.setAccessibilityLabel(Some(&NSString::from_str(title)));
+                // SAFETY: callers pass an action of this class.
+                unsafe { b.setAction(Some(action)) };
+                b.sizeToFit();
+                let size = b.frame().size;
+                let width = text.min(room - NOTICE_GAP - size.width);
+                let middle = v.hint.frame().mid().y;
+                let left = FOOTER_LEFT + width + NOTICE_GAP;
+                b.setFrame(rect(left, (middle - size.height / 2.0).round(), size.width, size.height));
+                (width, text + NOTICE_GAP + size.width)
+            }
+        };
+        v.hint.setFrameSize(NSSize::new(width, v.hint.frame().size.height));
+        all
     }
 
     fn entry(&self, row: NSInteger) -> Option<Entry> {
@@ -1327,7 +1450,7 @@ impl Panel {
             }
         }
         v.chosen.replace(chosen);
-        v.asked.set(false);
+        v.found.set(false);
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
         self.schedule_preview(REST);
@@ -1335,7 +1458,6 @@ impl Panel {
 
     /// From here on there is only one selected clip again, or none.
     fn let_go(&self) {
-        self.ivars().asked.set(false);
         if !self.ivars().chosen.take().is_empty() {
             self.number_rows();
         }
@@ -1365,15 +1487,71 @@ impl Panel {
         }
     }
 
-    /// One clip goes at once. Several wait for a second request, because there is no way
-    /// back: the preview asks for it.
+    /// One clip or several, at once: they can come back until the panel closes.
     fn delete(&self) {
         let chosen = self.chosen();
-        if chosen.len() > 1 && !self.ivars().asked.replace(true) {
-            self.update_preview();
-            voice::say(|| format!("{}. {}", (tr().delete_clips)(chosen.len() as u64), tr().delete_again));
-        } else if !chosen.is_empty() {
+        if !chosen.is_empty() {
+            self.settle_text();
             app().delete(&chosen);
+        }
+    }
+
+    // MARK: Undo
+
+    /// What is typed from here on comes after what was just done, or undone.
+    fn settle_text(&self) {
+        let v = self.ivars();
+        v.typed.replace(v.search.stringValue().to_string());
+        if let Some(e) = editor(&v.search) {
+            // Or the letters before and after would go away together.
+            e.breakUndoCoalescing();
+        }
+    }
+
+    /// ⌘Z takes back the last thing done, whether to the text of the search or to clips.
+    fn undo(&self) {
+        let v = self.ivars();
+        let editor = editor(&v.search).filter(|e| e.undoManager().is_some_and(|u| u.canUndo()));
+        let edited = *v.typed.borrow() != v.search.stringValue().to_string();
+        match editor.filter(|_| edited || !app().can_undo()) {
+            Some(e) => {
+                views::edit_key(&e, "z", false);
+                // Nobody is told about this change of the text.
+                self.search();
+            }
+            None => {
+                self.end_notice();
+                self.ignore_mouse();
+                app().undo();
+                self.settle_text();
+            }
+        }
+    }
+
+    /// Lists again clips that were deleted, and selects them. A search or a filter that
+    /// would hide them goes away.
+    pub fn bring_back(&self, ids: &[i64]) {
+        let v = self.ivars();
+        self.forget_results();
+        self.load();
+        if ids.iter().any(|id| self.row_of(*id).is_none()) {
+            v.search.setStringValue(ns_string!(""));
+            v.filter.set(0);
+            self.mark_filter();
+        }
+        self.refill();
+        match ids {
+            [id] => {
+                if let Some(row) = self.row_of(*id) {
+                    self.show_row(row);
+                }
+            }
+            _ => {
+                self.set_chosen(ids.to_vec());
+                // The first one is the one to see, if they are far from each other.
+                let rows = [ids.last(), ids.first()].into_iter().flatten().filter_map(|id| self.row_of(*id));
+                rows.for_each(|row| v.table.scrollRowToVisible(if row == 1 { 0 } else { row }));
+            }
         }
     }
 
@@ -1423,6 +1601,7 @@ impl Panel {
 
     fn select(&self, row: NSInteger) {
         self.let_go();
+        self.ivars().found.set(false);
         let t = &self.ivars().table;
         // SAFETY: selecting a row by index has no memory requirements.
         let set = NSIndexSet::indexSetWithIndex(row as usize);
@@ -1533,9 +1712,12 @@ impl Panel {
         self.point_at(clip);
         // Chosen clips stay: the mouse is only on its way to the next one.
         let follows = self.ivars().chosen.borrow().is_empty();
-        if follows && clip.is_some() && row != self.ivars().table.selectedRow() {
-            let set = NSIndexSet::indexSetWithIndex(row as usize);
-            self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
+        if follows && clip.is_some() {
+            self.ivars().found.set(false);
+            if row != self.ivars().table.selectedRow() {
+                let set = NSIndexSet::indexSetWithIndex(row as usize);
+                self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
+            }
         }
     }
 
@@ -1769,20 +1951,13 @@ impl Panel {
         let control = flags.contains(NSEventModifierFlags::Control);
         let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
-        if v.asked.get() {
-            // Kept down, the same keys repeat, which is not a second request.
-            if command && code == 51 {
-                if !event.isARepeat() {
-                    self.delete();
-                }
-                return true;
-            }
-            // Any other key is a change of mind, and Escape is nothing more than that.
-            v.asked.set(false);
-            self.schedule_preview(0.0);
-            if code == 53 {
-                return true;
-            }
+        // One press is one clip deleted or pinned, however long it is.
+        if command && event.isARepeat() && (code == 51 || letter(event) == "p") {
+            return true;
+        }
+        let undo = command && !shift && letter(event) == "z";
+        if !undo {
+            self.end_notice();
         }
         match code {
             126 if command && option => self.nudge(-1),
@@ -1814,7 +1989,15 @@ impl Panel {
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
+            // Whoever is still writing means the text, as everywhere else on the Mac.
+            51 if command && v.found.get() => {
+                if let Some(e) = editor {
+                    // SAFETY: an editing action with no sender is allowed.
+                    unsafe { e.deleteToBeginningOfLine(None) };
+                }
+            }
             51 if command => self.delete(),
+            _ if undo => self.undo(),
             _ if command || control => {
                 let done = self.shortcut(&letter(event), command, editor.as_deref());
                 // Control-N and Control-P move too.
@@ -1971,10 +2154,6 @@ impl Panel {
         // This may bring clips that were waiting, and move the row.
         self.stop_naming(true);
         let Some(row) = self.row_of(id) else { return };
-        if self.ivars().asked.replace(false) {
-            // Opening the menu is a change of mind too.
-            self.schedule_preview(0.0);
-        }
         if !self.chosen().contains(&id) || self.chosen().len() < 2 {
             self.select(row);
         }
@@ -2072,8 +2251,12 @@ impl Panel {
             add(tr().share, sel!(shareClip:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        if let (Some(_), Some(name)) = (&clip.app_id, &clip.app_name) {
+        if let (Some(id), Some(name)) = (&clip.app_id, &clip.app_name)
+            && !app().ignores(id)
+        {
             add(&(tr().never_save_from)(name), sel!(ignoreApp:));
+            // Away from the most used one, which is always alone at the end.
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         }
         add(tr().delete, sel!(deleteClip:));
     }
@@ -2190,7 +2373,7 @@ impl Panel {
 
     pub fn update_preview(&self) {
         let v = self.ivars();
-        let Some(subject) = Subject::of(&self.chosen(), v.asked.get()) else { return self.close_preview() };
+        let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();
         let preview = open.unwrap_or_else(|| {
@@ -2293,6 +2476,12 @@ impl Panel {
         window.sendEvent(&event(NSEventType::LeftMouseDown));
     }
 
+    /// The button of what the footer says, when it has one.
+    #[cfg(feature = "self-test")]
+    pub fn notice_button(&self) -> Option<Retained<NSButton>> {
+        self.ivars().notice_button.get().filter(|b| !b.isHidden()).cloned()
+    }
+
     #[cfg(feature = "self-test")]
     pub fn footer_text(&self) -> String {
         self.ivars().hint.stringValue().to_string()
@@ -2304,16 +2493,6 @@ impl Panel {
         let menu = NSMenu::new(self.mtm());
         self.fill_menu(&menu, self.ivars().table.selectedRow());
         menu.itemArray().iter().filter(|i| !i.isSeparatorItem()).map(|i| i.title().to_string()).collect()
-    }
-
-    /// ⌘⌫ is still down.
-    #[cfg(feature = "self-test")]
-    pub fn repeat_delete(&self) {
-        let (s, number) = (ns_string!("\u{7f}"), self.ivars().window.windowNumber());
-        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::Command, 0.0, number, None, s, s, true, 51,
-        );
-        self.key(&event.expect("an event"));
     }
 
     /// Whether the last change to the window has been taken in.

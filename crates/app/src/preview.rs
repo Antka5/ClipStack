@@ -63,13 +63,11 @@ pub struct Several {
     /// Only the first ones: there may be a thousand.
     listed: Vec<Clip>,
     sum: Sum,
-    /// Whether they are about to be deleted, and one more press does it.
-    asked: bool,
 }
 
 impl Subject {
     /// Nothing when there is no clip.
-    pub fn of(chosen: &[i64], asked: bool) -> Option<Subject> {
+    pub fn of(chosen: &[i64]) -> Option<Subject> {
         let clip = |id: &i64| app().store().clip(*id).ok().flatten();
         if let [] | [_] = chosen {
             return chosen.first().and_then(clip).map(Subject::One);
@@ -77,7 +75,7 @@ impl Subject {
         // "And 1 more" would take the same room as that one.
         let listed = if chosen.len() == LISTED + 1 { chosen.len() } else { LISTED.min(chosen.len()) };
         let listed = chosen[..listed].iter().filter_map(clip).collect();
-        Some(Subject::Several(Several { listed, sum: app().sum(chosen), asked }))
+        Some(Subject::Several(Several { listed, sum: app().sum(chosen) }))
     }
 
     /// The clip, when it is the only one.
@@ -552,9 +550,6 @@ impl Several {
     }
 
     fn note(&self) -> Option<String> {
-        if self.asked {
-            return Some(tr().delete_again.into());
-        }
         match self.sum.together(MAX_BYTES as u64) {
             Together::Mixed => Some(tr().not_together.into()),
             Together::TooLarge => Some((tr().too_large)(&strings::bytes(MAX_BYTES as u64))),
@@ -563,9 +558,6 @@ impl Several {
     }
 
     fn actions(&self) -> Vec<(String, Sel)> {
-        if self.asked {
-            return vec![((tr().delete_clips)(self.sum.count() as u64), sel!(deleteClip:))];
-        }
         let pin = if self.sum.all_pinned() { tr().unpin } else { tr().pin };
         vec![(pin.into(), sel!(pinClip:)), (tr().one_by_one.into(), sel!(pasteOneByOne:))]
     }

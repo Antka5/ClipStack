@@ -37,6 +37,9 @@ pub const STRINGS: Strings = Strings {
     key_paste: "paste",
     key_plain: "plain text",
     key_pin: "pin",
+    // The button after "Deleted" or "Never save from Safari", which take the place of the
+    // keys. The word of the Edit menu.
+    undo: "Undo",
     paused: "Paused: copies are not saved",
     // In its place, while clips are being pasted one by one. Also over the menu bar icon.
     still_to_paste: |n| format!("Still to paste: {n}"),
@@ -77,14 +80,13 @@ pub const STRINGS: Strings = Strings {
     open_page: "Open page",
 
     // The same with several clips, always two or more. The first ones are listed, and
-    // "and 5 more" follows. Then one of the next two when they cannot be copied, or
-    // the last one after pressing ⌘⌫, over a button that says "Delete 7 clips".
+    // "and 5 more" follows. Then one of the next two when they cannot be copied.
+    // The last one is in their menu.
     selected: |n| format!("{n} clips selected"),
     and_more: |n| format!("and {n} more"),
     not_together: "Text and links cannot be copied together with images and files.",
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
     delete_clips: |n| format!("Delete {n} clips"),
-    delete_again: "Press ⌘⌫ again to delete them. This cannot be undone.",
     // A button for them, also in their menu: from then on each ⌘V gives the next one.
     one_by_one: "Paste one by one",
 
@@ -128,7 +130,8 @@ pub const STRINGS: Strings = Strings {
 
     // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
     // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
-    // of the panel and how many clips there are.
+    // of the panel and how many clips there are. "Deleted" is also at the bottom of the
+    // panel. It is heard as "Deleted. ⌘Z to undo.", and then "Restored" with the clip.
     preview: "Preview",
     filter: "Filter",
     found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
@@ -140,6 +143,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Pinned",
     did_unpin: "Unpinned",
     did_delete: "Deleted",
+    did_restore: "Restored",
+    undo_hint: "⌘Z to undo",
 
     // Settings: the pages.
     general: "General",

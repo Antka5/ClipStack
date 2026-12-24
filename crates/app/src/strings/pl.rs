@@ -34,6 +34,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "wklej",
     key_plain: "bez formatu",
     key_pin: "przypnij",
+    undo: "Cofnij",
     paused: "Wstrzymano: kopie nie są zachowywane",
     still_to_paste: |n| format!("Zostało do wklejenia: {n}"),
     pause: "Wstrzymaj",
@@ -74,7 +75,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "Tekstu i linków nie można kopiować razem z obrazami i plikami.",
     too_large: |size| format!("Razem zajmują ponad {size}: to za dużo na jedną kopię."),
     delete_clips: |n| format!("Usuń {n} {}", plural(n, "element", "elementy", "elementów")),
-    delete_again: "Naciśnij ponownie ⌘⌫, aby je usunąć. Tej czynności nie można cofnąć.",
     one_by_one: "Wklejaj po kolei",
 
     paste: "Wklej",
@@ -120,6 +120,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Przypięto",
     did_unpin: "Odpięto",
     did_delete: "Usunięto",
+    did_restore: "Przywrócono",
+    undo_hint: "⌘Z, aby cofnąć",
 
     general: "Ogólne",
     appearance: "Wygląd",

@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "colar",
     key_plain: "sem formatação",
     key_pin: "fixar",
+    undo: "Desfazer",
     paused: "Em pausa: as cópias não são salvas",
     still_to_paste: |n| format!("Ainda por colar: {n}"),
     pause: "Pausar",
@@ -64,7 +65,6 @@ pub const STRINGS: Strings = Strings {
     not_together: "Textos e links não podem ser copiados junto com imagens e arquivos.",
     too_large: |size| format!("Juntos passam de {size}: é demais para uma só cópia."),
     delete_clips: |n| format!("Apagar {n} itens"),
-    delete_again: "Pressione ⌘⌫ novamente para apagá-los. Esta ação não pode ser desfeita.",
     one_by_one: "Colar um por um",
 
     paste: "Colar",
@@ -110,6 +110,8 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fixado",
     did_unpin: "Desafixado",
     did_delete: "Apagado",
+    did_restore: "Restaurado",
+    undo_hint: "⌘Z para desfazer",
 
     general: "Geral",
     appearance: "Aparência",
