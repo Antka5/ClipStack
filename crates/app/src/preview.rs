@@ -94,12 +94,14 @@ impl Preview {
         for (i, (name, value)) in facts.iter().enumerate() {
             let (x, y) = (PAD + (column + GUTTER) * (i % columns) as f64, y + LINE * (i / columns) as f64);
             let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
-            l.setFrame(rect(x - 2.0, y, 90.0, 16.0));
+            // A date can need all the room its name leaves.
+            let named = l.intrinsicContentSize().width;
+            l.setFrame(rect(x - 2.0, y, named + 4.0, 16.0));
             page.addSubview(&l);
             let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
             r.setAlignment(NSTextAlignment::Right);
             r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-            r.setFrame(rect(x + 80.0, y, column - 78.0, 16.0));
+            r.setFrame(rect(x + named, y, column + 2.0 - named, 16.0));
             r.setToolTip(Some(&NSString::from_str(value)));
             page.addSubview(&r);
         }

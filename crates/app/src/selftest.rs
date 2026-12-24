@@ -22,7 +22,10 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::update::{self, Place, Release};
 use crate::views::ClipCell;
-use clipstack_core::{Arrangement, Hotkey, Kind, PanelPosition, Query, Settings, Version, settings::modifier, uti};
+use clipstack_core::{
+    Arrangement, Capture, Hotkey, Kind, PanelPosition, Query, Representation, Settings, Store, Version,
+    settings::modifier, uti,
+};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -117,7 +120,7 @@ pub fn run(mtm: MainThreadMarker) {
     } else if keys {
         real_keys(mtm, &board);
     } else if has("--languages") {
-        languages(mtm, &board, shots.as_deref());
+        languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
         odd_copies(mtm, &board);
@@ -1306,16 +1309,23 @@ fn says(view: &NSView, text: &str) -> bool {
 }
 
 /// Opens every window in every language. With `dir` it also saves them.
-fn languages(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
+fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
+    /// Noon in Greenwich.
+    const AUGUST_30: i64 = 1_788_091_200_000;
     app().store().clear().expect("cleared");
     app().apply(Settings::default());
-    // The clip with the most facts and buttons: pinned, formatted, from a page.
-    let page = b"https://example.com/a";
-    for _ in 0..2 {
-        let clip: Item = &[(uti::TEXT, b"Testo"), (uti::HTML, b"<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
-        copy(mtm, board, "Safari", &[clip]);
-    }
-    let id = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    // The clip with the most facts and buttons: pinned, formatted, from a page. Its
+    // date is the widest there is, or it would fit or not depending on the day.
+    let at = system::day_start(AUGUST_30, 0) + (10 * 60 + 44) * 60_000;
+    let page = "https://example.com/a";
+    let reps = [(uti::TEXT, "Testo"), (uti::HTML, "<b>Testo</b>"), (uti::CHROMIUM_SOURCE, page)];
+    let reps = reps.map(|(t, s)| Representation { item: 0, uti: t.into(), data: s.into() });
+    let clip = Capture { reps: reps.into(), app_name: Some("Safari".into()), ..Capture::default() };
+    let (clip, kind) = clip.normalize().expect("a clip");
+    // Past the pasteboard, which only knows the present.
+    let mut store = Store::open(&data.join("history.sqlite")).expect("the history");
+    let [_, id] = [1, 2].map(|_| store.insert(&clip, kind, None, at).expect("stored").id);
+    drop(store);
     app().toggle_pin(id);
     let before = strings::language();
     for l in Language::ALL {
