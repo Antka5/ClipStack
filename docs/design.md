@@ -16,7 +16,7 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Several things copied together are one clip.** Some apps put many items on the pasteboard, each with its own text or picture. All of them are stored, searched, compared and pasted back. The list and the preview show the first picture.
 
-**Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
+**Work on images happens once, when they are copied.** A background thread converts TIFF to PNG, unless it is huge, and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
 
 **The text in images is read by another process.** Vision, the text recognition of macOS, takes more than 100 MB and does not give them all back. So the app calls its own program with a hidden argument, sends it one image and gets the text: when that process ends, all its memory is free again. For a 2560 × 1440 screenshot that is one to three seconds and 130 to 190 MB on an M3 Pro, while the app grows by 0.2 MB. With the same work inside the app, it went from 15 to 133 MB, and stayed at 70.
 
@@ -124,6 +124,10 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 **An imported file changes only what it says.** The file holds the same pairs of names and values that are kept next to the history, plus the language and opening at login, which macOS keeps for the app. When something is missing, unknown or damaged, that setting stays as it is, so files from older and newer versions work too. Limits and shortcuts are taken only if the settings window could have chosen them: a limit of two days, which is in no menu, would delete clips while the window shows something else, and a shortcut without modifiers would stop a letter from being typed. The last check for updates, the skipped version and a pause stay out, because they are about one copy of the app.
 
 **Private content is recognized before reading it.** The list of types is checked for the [nspasteboard.org](http://nspasteboard.org) markers first. If one is there, the data is never requested. Some apps add the marker a moment after the contents, so the list is checked again after reading, before anything is stored.
+
+**The extensions of password managers are known by their page.** They run in a browser and cannot set a marker. But Chromium browsers write the address of the page that copied, and in the window of an extension it holds the identifier of that extension. So that address is read before anything else, in every item, and again after the contents, because browsers write it last. A copy from one of the listed extensions is treated as if it had the marker. If the address is offered and does not come, the copy is not saved: it could be a password. This does not cover Safari and Firefox, nor what an extension draws inside a page.
+
+**An image is what its first bytes say.** ImageIO reads dozens of formats whatever the label is, and the decoders of the rare ones are where its bugs have been. So only what begins like a PNG, JPEG, GIF, TIFF or HEIC reaches it, and anything else copied as an image is left out. A TIFF with more than 50 million pixels is kept as it is, without thumbnail, preview or text: a file of 0.2 MB took more than 300 MB just for a thumbnail, because with some of them ImageIO needs all the pixels at once.
 
 **A panel that never activates the app.** The app you were using stays active, so ⌘V goes to the right place after you choose a clip.
 
