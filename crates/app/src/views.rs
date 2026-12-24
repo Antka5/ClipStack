@@ -696,6 +696,9 @@ pub enum Front {
     /// The name of a symbol, for a clip without an icon.
     Symbol(&'static str),
     Picture(Retained<NSImage>),
+    /// A whole picture, with nothing behind it. The size of the view decides how round its
+    /// corners are.
+    Preview(Retained<NSImage>),
     /// Red, green, blue and how opaque it is.
     Color([u8; 4]),
 }
@@ -740,6 +743,18 @@ define_class!(
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
+        /// A picture that grows gets rounder, and the layer is not updated for that.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the same method of the superclass, and a property of CALayer.
+            unsafe {
+                let _: () = msg_send![super(self), setFrameSize: size];
+                if let Some(layer) = self.layer() {
+                    let _: () = msg_send![&*layer, setCornerRadius: self.radius()];
+                }
+            }
+        }
+
         /// All of it belongs to the layer: the color behind, the picture and a thin edge.
         /// Without that, white would be lost on a light panel, black on a dark one, and any
         /// color on a selection like it.
@@ -766,11 +781,12 @@ define_class!(
                         (None, color, shade(1.0, 0.3, 0.45))
                     }
                     Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
+                    Front::Preview(picture) => (Some(picture.clone()), NSColor::clearColor(), shade(0.35, 0.12, 0.2)),
                     Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
                     // It is somewhere else, and the tile is hidden.
                     Front::Icon(_) => return,
                 };
-                fill(self, Some(&back), v.radius);
+                fill(self, Some(&back), self.radius());
                 let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
                 // SAFETY: properties of CALayer, with their types. The contents can be an
                 // image of AppKit.
@@ -800,6 +816,13 @@ impl Tile {
             }
         }
         this
+    }
+
+    /// Less round for a small picture: an icon would become a circle, and a strip a pill.
+    fn radius(&self) -> f64 {
+        let (size, most) = (self.frame().size, self.ivars().radius);
+        let whole = matches!(&*self.ivars().front.borrow(), Front::Preview(_));
+        if whole { (size.width.min(size.height) / 8.0).min(most) } else { most }
     }
 
     pub fn show(&self, front: Front) {
