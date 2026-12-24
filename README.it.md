@@ -27,6 +27,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, es
 - **Dà un nome alle cose.** Con ⌘R un elemento diventa «IBAN» o «Indirizzo ufficio», e la lista lo mostra al posto delle prime parole. La ricerca trova sia il nome sia il contenuto, e ciò che incolli non cambia.
 - **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Correggi prima di incollare:** ⌘E apre un testo o un link in una piccola finestra. Lo modifichi, poi lo incolli o lo salvi al posto di quello vecchio.
+- **Testo nelle immagini.** La ricerca trova una schermata dal testo che contiene, e quel testo si può copiare. Lo legge macOS sul tuo Mac, e si può disattivare.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
 - **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
 - **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.
@@ -62,7 +63,7 @@ Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Appl
 
 ## Privacy
 
-Quello che copi non esce mai dal Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Quello che copi non esce mai dal Mac, e anche il testo nelle immagini viene letto lì. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
 
 ## Contribuire
 

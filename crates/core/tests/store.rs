@@ -178,6 +178,63 @@ fn a_name_is_found_and_survives_a_new_copy() {
 }
 
 #[test]
+fn an_image_is_found_by_the_text_in_it() {
+    let mut s = Store::in_memory().unwrap();
+    let picture = |s: &mut Store, data: &[u8], page: &str, at| {
+        let (mut c, k) = clip(uti::PNG, data, "Safari");
+        c.source_url = Some(page.into());
+        s.insert(&c, k, None, at).unwrap().id
+    };
+    let bill = picture(&mut s, b"bill", "https://one.example/", 1);
+    let photo = picture(&mut s, b"photo", "https://one.example/", 2);
+    let note = text(&mut s, "fattura in arrivo", 3);
+    let found = |s: &Store, id| (s.is_read(id).unwrap(), s.has_image_text(id).unwrap(), s.image_text(id).unwrap());
+    assert_eq!(found(&s, bill), (false, false, None));
+
+    s.set_image_text(bill, Some("Fattura n. 4821\nPerché no\n請求書")).unwrap();
+    s.set_image_text(photo, Some("")).unwrap();
+    assert_eq!(found(&s, bill), (true, true, Some("Fattura n. 4821\nPerché no\n請求書".into())));
+    assert_eq!(found(&s, photo), (true, false, None), "nothing in it, and no need to look again");
+    assert_eq!(
+        [ids(&s, "FATTURA"), ids(&s, "perche 4821"), ids(&s, "請求書")],
+        [vec![note, bill], vec![bill], vec![bill]]
+    );
+    // Together with the page it comes from and with the filters.
+    assert_eq!([ids(&s, "4821 one.example"), ids(&s, "fattura type:image app:safari")], [[bill], [bill]]);
+    assert!(ids(&s, "4821 arrivo").is_empty());
+
+    // Copied again, from elsewhere.
+    assert_eq!(picture(&mut s, b"bill", "https://two.example/", 4), bill);
+    assert_eq!([ids(&s, "4821 two.example"), ids(&s, "4821 one.example")], [[bill], [bill]]);
+    assert!(found(&s, bill).0);
+
+    s.delete(bill).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "4821").len()), ((false, false, None), 0));
+    // It was deleted while it was being read.
+    s.set_image_text(bill, Some("too late")).unwrap();
+    assert_eq!((found(&s, bill), ids(&s, "late").len()), ((false, false, None), 0));
+}
+
+#[test]
+fn images_are_read_once_from_the_newest() {
+    let mut s = Store::in_memory().unwrap();
+    let [a, b, c] = [1, 2, 3].map(|at| add(&mut s, uti::PNG, &[at as u8], "Safari", at));
+    text(&mut s, "not an image", 9);
+    assert_eq!(s.unread_image().unwrap(), Some(c));
+    s.set_image_text(c, Some("")).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(b));
+    // One that fails lets the others go first, and is not tried for ever.
+    s.set_image_text(b, None).unwrap();
+    assert_eq!(s.unread_image().unwrap(), Some(a));
+    s.set_image_text(a, Some("a")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(s.unread_image().unwrap(), Some(b));
+        s.set_image_text(b, None).unwrap();
+    }
+    assert_eq!((s.unread_image().unwrap(), s.is_read(b).unwrap()), (None, false));
+}
+
+#[test]
 fn search_by_words_app_and_kind() {
     let mut s = Store::in_memory().unwrap();
     let a = add(&mut s, uti::TEXT, "Perché no?\nFattura marzo".as_bytes(), "Mail", 1);
@@ -461,7 +518,7 @@ fn a_history_of_version_1_gets_names_and_loses_nothing() {
         s.set_name(1, "Primo").unwrap();
         assert_eq!(text(&mut s, "uno", 3), 1);
     }
-    assert_eq!(version(&path), 2);
+    assert_eq!(version(&path), 3);
     {
         // Whoever goes back to an old version: it only looks for version 0, and goes on
         // as before. It copies "due" again, and "tre" for the first time.
@@ -505,6 +562,78 @@ fn an_upgrade_that_fails_changes_nothing() {
     assert!(Store::open_or_recover(&path, 9).is_err());
     assert_eq!((version(&path), columns()), (1, before));
     Connection::open(&path).unwrap().execute_batch("ALTER TABLE clips DROP COLUMN name_folded").unwrap();
+    assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
+}
+
+#[test]
+fn a_history_of_version_1_gets_the_text_of_images_and_loses_nothing() {
+    let dir = TempDir::new("upgrade-images");
+    let path = dir.0.join("history.sqlite");
+    let print = |t: &str| {
+        let (c, k) = clip(uti::TEXT, t.as_bytes(), "Mail");
+        c.fingerprint(k).to_vec()
+    };
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, print);
+        // And an image.
+        db.execute_batch(
+            "INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'00', 3, 3, 3);
+             INSERT INTO search VALUES(3, 'https://example.com/'); INSERT INTO reps VALUES(3,0,0,'public.png',x'696d67');",
+        )
+        .unwrap();
+    }
+    assert_eq!(version(&path), 1);
+    {
+        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        assert!(aside.is_none());
+        assert_eq!((ids(&s, ""), ids(&s, "due app:mail"), ids(&s, "example.com")), (vec![1, 3, 2], vec![2], vec![3]));
+        let c = s.clip(1).unwrap().unwrap();
+        assert_eq!((c.title.as_str(), c.pinned, c.copies), ("uno", true, 1));
+        assert_eq!(s.text(2, 100).unwrap().as_deref(), Some("due"));
+        assert_eq!(s.settings().unwrap().max_mb, 5);
+        // The images already there are waiting to be read.
+        assert_eq!(s.unread_image().unwrap(), Some(3));
+        s.set_image_text(3, Some("Totale 12 €")).unwrap();
+        assert_eq!(text(&mut s, "uno", 4), 1);
+    }
+    assert_eq!(version(&path), 3);
+    {
+        // Whoever goes back to an old version: it only looks for version 0, and goes on
+        // as before. It copies the image again, and another one, and deletes a text.
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             UPDATE clips SET last_at = 5, copies = copies + 1 WHERE fingerprint = x'00';
+             INSERT INTO clips(kind, title, fingerprint, first_at, last_at, bytes) VALUES(2, '', x'01', 6, 6, 3);
+             INSERT INTO search VALUES(4, ''); INSERT INTO reps VALUES(4,0,0,'public.png',x'696d68');
+             DELETE FROM clips WHERE id = 2;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!((ids(&s, ""), ids(&s, "totale")), (vec![1, 4, 3], vec![3]));
+    // It goes on from where it was, without starting over.
+    assert_eq!(s.unread_image().unwrap(), Some(4));
+}
+
+#[test]
+fn an_upgrade_that_fails_at_the_last_step_undoes_the_others() {
+    let dir = TempDir::new("last-step");
+    let path = dir.0.join("history.sqlite");
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(VERSION_1).unwrap();
+        fill_version_1(&db, |t| t.into());
+        // In the way of the table of the texts, which comes after the names.
+        db.execute_batch("CREATE TABLE texts(other TEXT)").unwrap();
+    }
+    assert!(Store::open_or_recover(&path, 9).is_err());
+    let db = Connection::open(&path).unwrap();
+    let names = "SELECT COUNT(*) FROM pragma_table_info('clips') WHERE name = 'name'";
+    assert_eq!((version(&path), db.query_row(names, [], |r| r.get::<_, i64>(0)).unwrap()), (1, 0));
+    db.execute_batch("DROP TABLE texts").unwrap();
     assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
 }
 

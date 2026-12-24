@@ -63,6 +63,7 @@ pub const STRINGS: Strings = Strings {
     copy: "コピー",
     copy_plain: "書式なしでコピー",
     rename: "名称変更",
+    copy_text: "テキストをコピー",
     save_image: "画像を保存…",
     never_save_from: |app| format!("“{app}”からは保存しない"),
     delete: "削除",
@@ -165,6 +166,9 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "保存する項目",
+    text_in_images: "画像内のテキスト",
+    read_images: "読み取って検索とコピーに使う",
+    read_images_note: "処理はこのMacの中で行われ、外部には何も送信されません。",
     keep_text: "テキストの保存期間",
     keep_images: "画像の保存期間",
     keep_files: "ファイルの保存期間",

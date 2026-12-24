@@ -63,6 +63,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Kopieer",
     copy_plain: "Kopieer zonder opmaak",
     rename: "Wijzig naam",
+    copy_text: "Kopieer tekst",
     save_image: "Bewaar afbeelding…",
     never_save_from: |app| format!("Bewaar nooit uit {app}"),
     delete: "Verwijder",
@@ -165,6 +166,9 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "Bewaar ook",
+    text_in_images: "Tekst in afbeeldingen",
+    read_images: "Lezen, om te zoeken en te kopiëren",
+    read_images_note: "Dit gebeurt op je Mac en er wordt niets verstuurd.",
     keep_text: "Bewaar tekst",
     keep_images: "Bewaar afbeeldingen",
     keep_files: "Bewaar bestanden",

@@ -65,6 +65,7 @@ pub const STRINGS: Strings = Strings {
     copy: "Kopieren",
     copy_plain: "Ohne Format kopieren",
     rename: "Umbenennen",
+    copy_text: "Text kopieren",
     save_image: "Bild sichern\u{a0}…",
     never_save_from: |app| format!("Nie aus {app} sichern"),
     delete: "Löschen",
@@ -167,6 +168,9 @@ pub const STRINGS: Strings = Strings {
     },
 
     also_save: "Auch sichern",
+    text_in_images: "Text in Bildern",
+    read_images: "Lesen, zum Suchen und Kopieren",
+    read_images_note: "Das geschieht auf deinem Mac, nichts wird verschickt.",
     keep_text: "Text behalten",
     keep_images: "Bilder behalten",
     keep_files: "Dateien behalten",

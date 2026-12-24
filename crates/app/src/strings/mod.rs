@@ -84,6 +84,7 @@ pub struct Strings {
     pub copy: &'static str,
     pub copy_plain: &'static str,
     pub rename: &'static str,
+    pub copy_text: &'static str,
     pub save_image: &'static str,
     pub never_save_from: fn(&str) -> String,
     pub delete: &'static str,
@@ -158,6 +159,9 @@ pub struct Strings {
     pub tints: TintNames,
 
     pub also_save: &'static str,
+    pub text_in_images: &'static str,
+    pub read_images: &'static str,
+    pub read_images_note: &'static str,
     pub keep_text: &'static str,
     pub keep_images: &'static str,
     pub keep_files: &'static str,

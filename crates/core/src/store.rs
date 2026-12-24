@@ -6,6 +6,8 @@ use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior
 use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
+/// An image that could not be read this many times is left alone.
+const MAX_TRIES: u32 = 3;
 
 /// What each version of the history adds to the one before. A history of version 1
 /// goes through all of them but the first.
@@ -13,7 +15,7 @@ const DAY_MS: i64 = 86_400_000;
 /// Those already released never change. The versions before must be able to use what
 /// a new one leaves, for whoever goes back: they fill `reps`, `search` and `thumbs`
 /// without naming the columns, so only `clips` can have more of them.
-const STEPS: [&str; 2] = [
+const STEPS: [&str; 3] = [
     "
 CREATE TABLE clips(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,6 +51,16 @@ CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     "
 ALTER TABLE clips ADD COLUMN name TEXT;
 ALTER TABLE clips ADD COLUMN name_folded TEXT;
+",
+    // The text inside an image: empty when there is none, nothing when it could not be
+    // read. Away from `search`, which is written again when the contents change.
+    "
+CREATE TABLE texts(
+    clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+    tries INTEGER NOT NULL,
+    folded TEXT,
+    text TEXT
+);
 ",
 ];
 
@@ -172,7 +184,8 @@ impl Store {
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
-    /// to the top, counts the copy and keeps the pin and the name.
+    /// to the top, counts the copy and keeps the pin, the name and the text read in an
+    /// image.
     pub fn insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
@@ -271,13 +284,14 @@ impl Store {
         let mut sql = String::from("SELECT c.id, c.last_at, c.pin IS NOT NULL FROM clips c");
         let mut args: Vec<Box<dyn ToSql>> = Vec::new();
         if !q.terms.is_empty() {
-            sql.push_str(" JOIN search s ON s.clip = c.id");
+            sql.push_str(" JOIN search s ON s.clip = c.id LEFT JOIN texts t ON t.clip = c.id");
         }
         sql.push_str(" WHERE 1");
         for t in &q.terms {
             args.push(Box::new(t.clone()));
             let n = args.len();
-            sql.push_str(&format!(" AND (instr(s.folded, ?{n}) > 0 OR instr(c.name_folded, ?{n}) > 0)"));
+            let places = ["s.folded", "c.name_folded", "t.folded"].map(|p| format!("instr({p}, ?{n}) > 0"));
+            sql.push_str(&format!(" AND ({})", places.join(" OR ")));
         }
         if let Some(app) = &q.app {
             sql.push_str(" AND instr(c.app_folded, ?) > 0");
@@ -357,6 +371,59 @@ impl Store {
     /// The original picture, in the format it was copied.
     pub fn image(&self, id: i64) -> Result<Option<Representation>> {
         Ok(self.representations(id)?.into_iter().find(|r| is_image(&r.uti)))
+    }
+
+    /// The next image to read: the last one copied, and after all the others those that
+    /// already failed.
+    pub fn unread_image(&self) -> Result<Option<i64>> {
+        self.db
+            .prepare_cached(
+                "SELECT c.id FROM clips c LEFT JOIN texts t ON t.clip = c.id
+                 WHERE c.kind = ?1 AND t.text IS NULL AND COALESCE(t.tries, 0) < ?2
+                 ORDER BY COALESCE(t.tries, 0), c.last_at DESC, c.id DESC LIMIT 1",
+            )?
+            .query_row(params![Kind::Image as i64, MAX_TRIES], |r| r.get(0))
+            .optional()
+    }
+
+    /// Whether an image was already read, even if nothing was in it.
+    pub fn is_read(&self, id: i64) -> Result<bool> {
+        self.db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM texts WHERE clip = ?1 AND text IS NOT NULL)")?
+            .query_row([id], |r| r.get(0))
+    }
+
+    /// Keeps the text found in an image, which may be empty. Nothing means that it could
+    /// not be read. The clip may be gone in the meantime.
+    pub fn set_image_text(&self, id: i64, found: Option<&str>) -> Result<()> {
+        let folded = found.map(|t| text::fold(text::prefix(t, text::SEARCH_CHARS)));
+        self.db
+            .execute(
+                "INSERT INTO texts(clip, tries, folded, text) SELECT id, 1, ?2, ?3 FROM clips WHERE id = ?1
+                 ON CONFLICT(clip) DO UPDATE SET tries = tries + 1, folded = excluded.folded, text = excluded.text",
+                params![id, folded, found],
+            )
+            .map(drop)
+    }
+
+    /// The text inside an image, if there is any.
+    pub fn image_text(&self, id: i64) -> Result<Option<String>> {
+        self.db
+            .prepare_cached("SELECT text FROM texts WHERE clip = ?1 AND text <> ''")?
+            .query_row([id], |r| r.get(0))
+            .optional()
+    }
+
+    /// The same question, without reading it.
+    pub fn has_image_text(&self, id: i64) -> Result<bool> {
+        self.db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM texts WHERE clip = ?1 AND text <> '')")?
+            .query_row([id], |r| r.get(0))
+    }
+
+    /// All the pictures of a clip.
+    pub fn images(&self, id: i64) -> Result<Vec<Vec<u8>>> {
+        Ok(self.representations(id)?.into_iter().filter(|r| is_image(&r.uti)).map(|r| r.data).collect())
     }
 
     /// The beginning of the text, so previews never load a whole book.

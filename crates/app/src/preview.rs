@@ -420,7 +420,12 @@ fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
         out.push((tr().edit, sel!(editClip:)));
     }
     match c.kind {
-        Kind::Image => out.push((tr().save, sel!(saveClip:))),
+        Kind::Image => {
+            out.push((tr().save, sel!(saveClip:)));
+            if app().store().has_image_text(c.id).unwrap_or(false) {
+                out.push((tr().copy_text, sel!(copyImageText:)));
+            }
+        }
         Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {
             out.push((tr().plain_text, sel!(pastePlain:)));
         }
