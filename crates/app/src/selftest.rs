@@ -30,7 +30,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, Tile};
+use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile};
 use crate::voice::{self, heard};
 use block2::RcBlock;
 use copylatch_core::{
@@ -62,7 +62,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSRange, NSRect, NSRunLoop, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
@@ -177,6 +177,7 @@ pub fn run(mtm: MainThreadMarker) {
     } else {
         behaviour(mtm, &board, &dir);
         confirming(mtm, &board);
+        menu_bar(mtm, &board, shots.as_deref());
         odd_copies(mtm, &board);
         pausing(mtm, &board);
         skipping(mtm, &board);
@@ -1341,6 +1342,92 @@ fn confirming(mtm: MainThreadMarker, board: &NSPasteboard) {
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"con un suono")]]);
     check!("a new copy plays the sound", app().last_sound() == Some("paper"));
     set(false, "pop");
+}
+
+/// The menu bar icon as macOS shows it at this scale: how opaque each pixel is, from the
+/// top left. Saved too, if there is a folder.
+fn icon_pixels(state: MenuIcon, scale: usize, dir: Option<&Path>) -> Vec<u8> {
+    let side = 18 * scale;
+    let png = drawing(side as isize, side as isize, NSBitmapImageFileType::PNG, || {
+        let all = NSRect::new(NSPoint::ZERO, NSSize::new(side as f64, side as f64));
+        views::menu_icon(state).drawInRect(all);
+    });
+    if let Some(dir) = dir {
+        std::fs::write(dir.join(format!("icon-{state:?}@{scale}x.png").to_lowercase()), &png).expect("saved");
+    }
+    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png)).expect("pixels");
+    let opacity = |x, y| rep.colorAtX_y(x as isize, y as isize).map_or(0.0, |c| c.alphaComponent());
+    (0..side * side).map(|i| (opacity(i % side, i / side) * 255.0).round() as u8).collect()
+}
+
+/// What the menu bar icon says, and for how long.
+fn menu_bar(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
+    use std::time::Instant;
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let rests = || wait(mtm, &|| app().icon() == MenuIcon::Rest);
+    check!("the icon rests", rests());
+    text("uno");
+    check!("after a copy the icon says so", app().icon() == MenuIcon::Copied);
+    app().queue_changed();
+    check!("also when the number next to it changes", app().icon() == MenuIcon::Copied);
+    spin(mtm, 0.25);
+    text("due");
+    let second = Instant::now();
+    let ended = rests();
+    let seconds = second.elapsed().as_secs_f64();
+    check!(format!("a second copy is shown as long as the first: {seconds:.2} s"), ended && seconds > 0.4);
+    // As while a menu is open.
+    text("con un menu");
+    let start = Instant::now();
+    while app().icon() == MenuIcon::Copied && start.elapsed().as_secs_f64() < 2.0 {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        // SAFETY: a constant of AppKit.
+        NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSEventTrackingRunLoopMode }, &soon);
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    check!(format!("an open menu does not hold it: {seconds:.2} s"), (0.4..1.5).contains(&seconds));
+    pause(true);
+    check!("a pause has an icon of its own", app().icon() == MenuIcon::Paused);
+    let clip = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    app().use_clip(clip, false, false);
+    check!("which stays when a clip is chosen", app().icon() == MenuIcon::Paused);
+    pause(false);
+    check!("and goes with the pause", app().icon() != MenuIcon::Paused && rests());
+    app().apply(Settings { flash_icon: false, ..Settings::default() });
+    text("tre");
+    check!("without the blink the icon rests", app().icon() == MenuIcon::Rest);
+    app().apply(Settings::default());
+
+    let states = [MenuIcon::Rest, MenuIcon::Copied, MenuIcon::Paused, MenuIcon::NotSaved];
+    for scale in [1, 2] {
+        let all = states.map(|s| icon_pixels(s, scale, dir));
+        let differ = |a: usize, b: usize| all[a].iter().zip(&all[b]).filter(|(a, b)| a.abs_diff(**b) > 64).count();
+        let least = (0..4).flat_map(|a| (0..a).map(move |b| (a, b))).map(|(a, b)| differ(a, b)).min();
+        check!(
+            format!("at {scale}x the icons differ in {least:?} pixels or more"),
+            least.is_some_and(|n| n > 30 * scale * scale)
+        );
+        // Two bars, 2 points wide and 1 apart, with nothing around them.
+        let line = |y: usize| (9 * scale..18 * scale).map(move |x| y * 18 * scale + x);
+        let column = |i: usize| matches!(i / scale, 2 | 3 | 5 | 6);
+        let sharp = (12 * scale..17 * scale)
+            .all(|y| line(y).enumerate().all(|(i, at)| all[2][at] == if column(i) { 255 } else { 0 }));
+        check!(format!("at {scale}x the bars of the pause are sharp"), sharp);
+    }
+    check!("they follow the color of the menu bar", states.iter().all(|s| views::menu_icon(*s).isTemplate()));
+
+    let font: Retained<AnyObject> = views::menu_number_font().into();
+    // SAFETY: AppKit's own name, with the type it wants.
+    let look = unsafe { NSDictionary::from_slices(&[NSFontAttributeName], &[&*font]) };
+    // SAFETY: the same.
+    let width = |s: &str| unsafe { NSString::from_str(s).sizeWithAttributes(Some(&look)) }.width;
+    let widths: Vec<f64> = (1..=12).map(|left| width(&views::menu_number(left, 12))).collect();
+    let still = widths.iter().all(|w| (w - widths[0]).abs() < 0.01);
+    check!(format!("the number is always {:.2} points wide", widths[0]), still && widths[0] > 10.0);
+    check!("one that began short stays short", views::menu_number(9, 9) == "9");
+    check!("and at the end there is none", views::menu_number(0, 12).is_empty());
 }
 
 // MARK: Updates
@@ -4285,6 +4372,7 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
         })
     };
     check!("a look is not a paste", looks(3) && paste_all(1) == ["uno"] && left() == 1);
+    check!("the number next to the icon keeps its room", app().queue().begun() == 2 && left() == 1);
     app().set_pressing(0);
     [0; 4].iter().for_each(|_| {
         read(uti::TEXT);
