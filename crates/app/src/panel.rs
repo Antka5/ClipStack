@@ -258,6 +258,8 @@ pub struct Ivars {
     reset: OnceCell<Retained<IconButton>>,
     chips: RefCell<Vec<Retained<NSButton>>>,
     entries: RefCell<Vec<Entry>>,
+    /// The words that found them, folded.
+    words: RefCell<Vec<String>>,
     filter: Cell<usize>,
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
     naming: RefCell<Option<Naming>>,
@@ -563,6 +565,7 @@ impl Panel {
             reset: OnceCell::new(),
             chips: RefCell::default(),
             entries: RefCell::default(),
+            words: RefCell::default(),
             filter: Cell::new(0),
             icons: RefCell::default(),
             naming: RefCell::default(),
@@ -870,6 +873,7 @@ impl Panel {
             Vec::new()
         });
         *v.entries.borrow_mut() = sections(&rows, system::now());
+        *v.words.borrow_mut() = query.terms;
     }
 
     fn refill(&self) {
@@ -1014,6 +1018,7 @@ impl Panel {
                 let nth = (nth <= 9).then_some(nth as usize);
                 cell.show(width, &clip, image.as_deref(), wide, nth, system::now());
                 cell.set_order(self.order(id));
+                cell.mark(&v.words.borrow());
                 Some(Retained::into_super(Retained::into_super(cell)))
             }
         }
