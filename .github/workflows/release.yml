@@ -34,10 +34,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
           cd dist
-          # Installed copies look for the zip by name to update themselves. The one
-          # called ClipStack is for those up to 0.3.0.
-          for file in "Copylatch-$version.dmg" {Copylatch,ClipStack}-"$version.zip"; do
+          # Installed copies look for the zip by name to update themselves.
+          for file in "Copylatch-$version.dmg" "Copylatch-$version.zip"; do
             shasum -a 256 "$file" > "$file.sha256"
           done
           gh release create "$GITHUB_REF_NAME" --title "Copylatch $version" --notes-file ../notes.md \
-            "Copylatch-$version".{dmg,zip}{,.sha256} "ClipStack-$version.zip"{,.sha256}
+            "Copylatch-$version".{dmg,zip}{,.sha256}

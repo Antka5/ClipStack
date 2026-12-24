@@ -651,7 +651,7 @@ fn release_json(version: &str, asset: &str, url: &str) -> String {
 
 fn release(version: &str) -> Release {
     let asset = format!("Copylatch-{version}.zip");
-    let url = format!("https://github.com/Antka5/ClipStack/releases/download/v{version}/{asset}");
+    let url = format!("https://github.com/Antka5/Copylatch/releases/download/v{version}/{asset}");
     update::parse(release_json(version, &asset, &url).as_bytes()).expect("a valid release")
 }
 
@@ -662,8 +662,6 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     let zip = "Copylatch-99.0.0.zip";
     check!("a file from elsewhere is refused", refused(release_json("99.0.0", zip, "https://example.com/a.zip")));
     check!("a release without the app is refused", refused(release_json("99.0.0", "a.zip", "https://x.y/a.zip")));
-    let renamed = "https://github.com/Antka5/Copylatch/releases/download/v99.0.0/Copylatch-99.0.0.zip";
-    check!("the repository can take the new name", !refused(release_json("99.0.0", zip, renamed)));
     check!("an answer that is not a release is refused", refused("[]".into()) && refused("oops".into()));
 
     let u = app().updates();

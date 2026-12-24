@@ -61,10 +61,6 @@ jobs:
           ditto "$RUNNER_TEMP/image/Copylatch.app" "$RUNNER_TEMP/Copylatch.app"
           hdiutil detach "$RUNNER_TEMP/image"
           codesign --verify --strict "$RUNNER_TEMP/Copylatch.app"
-      - name: Update a copy from when it was called ClipStack
-        run: |
-          ditto -x -k dist/ClipStack-*.zip "$RUNNER_TEMP/old"
-          codesign --verify --strict -R='identifier "io.github.antka5.clipstack"' "$RUNNER_TEMP/old/ClipStack.app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

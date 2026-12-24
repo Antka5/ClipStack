@@ -60,7 +60,7 @@ To add a language, follow the steps at the top of `en.rs`, then run the self-tes
 ## Release
 
 1. Update `version` in `Cargo.toml`, run `cargo check`, and add the changes to `CHANGELOG.md`.
-2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, and those up to 0.3.0 for `ClipStack-<version>.zip`, so keep both names.
+2. Once that is on `main`, push a tag such as `v0.4.0`. GitHub Actions builds the universal app, signs it and publishes it as a disk image, for people, and as a zip, for updates. Installed copies look for `Copylatch-<version>.zip`, so keep that name.
 
 The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
 
