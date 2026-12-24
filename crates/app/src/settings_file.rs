@@ -5,7 +5,7 @@
 //! Never anything about the clips.
 
 use crate::app::{app, ask_for_notifications};
-use crate::prefs::{open_at_login, opens_at_login};
+use crate::login;
 use crate::strings::{self, Language, tr};
 use copylatch_core::Settings;
 use objc2::rc::Retained;
@@ -86,7 +86,7 @@ pub fn apply(pairs: &Pairs) -> Result<(), (&'static str, String)> {
         _ => None,
     };
     let login = login.filter(|_| app().live());
-    let refused = login.filter(|on| *on != opens_at_login()).and_then(|on| open_at_login(on).err());
+    let refused = login.filter(|on| *on != login::is_on()).and_then(|on| login::set(on).err());
 
     // Last, because it builds the settings window again, with everything as it is now.
     let language = match pairs.get(LANGUAGE).map(String::as_str) {
@@ -109,7 +109,7 @@ pub fn current() -> Pairs {
     let mut pairs: Pairs = app().settings().portable_pairs().into_iter().map(|(k, v)| (k.into(), v)).collect();
     // Empty is the language of the Mac, whatever that is there.
     pairs.insert(LANGUAGE.into(), strings::choice().map_or("", Language::code).into());
-    pairs.insert(LOGIN.into(), if opens_at_login() { "1" } else { "0" }.into());
+    pairs.insert(LOGIN.into(), if login::is_on() { "1" } else { "0" }.into());
     pairs
 }
 

@@ -6,7 +6,7 @@
 
 use crate::app::{app, come_forward};
 use crate::strings::tr;
-use crate::{system, update};
+use crate::{login, system, update};
 use copylatch_core::Keep;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -15,7 +15,6 @@ use objc2_app_kit::{
     NSLayoutAttribute, NSStackView, NSUserInterfaceLayoutOrientation, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSRect, NSString, NSURL, ns_string};
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,13 +37,13 @@ pub fn start() {
 /// untouched. Self-tests only touch files, all of them made up.
 pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
     let id = NSBundle::mainBundle().bundleIdentifier().filter(|_| app().live()).map(|id| id.to_string());
-    let at_login = app().live() && set_login(false);
+    let at_login = app().live() && forget_login();
     if let Some(id) = &id {
         withdraw_permissions(id);
     }
     let trashed = trash(bundle).inspect_err(|_| {
         if at_login {
-            set_login(true);
+            let _ = login::set(true);
         }
     })?;
     if let Err(why) = app().erase(keep) {
@@ -134,19 +133,10 @@ pub fn by_hand(mtm: MainThreadMarker, title: &str, detail: &str) -> Retained<NSA
 
 // MARK: The steps
 
-/// Returns whether something changed.
-fn set_login(on: bool) -> bool {
-    // SAFETY: registers or removes this very app as a login item.
-    let done = unsafe {
-        let service = SMAppService::mainAppService();
-        let status = service.status();
-        let waiting = status == SMAppServiceStatus::RequiresApproval;
-        if on == (status == SMAppServiceStatus::Enabled || waiting) {
-            return false;
-        }
-        if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
-    };
-    done.map_err(|e| eprintln!("copylatch: cannot change the login item: {}", e.localizedDescription())).is_ok()
+/// Returns whether it did open at login.
+fn forget_login() -> bool {
+    login::is_there()
+        && login::set(false).inspect_err(|e| eprintln!("copylatch: cannot change the login item: {e}")).is_ok()
 }
 
 /// Takes the app off the lists of System Settings, as if it had never asked.

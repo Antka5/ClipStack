@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **Open at login** works again if you have used Copylatch since the first version. After the app was moved or installed again, macOS refused with "Operation not permitted".
+
 ## 0.5.0
 
 - Find an image by the text inside it, and copy that text from its menu or its preview. macOS reads it on your Mac, a moment after you copy the image, and the images already in the history follow while you are not using the Mac. You can turn it off in the settings.

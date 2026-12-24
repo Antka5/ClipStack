@@ -1,6 +1,7 @@
 //! The settings window. Like the panel, it exists only while it is open.
 
 use crate::app::{app, ask_for_notifications};
+use crate::login;
 use crate::panel::{MARGIN, RADIUS, WIDTH};
 use crate::settings_file;
 use crate::sounds;
@@ -27,7 +28,6 @@ use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
     ns_string,
 };
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::cell::{Cell, OnceCell, RefCell};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -116,21 +116,6 @@ impl Field {
         Field::ReadImages,
         Field::Updates,
     ];
-}
-
-pub fn opens_at_login() -> bool {
-    // SAFETY: reading the status of our own login item.
-    unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
-}
-
-/// The error is what macOS says about it.
-pub fn open_at_login(on: bool) -> Result<(), String> {
-    // SAFETY: registers or removes this very app as a login item.
-    let result = unsafe {
-        let service = SMAppService::mainAppService();
-        if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
-    };
-    result.map_err(|e| e.localizedDescription().to_string())
 }
 
 /// The menu in a row of a page: the control itself, or among those it holds.
@@ -614,7 +599,7 @@ impl Prefs {
         sounding.addArrangedSubview(&which);
         let _ = v.sounds.set(which);
         let notify = self.checkbox(Field::Notify, tr().notify, s.notify);
-        let login = self.checkbox(Field::Login, tr().open_at_login, opens_at_login());
+        let login = self.checkbox(Field::Login, tr().open_at_login, login::is_on());
         let file = NSStackView::new(mtm);
         file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
         file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
@@ -933,12 +918,13 @@ impl Prefs {
     }
 
     fn set_login(&self, on: bool, control: &NSButton) {
-        if let Err(why) = open_at_login(on) {
+        if let Err(why) = login::set(on) {
             control.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
             let alert = NSAlert::new(self.mtm());
             alert.setMessageText(&NSString::from_str(tr().change_refused));
             alert.setInformativeText(&NSString::from_str(&why));
             alert.runModal();
+            login::show_if_blocked();
         }
     }
 

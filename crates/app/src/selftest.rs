@@ -20,6 +20,7 @@
 use crate::app::{App, app};
 use crate::editor::Editor;
 use crate::images::CgImage;
+use crate::login;
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
 use crate::settings_file;
@@ -64,6 +65,7 @@ use objc2_foundation::{
     NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
+use objc2_service_management::SMAppServiceStatus;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -139,6 +141,9 @@ pub fn run(mtm: MainThreadMarker) {
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
+    }
+    if has("--login") {
+        return login_item(args.last().expect("what to do"));
     }
     // An app with windows can end up in front without asking. Hidden, it would
     // take the keyboard from whoever is typing, so macOS is told never to allow it.
@@ -5009,6 +5014,37 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+// MARK: Opening at login
+
+/// One step of `scripts/test-login.sh`, which runs it from made-up apps, never from
+/// the real one.
+fn login_item(step: &str) {
+    let agent = login::agent().filter(|a| a.to_string_lossy().contains("/test.copylatch."));
+    let agent = agent.expect("a made-up app");
+    match step {
+        "accepted" => {
+            check!("macOS opens the app at login", login::set(true).is_ok() && login::is_on() && !agent.exists());
+        }
+        "refused" => {
+            check!("macOS does not know the app any more", !login::is_on() && !login::is_there());
+            check!("it opens at login all the same", login::set(true).is_ok() && login::is_on() && agent.exists());
+            check!("without the service of macOS", login::status() != SMAppServiceStatus::Enabled);
+        }
+        "moved" => {
+            let before = std::fs::read_to_string(&agent).expect("the agent");
+            login::keep_up();
+            let now = std::fs::read_to_string(&agent).expect("the agent");
+            check!("it follows an app that moves", now != before && login::is_on());
+        }
+        "off" => {
+            check!("it can be turned off", login::set(false).is_ok() && !login::is_there() && !agent.exists());
+        }
+        _ => panic!("no such step"),
+    }
+    let failed = FAILED.with(Cell::get);
+    std::process::exit(i32::from(failed > 0));
 }
 
 // MARK: Memory

@@ -39,6 +39,8 @@ jobs:
         run: target/release/copylatch --self-test --visible --languages screenshots/languages
       - name: Memory
         run: target/release/copylatch --self-test --visible --memory
+      - name: Opening at login
+        run: ./scripts/test-login.sh target/release/copylatch
       # The real certificate is only for releases. This one lasts a day and shows
       # that signing works before a tag depends on it.
       - name: Make a throwaway certificate

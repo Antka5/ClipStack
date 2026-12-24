@@ -16,6 +16,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them |
 | `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
+| `crates/app/src/login.rs` | Opens the app at login |
 | `crates/app/src/uninstall.rs` | Moves the app to the Trash, with its data if the user wants so |
 | `crates/app/src/share.rs` | The share menu, in a process of its own |
 | `crates/app/src/system.rs` | Global shortcut, synthetic ⌘V, permissions |
@@ -54,6 +55,8 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
 - `--keys` and `--share-menu` always need the screen and the keyboard, the first for a few seconds and the second for less than a minute. CI does not run them.
+
+`./scripts/test-login.sh target/release/copylatch` tries opening at login, with made-up apps that it removes at the end. macOS shows a banner when they are added.
 
 `./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
 
