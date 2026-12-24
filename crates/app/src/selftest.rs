@@ -129,6 +129,7 @@ pub fn run(mtm: MainThreadMarker) {
         replacing(&dir);
         pictures(mtm, &board, &dir);
         arranging(mtm, &board);
+        selecting(mtm, &board);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
@@ -322,6 +323,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().open_panel(false);
     spin(mtm, 0.3);
     check!("panel shows every clip", app().with_panel(|p| p.count()) == Some(4));
+    app().with_panel(|p| p.select_first());
     check!("preview is shown", preview(mtm, 0.0).is_some());
     let first = app().with_panel(|p| p.selected()).flatten();
     press(mtm, 125, "\u{F701}", none);
@@ -378,6 +380,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     app().open_panel(false);
     spin(mtm, 0.1);
+    app().with_panel(|p| p.select_first());
     press(mtm, 125, "\u{F701}", none);
     press(mtm, 35, "p", command);
     let pinned =
@@ -537,6 +540,7 @@ fn other_keyboards(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let pinned = || app().store().rows(&Query::default(), None).expect("rows")[0].pinned;
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     check!("the preview shows the first clip", previewed(mtm, "Terminal"));
     press(mtm, 35, "з", command);
     check!("command-P pins on a Russian keyboard", pinned());
@@ -794,6 +798,7 @@ fn pictures(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let show = |items: &[Item]| {
         copy(mtm, board, "CleanShot X", items);
         app().open_panel(false);
+        app().with_panel(|p| p.select_first());
         let preview = preview(mtm, 0.0).expect("the preview is open");
         let fits = beside(preview, frame()) && on_screen(mtm, preview);
         app().close_panel();
@@ -831,8 +836,8 @@ fn frame() -> NSRect {
 fn centered() -> bool {
     let filters = app().with_panel(|p| p.filters()).expect("the panel is open");
     let (left, right) = (filters[0].origin.x, frame().size.width - filters[filters.len() - 1].max().x);
-    // Screens that are not Retina have no half points.
-    (left - right).abs() <= 1.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
+    // Screens that are not Retina have only whole points: the left edge moves by less than one.
+    (left - right).abs() < 2.0 && left >= 9.5 && filters.windows(2).all(|f| f[0].max().x < f[1].origin.x)
 }
 
 /// Not over each other.
@@ -899,6 +904,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().close_panel();
         spin(mtm, 0.05);
         app().open_panel(from_icon);
+        app().with_panel(|p| p.select_first());
         spin(mtm, 0.05);
         frame()
     };
@@ -931,6 +937,7 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     ["uno", "due"].iter().for_each(|s| text(s));
     copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(2400, 1500, 6, NSBitmapImageFileType::PNG))]]);
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.05);
     let first = frame();
     check!("the usual panel has nothing to undo", app().with_panel(|p| p.reset_button().is_none()) == Some(true));
@@ -1072,6 +1079,114 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     if let Some(p) = app().prefs() {
         p.window().close();
     }
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+// MARK: Selection
+
+/// The panel opens with nothing selected, and waits for the user to choose.
+fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let (command, control) = (NSEventModifierFlags::Command, NSEventModifierFlags::Control);
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let count = || app().with_panel(|p| p.count());
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    // Waits for longer than a preview takes to open.
+    let nothing = || {
+        spin(mtm, 0.4);
+        selected().is_none() && app().with_panel(|p| p.windows().1.is_none()) == Some(true)
+    };
+    let at_the_top = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        let list = page.subviews().iter().find_map(|v| v.downcast::<NSScrollView>().ok()).expect("the list");
+        list.documentVisibleRect().origin.y == 0.0
+    };
+    let reopen = |from_icon: bool| {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(from_icon);
+    };
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    (1..=30).for_each(|i| text(&format!("nota {i}")));
+    for (from_icon, how) in [(true, "icon"), (false, "shortcut")] {
+        reopen(from_icon);
+        check!(format!("from the {how}, it opens with nothing selected"), nothing() && at_the_top());
+    }
+
+    // Moving into the list.
+    press(mtm, 125, "\u{F701}", none);
+    check!("down selects the first clip, with its preview", is("nota 30") && preview(mtm, 0.0).is_some());
+    reopen(false);
+    press(mtm, 126, "\u{F700}", none);
+    check!("up selects the last one", is("nota 1") && !at_the_top());
+    press(mtm, 48, "\t", none);
+    check!("another filter starts over", nothing() && at_the_top() && count() == Some(30));
+    press(mtm, 45, "n", control);
+    check!("control-N is like down", is("nota 30"));
+    reopen(false);
+    press(mtm, 35, "p", control);
+    check!("control-P is like up", is("nota 1"));
+
+    // Searching.
+    app().with_panel(|p| p.type_text("nota 2"));
+    check!("a search selects its first result", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 48, "\t", none);
+    check!("in another filter too", is("nota 29") && count() == Some(12) && preview(mtm, 0.0).is_some());
+    press(mtm, 53, "\u{1b}", none);
+    check!("escape clears it and the selection", nothing() && at_the_top() && count() == Some(30));
+    app().with_panel(|p| p.type_text("nota 2"));
+    app().with_panel(|p| p.type_text(""));
+    check!("so does deleting what was typed", nothing() && at_the_top() && count() == Some(30));
+
+    // The list changes while it is open.
+    text("arrivata");
+    check!("a new copy selects nothing", nothing() && count() == Some(31));
+    press(mtm, 125, "\u{F701}", none);
+    text("https://example.com/pagina");
+    check!("nor does it move the selection", is("arrivata"));
+    press(mtm, 51, "\u{7f}", command);
+    check!("after deleting a clip, the next one is selected", is("nota 30") && preview(mtm, 0.0).is_some());
+
+    // The window changes.
+    reopen(false);
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let (at, size) = (window.frame().origin, window.frame().size);
+    let larger = NSSize::new(size.width + 60.0, size.height - 40.0);
+    window.setFrame_display(NSRect::new(NSPoint::new(at.x - 90.0, at.y + 20.0), larger), true);
+    arranged(mtm);
+    check!("moving and resizing the panel opens no preview", app().settings().panel.spot.is_some() && nothing());
+    app().reset_panel();
+    check!("nor does undoing it", app().settings().panel == Arrangement::default() && nothing());
+
+    // Keys with nothing selected. The clip at the top is a link.
+    let before = titles("");
+    press(mtm, 35, "p", command);
+    press(mtm, 31, "o", command);
+    press(mtm, 51, "\u{7f}", command);
+    let pinned = app().store().rows(&Query::default(), None).expect("rows").iter().any(|r| r.pinned);
+    check!("pin, open and delete wait for a choice", nothing() && !pinned && titles("") == before);
+    press(mtm, 36, "\r", none);
+    let top = Some("https://example.com/pagina");
+    check!("return uses the clip at the top", pasted().as_deref() == top && app().with_panel(|_| ()).is_none());
+    reopen(false);
+    [0, 1].iter().for_each(|_| press(mtm, 125, "\u{F701}", none));
+    press(mtm, 36, "\r", none);
+    check!("or the selected one", pasted().as_deref() == Some("nota 30") && app().with_panel(|_| ()).is_none());
+    text("in cima");
+    reopen(false);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 8, "c", command);
+    check!("command-C does the same", pasted().as_deref() == Some("nota 30"));
+    app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
 }
@@ -1252,6 +1367,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         let t = std::time::Instant::now();
         autoreleasepool(|_| app().open_panel(false));
         opening.push(t.elapsed().as_secs_f64() * 1000.0);
+        autoreleasepool(|_| app().with_panel(|p| p.select_first()));
         for _ in 0..12 {
             press(mtm, 121, "\u{F72D}", NSEventModifierFlags::empty());
         }
@@ -1366,7 +1482,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         };
         app().set_language(Some(l));
         app().open_panel(false);
-        spin(mtm, 0.15);
+        app().with_panel(|p| p.select_first());
+        preview(mtm, 0.0).expect("the preview is open");
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().set_paused(paused);
@@ -1473,7 +1590,12 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
         ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
         app().open_panel(false);
-        spin(mtm, 0.2);
+        spin(mtm, 0.6);
+        if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+            let path = dir.join(format!("panel-opened-{name}.png"));
+            check!(format!("screenshot: panel just opened, {name}"), preview.is_none() && shoot(&[main], &path));
+        }
+        app().with_panel(|p| p.select_first());
         press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
         spin(mtm, 0.6);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
@@ -1489,6 +1611,7 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let panel = Arrangement { spot: Some((50_000, 100_000)), width: Some(620), height: Some(420) };
     app().apply(Settings { panel, ..before.clone() });
     app().open_panel(false);
+    app().with_panel(|p| p.select_first());
     spin(mtm, 0.6);
     if let Some((main, _)) = app().with_panel(|p| p.windows()) {
         check!("screenshot: panel, another size", shoot(&[main], &dir.join("panel-resized.png")));

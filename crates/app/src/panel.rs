@@ -631,7 +631,7 @@ impl Panel {
     pub fn show(&self) {
         let v = self.ivars();
         v.table.reloadData();
-        self.select_first();
+        self.start_over();
         crate::app::present(&v.window, true);
         v.window.makeFirstResponder(Some(&v.search));
         v.known.set(v.window.frame());
@@ -681,21 +681,20 @@ impl Panel {
     /// Lists what is wanted now, from the top.
     fn search(&self) {
         self.refill();
-        self.select_first();
+        self.start_over();
     }
 
-    /// Reads the history again, keeping the selection where it was.
+    /// Reads the history again, keeping the selection where it was, if any.
     pub fn reload(&self) {
         let v = self.ivars();
         let (row, id) = (v.table.selectedRow(), self.selected());
         self.refill();
-        let same = id.and_then(|id| self.row_of(id));
         // The selected clip is gone: stay on the same line.
         let near = || {
             let len = v.entries.borrow().len() as NSInteger;
             (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.is_clip(*r))
         };
-        match same.or_else(near) {
+        match id.and_then(|id| self.row_of(id).or_else(near)) {
             Some(r) => self.select(r),
             None => self.schedule_preview(0.0),
         }
@@ -845,6 +844,27 @@ impl Panel {
         t.scrollRowToVisible(row);
     }
 
+    /// Back to the top of the list. Nothing is selected until the user points at a
+    /// clip or moves to it, except for the best result of a search.
+    fn start_over(&self) {
+        let v = self.ivars();
+        if !v.search.stringValue().is_empty() {
+            return self.select_first();
+        }
+        // SAFETY: a change of selection with no sender is allowed.
+        unsafe { v.table.deselectAll(None) };
+        v.table.scrollRowToVisible(0);
+        self.schedule_preview(0.0);
+    }
+
+    /// The clip at the top of the list.
+    fn first(&self) -> Option<i64> {
+        self.ivars().entries.borrow().iter().find_map(|e| match e {
+            Entry::Clip { id, .. } => Some(*id),
+            Entry::Header(_) => None,
+        })
+    }
+
     pub fn select_first(&self) {
         self.ivars().table.scrollRowToVisible(0);
         match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.is_clip(*r)) {
@@ -857,7 +877,8 @@ impl Panel {
         }
     }
 
-    /// Moves by `step` clips, skipping titles. Single steps wrap around.
+    /// Moves by `step` clips, skipping titles. Single steps wrap around, and with
+    /// nothing selected they start from either end.
     pub fn step(&self, step: isize) {
         let clips: Vec<NSInteger> =
             (0..self.ivars().entries.borrow().len() as NSInteger).filter(|r| self.is_clip(*r)).collect();
@@ -866,13 +887,15 @@ impl Panel {
         }
         let row = self.ivars().table.selectedRow();
         let len = clips.len() as isize;
-        let at = clips.iter().position(|r| *r == row).map_or(-1, |p| p as isize);
+        let outside = if step == -1 { len } else { -1 };
+        let at = clips.iter().position(|r| *r == row).map_or(outside, |p| p as isize);
         let next = if step.abs() == 1 { (at + step).rem_euclid(len) } else { (at + step).clamp(0, len - 1) };
         if next == 0 { self.select_first() } else { self.select(clips[next as usize]) }
     }
 
     pub fn hover(&self, row: NSInteger) {
-        if !app().live() {
+        // The panel may open under the pointer, which counts once it moves.
+        if !app().live() || NSEvent::mouseLocation() == self.ivars().opening.mouse {
             return;
         }
         if self.is_clip(row) && row != self.ivars().table.selectedRow() {
@@ -915,7 +938,7 @@ impl Panel {
             125 => self.step(1),
             116 => self.step(-page),
             121 => self.step(page),
-            36 | 76 => self.act(|id| app().use_clip(id, shift, !command)),
+            36 | 76 => self.choose(|id| app().use_clip(id, shift, !command)),
             53 => {
                 if v.search.stringValue().is_empty() {
                     app().close_panel();
@@ -957,7 +980,7 @@ impl Panel {
             "," => app().open_settings(),
             // Copies the clip, unless part of the search text is selected.
             "c" if editor.is_none_or(|e| e.selectedRange().length == 0) => {
-                self.act(|id| app().use_clip(id, false, false));
+                self.choose(|id| app().use_clip(id, false, false));
             }
             "a" | "c" | "v" | "x" => {
                 let Some(e) = editor else { return false };
@@ -990,6 +1013,14 @@ impl Panel {
     /// Runs `f` on the clip under the menu, or on the selected one.
     fn act(&self, f: impl FnOnce(i64)) {
         if let Some(id) = self.selected() {
+            f(id);
+        }
+    }
+
+    /// The same, or on the clip at the top when none is selected. Only to copy or
+    /// paste: whatever changes a clip waits for a choice.
+    fn choose(&self, f: impl FnOnce(i64)) {
+        if let Some(id) = self.selected().or_else(|| self.first()) {
             f(id);
         }
     }
