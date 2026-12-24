@@ -5358,22 +5358,30 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
     check!("without having them all in memory", pasted - open < 5.0);
     app().check_pasteboard(origin("Finder"));
 
-    let (whole, _) = choose(2, 30);
-    press(mtm, 36, "\r", NSEventModifierFlags::Option);
-    spin(mtm, 0.15);
-    let held = in_use();
+    // More than once: the first time macOS also gets ready to draw the numbers next to
+    // the icon, and keeps that. Something left behind would be there every time.
     let left = || app().queue().left();
-    let pasted = (0..30)
-        .take_while(|_| {
-            let before = left();
-            app().set_pressing(1);
-            let png = autoreleasepool(|_| board.dataForType(&NSString::from_str(uti::PNG)).map_or(0, |d| d.len()));
-            png > 0 && wait(mtm, &|| left() < before)
-        })
-        .count();
-    let (growth, after) = (in_use() - held, footprint());
-    println!("     30 pictures pasted one by one: {after:.1} MB, {growth:.2} MB more than at the first");
-    check!("pictures are pasted one by one", whole && pasted == 30 && left() == 0);
+    let thirty = || {
+        let (whole, _) = choose(2, 30);
+        press(mtm, 36, "\r", NSEventModifierFlags::Option);
+        spin(mtm, 0.15);
+        let pasted = (0..30)
+            .take_while(|_| {
+                let before = left();
+                app().set_pressing(1);
+                let png = autoreleasepool(|_| board.dataForType(&NSString::from_str(uti::PNG)).map_or(0, |d| d.len()));
+                png > 0 && wait(mtm, &|| left() < before)
+            })
+            .count();
+        (whole && pasted == 30 && left() == 0, in_use())
+    };
+    let before = in_use();
+    let (one, two, three) = (thirty(), thirty(), thirty());
+    let (first, growth, after) = (one.1 - before, three.1 - one.1, footprint());
+    println!(
+        "     30 pictures pasted one by one: {after:.1} MB, {first:.2} MB more, and {growth:.2} MB after 60 others"
+    );
+    check!("pictures are pasted one by one", one.0 && two.0 && three.0);
     check!("each one only when it is asked for", growth < MAX_GROWTH_MB && after - open < 5.0);
     app().queue().stop();
 }
