@@ -559,7 +559,8 @@ pub fn run(mtm: MainThreadMarker, dir: &Path, shots: Option<&Path>) {
     });
     // SAFETY: only answers.
     println!("PROBE trusted: {}, {}", unsafe { AXIsProcessTrusted() }, hands());
-    app().apply(Settings { paste_directly: true, ..Settings::default() });
+    // The window of a new version would come to the front, over the pages.
+    app().apply(Settings { paste_directly: true, check_updates: false, ..Settings::default() });
     let dir: PathBuf = dir.join("probe");
     std::fs::create_dir_all(&dir).expect("folder");
 
