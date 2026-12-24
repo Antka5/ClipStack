@@ -590,7 +590,7 @@ impl Prefs {
             .map(|(name, control)| {
                 let name = if name.is_empty() { String::new() } else { format!("{name}{}", tr().colon) };
                 let l = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
-                views::views(&[&l, control])
+                NSArray::from_slice(&[&*l as &NSView, control])
             })
             .collect();
         let grid = NSGridView::gridViewWithViews(&NSArray::from_retained_slice(&cells), mtm);
