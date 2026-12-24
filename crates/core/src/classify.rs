@@ -41,6 +41,25 @@ pub mod uti {
         ["org.nspasteboard.ConcealedType", "com.agilebits.onepassword", "net.antelle.keeweb"];
 }
 
+/// The browser extensions of password managers, as the Chrome Web Store names them. They
+/// cannot set a marker, but the browser says which page copied.
+const PASSWORD_EXTENSIONS: [&[u8]; 8] = [
+    b"aeblfdkhhhdcdjpifhhbdiojplfjncoa", // 1Password
+    b"nngceckbapebfimnlniiiahkandclblb", // Bitwarden
+    b"hdokiejnpimakedhajhdlcegeplioahd", // LastPass
+    b"fdjamakpfbbddfjaooikfcpapjohcfmg", // Dashlane
+    b"ghmbeldphafepmbegfdlkpapadhbakde", // Proton Pass
+    b"eiaeiblijfjekdanodkjadfinkhbfgcd", // NordPass
+    b"oboonakemofpalcgghocfoadofidjkkk", // KeePassXC
+    b"kmcfomidfpdkfieipokbalgegidffkal", // Enpass
+];
+
+/// Whether a page, as in `CHROMIUM_SOURCE`, belongs to one of those extensions.
+pub fn keeps_passwords(page: &[u8]) -> bool {
+    let id = page.strip_prefix(b"chrome-extension://").and_then(|rest| rest.split(|b| *b == b'/').next());
+    id.is_some_and(|id| PASSWORD_EXTENSIONS.contains(&id))
+}
+
 /// One format of one pasteboard item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Representation {
@@ -301,6 +320,15 @@ mod tests {
         assert_eq!(k, Kind::Text);
         assert_eq!(types(&c), [uti::TEXT, uti::HTML]);
         assert_eq!(c.title(k), "ciao");
+    }
+
+    #[test]
+    fn pages_of_password_managers() {
+        assert!(keeps_passwords(b"chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html#/tabs/vault"));
+        assert!(keeps_passwords(b"chrome-extension://nngceckbapebfimnlniiiahkandclblb"));
+        assert!(!keeps_passwords(b"chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html"));
+        assert!(!keeps_passwords(b"https://example.com/nngceckbapebfimnlniiiahkandclblb/"));
+        assert!(!keeps_passwords(b""));
     }
 
     #[test]

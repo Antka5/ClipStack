@@ -246,16 +246,20 @@ fn distance(a: NSPoint, b: NSPoint) -> f64 {
 }
 
 /// Whether the mouse, that went from a point to another, may be on its way to a window
-/// beside it: it is in the triangle between where it was and the nearest edge.
+/// beside it: it goes neither over nor under the window, which is a little taller here.
+/// The far corners count too: from below, a straight line to a button comes in from the
+/// bottom, and passes under the near one.
 fn heads_for(window: NSRect, from: NSPoint, to: NSPoint) -> bool {
     let (left, right) = (window.min().x, window.max().x);
-    let edge = if from.x < left { left } else { right };
-    if (left..=right).contains(&from.x) || (to.x - from.x) * (edge - from.x) <= 0.0 {
+    let (near, far) = if from.x < left { (left, right) } else { (right, left) };
+    let gone = (to.x - from.x) * (near - from.x).signum();
+    if (left..=right).contains(&from.x) || gone <= 0.0 || gone > (near - from.x).abs() {
         return false;
     }
-    let way = (to.x - from.x) / (edge - from.x);
-    let at = |corner: f64| from.y + (corner - from.y) * way;
-    way <= 1.0 && at(window.min().y - WIDER) <= to.y && to.y <= at(window.max().y + WIDER)
+    let slope = |x: f64, y: f64| (y - from.y) / (x - from.x).abs();
+    let (bottom, top) = (window.min().y - WIDER, window.max().y + WIDER);
+    let rise = (to.y - from.y) / gone;
+    slope(near, bottom).min(slope(far, bottom)) <= rise && rise <= slope(near, top).max(slope(far, top))
 }
 
 /// Brings a window inside an area. It gets smaller only if there is no other way.
@@ -2968,6 +2972,10 @@ mod tests {
         let left = rect(-372.0, right.origin.y, 272.0, right.size.height);
         assert!(heads_for(left, from, to(-10.0, 14.0)) && heads_for(left, from, to(-200.0, -100.0)));
         assert!(!heads_for(left, from, to(-10.0, 16.0)) && !heads_for(left, from, to(10.0, 0.0)));
+        // From below, a button at the far end is on a line that passes under the near corner.
+        let above = rect(300.0, 400.0 + WIDER, 300.0, 100.0);
+        assert!(heads_for(above, from, to(10.0, 5.0)) && heads_for(above, from, to(10.0, 15.0)));
+        assert!(!heads_for(above, from, to(10.0, 3.0)) && !heads_for(above, from, to(10.0, 18.0)));
         // Under or over it, as with a very wide panel, there is no way to go.
         let over = rect(50.0, 300.0, 272.0, 400.0);
         assert!(!heads_for(over, from, to(0.0, 50.0)) && !heads_for(over, from, to(50.0, 50.0)));

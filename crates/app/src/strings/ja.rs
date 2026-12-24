@@ -124,6 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "ショートカット",
     shortcut_tip: "クリックしてから、新しいショートカットを押してください",
     press_keys: "キーを押してください…",
+    needs_modifier: "⌘、⌥、⌃を加えてください",
     shortcut_taken: "このショートカットはすでに使われています",
     open: "開く場所",
     at_pointer: "マウスポインタの位置",
@@ -145,6 +146,7 @@ pub const STRINGS: Strings = Strings {
     startup: "起動",
     open_at_login: "ログイン時に開く",
     change_refused: "macOSが変更を拒否しました",
+    settings_file: "設定ファイル",
     settings: "設定",
     export: "書き出す…",
     import: "読み込む…",
@@ -201,7 +203,6 @@ pub const STRINGS: Strings = Strings {
     limits_note: "新しい上限は数分後に適用されます。固定した項目は常に残ります。",
     in_use: "使用中",
     clips: |n, size| format!("{n}項目、{size}"),
-    clear_button: "消去…",
     one_day: "1日",
     one_week: "1週間",
     one_month: "1か月",
@@ -217,7 +218,7 @@ pub const STRINGS: Strings = Strings {
     confidential_note: "パスワードマネージャが機密と指定した内容は、どのアプリからでも保存されません。",
 
     version: "バージョン",
-    code: "GitHubでコードを見る",
+    code: "GitHubで見る",
     daily_check: "アップデートを自動的に確認",
     uninstall: "Copylatchをアンインストール…",
 

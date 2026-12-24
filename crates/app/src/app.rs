@@ -12,6 +12,7 @@ use crate::sounds;
 use crate::strings::{self, Language, tr};
 use crate::system::{self, Moment, RegisteredHotkey};
 use crate::update::Updates;
+use crate::views::MenuIcon;
 use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
@@ -31,8 +32,8 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol,
-    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -45,6 +46,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 const CHECK_EVERY: f64 = 0.5;
+/// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
+/// two copies are two signs.
+const SHOW_COPIED: f64 = 0.45;
 /// Seconds. By then the app behind has got what we pasted.
 const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
@@ -71,6 +75,12 @@ struct Prepared {
     count: isize,
 }
 
+/// Whether to apply the limits, this long after the last time. A clock moved back makes
+/// it negative.
+fn purge_due(elapsed: i64) -> bool {
+    !(0..=PURGE_EVERY_MS).contains(&elapsed)
+}
+
 /// What ⌘Z can take back while the panel is open.
 enum Undo {
     /// Clips left out of the list and still in the history, until the panel has closed.
@@ -93,6 +103,8 @@ pub struct Ivars {
     lent: Cell<Option<isize>>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
+    /// The icon is showing that something was copied.
+    copied: Cell<bool>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
     panel: RefCell<Option<Retained<Panel>>>,
     /// Closed, but possibly still on the call stack: freed on the next turn.
@@ -101,6 +113,8 @@ pub struct Ivars {
     /// One for each text being changed. The closed ones are freed later too.
     editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The page the settings open on: the last one seen, until the app quits.
+    settings_page: Cell<isize>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
@@ -144,7 +158,7 @@ define_class!(
             // The oldest clips may be waiting to be pasted one by one. Those just deleted
             // may come back, and until then they should not take the room of others.
             let waiting = self.ivars().queue.left() > 0 || self.can_undo();
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && !waiting {
+            if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
             self.erase_if_due(Instant::now());
@@ -248,7 +262,10 @@ define_class!(
         }
 
         #[unsafe(method(unflash:))]
-        fn unflash(&self, _: Option<&AnyObject>) { self.draw_icon(false) }
+        fn unflash(&self, _: Option<&AnyObject>) {
+            self.ivars().copied.set(false);
+            self.draw_icon();
+        }
     }
 );
 
@@ -351,12 +368,14 @@ impl App {
             lent: Cell::new(None),
             front: RefCell::default(),
             status: RefCell::default(),
+            copied: Cell::new(false),
             hotkey: RefCell::default(),
             panel: RefCell::default(),
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
             prefs: RefCell::default(),
+            settings_page: Cell::new(0),
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
@@ -400,9 +419,10 @@ impl App {
             }
             b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
             b.setAccessibilityLabel(Some(ns_string!("Copylatch")));
+            b.setFont(Some(&views::menu_number_font()));
         }
         *self.ivars().status.borrow_mut() = Some(status);
-        self.draw_icon(false);
+        self.draw_icon();
 
         system::on_hotkey(hotkey_pressed);
         self.set_hotkey_enabled(true);
@@ -513,6 +533,18 @@ impl App {
         if s.sound {
             self.play_sound();
         }
+        if s.flash_icon {
+            self.ivars().copied.set(true);
+            self.draw_icon();
+            // SAFETY: the selector exists and takes one object argument.
+            unsafe {
+                // The end of the one before would cut this one short.
+                NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(unflash:), None);
+                // Also while a menu is open.
+                let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+                self.performSelector_withObject_afterDelay_inModes(sel!(unflash:), None, SHOW_COPIED, &modes);
+            }
+        }
         if !self.ivars().live {
             return;
         }
@@ -520,11 +552,6 @@ impl App {
             && let Some(clip) = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten()
         {
             notify(tr().copied, text::prefix(&views::clip_title(&clip), 100));
-        }
-        if s.flash_icon {
-            self.draw_icon(true);
-            // SAFETY: the selector exists and takes one object argument.
-            unsafe { self.performSelector_withObject_afterDelay(sel!(unflash:), None, 0.35) };
         }
     }
 
@@ -1229,7 +1256,7 @@ impl App {
     }
 
     pub fn queue_changed(&self) {
-        self.draw_icon(false);
+        self.draw_icon();
         self.with_panel(Panel::update_footer);
         if self.ivars().queue.left() == 0 {
             // SAFETY: the selector exists and takes one object argument.
@@ -1324,8 +1351,9 @@ impl App {
             strings::remember(choice);
         }
         strings::speak(choice);
-        self.draw_icon(false);
+        self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        old.leave();
         let new = Prefs::new(self.mtm());
         new.replace(&old);
         *self.ivars().prefs.borrow_mut() = Some(new);
@@ -1334,6 +1362,10 @@ impl App {
         self.set_hotkey_enabled(true);
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    pub fn settings_page(&self) -> &Cell<isize> {
+        &self.ivars().settings_page
     }
 
     pub fn settings_closed(&self) {
@@ -1384,7 +1416,7 @@ impl App {
         self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
-        self.draw_icon(false);
+        self.draw_icon();
         self.with_panel(Panel::update_footer);
     }
 
@@ -1428,20 +1460,23 @@ impl App {
 
     // MARK: Menu bar
 
-    fn draw_icon(&self, active: bool) {
+    /// What the icon says now.
+    pub fn icon(&self) -> MenuIcon {
+        // Nobody tells yet when a copy could not be saved.
+        MenuIcon::of(self.paused(), false, self.ivars().copied.get())
+    }
+
+    fn draw_icon(&self) {
         if let Some(b) = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())) {
-            b.setImage(Some(&views::menu_icon(active)));
-            // How many clips are still to be pasted, next to the icon.
+            b.setImage(Some(&views::menu_icon(self.icon())));
             let left = self.ivars().queue.left();
-            b.setTitle(&NSString::from_str(&if left > 0 { left.to_string() } else { String::new() }));
+            b.setTitle(&NSString::from_str(&views::menu_number(left, self.ivars().queue.begun())));
             b.setImagePosition(if left > 0 {
                 NSCellImagePosition::ImageLeading
             } else {
                 NSCellImagePosition::ImageOnly
             });
-            let paused = self.paused_text();
-            b.setAppearsDisabled(paused.is_some());
-            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), paused];
+            let lines = [Some("Copylatch".to_string()), self.still_to_paste(), self.paused_text()];
             let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
             b.setToolTip(Some(&NSString::from_str(&tip)));
             // Otherwise VoiceOver would only read the number.
@@ -1682,4 +1717,15 @@ pub fn ask_for_notifications() {
     let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
     UNUserNotificationCenter::currentNotificationCenter()
         .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_do_not_wait_for_a_clock_moved_back() {
+        assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
+        assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
 }

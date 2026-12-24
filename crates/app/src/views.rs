@@ -14,10 +14,10 @@ use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
     NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration,
-    NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem,
-    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
-    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling,
+    NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu,
+    NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField,
+    NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -142,13 +142,79 @@ fn drawn(size: NSSize, draw: impl Fn(NSRect) + 'static) -> Retained<NSImage> {
     NSImage::imageWithSize_flipped_drawingHandler(size, false, &block)
 }
 
-/// A carabiner, like the app icon. Its gate swings open for a moment after each copy.
-pub fn menu_icon(active: bool) -> Retained<NSImage> {
+/// What the menu bar icon says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuIcon {
+    Rest,
+    /// For a moment after each copy.
+    Copied,
+    Paused,
+    /// The last copy could not be saved.
+    NotSaved,
+}
+
+impl MenuIcon {
+    /// Several can be true at once. A pause comes first: meanwhile nothing is saved anyway.
+    pub fn of(paused: bool, not_saved: bool, copied: bool) -> MenuIcon {
+        match (paused, not_saved, copied) {
+            (true, ..) => MenuIcon::Paused,
+            (_, true, _) => MenuIcon::NotSaved,
+            (.., true) => MenuIcon::Copied,
+            _ => MenuIcon::Rest,
+        }
+    }
+}
+
+/// How many clips are still to be pasted, next to the icon. As wide as the number it
+/// began with, or every icon on its left would move when a digit goes.
+pub fn menu_number(left: usize, begun: usize) -> String {
+    let digits = begun.to_string().len();
+    // U+2007 is a space as wide as a digit.
+    if left > 0 { format!("{left:\u{2007}>digits$}") } else { String::new() }
+}
+
+/// The one of the menu bar, with digits that are all as wide.
+pub fn menu_number_font() -> Retained<NSFont> {
+    // SAFETY: a constant of AppKit.
+    NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::menuBarFontOfSize(0.0).pointSize(), unsafe {
+        NSFontWeightRegular
+    })
+}
+
+/// A carabiner, like the app icon. After a copy its gate is open and there is something
+/// inside. In a pause two bars take a corner of it. A warning is a triangle.
+/// The edges of the bars fall on whole points, so they are sharp on any screen.
+pub fn menu_icon(state: MenuIcon) -> Retained<NSImage> {
     /// Clockwise lean of the whole drawing, in degrees like every angle here.
     const TILT: f64 = 35.0;
     /// Lean of the straight sides, which touch a wide end and a narrow one.
     const SIDE: f64 = 9.6;
-    let image = drawn(NSSize::new(18.0, 18.0), move |_| {
+    let bar = |x, y, height| NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(x, y, 2.0, height), 0.5, 0.5);
+    let image = drawn(NSSize::new(18.0, 18.0), move |all| {
+        NSColor::blackColor().set();
+        let p = NSBezierPath::bezierPath();
+        p.setLineWidth(1.6);
+        p.setLineCapStyle(NSLineCapStyle::Round);
+        p.setLineJoinStyle(NSLineJoinStyle::Round);
+        if state == MenuIcon::NotSaved {
+            p.moveToPoint(NSPoint::new(9.0, 16.0));
+            p.lineToPoint(NSPoint::new(1.8, 2.0));
+            p.lineToPoint(NSPoint::new(16.2, 2.0));
+            p.closePath();
+            p.stroke();
+            bar(8.0, 7.0, 4.0).fill();
+            bar(8.0, 4.0, 2.0).fill();
+            return;
+        }
+        if state == MenuIcon::Paused {
+            bar(11.0, 0.0, 7.0).fill();
+            bar(14.0, 0.0, 7.0).fill();
+            // The ring stays out of their corner.
+            let outside = NSBezierPath::bezierPathWithRect(all);
+            outside.appendBezierPathWithRect(rect(9.0, 0.0, 9.0, 8.0));
+            outside.setWindingRule(NSWindingRule::EvenOdd);
+            outside.addClip();
+        }
         let from = |p: NSPoint, length: f64, angle: f64| {
             let a = (angle - TILT).to_radians();
             NSPoint::new(p.x + length * a.cos(), p.y + length * a.sin())
@@ -156,20 +222,31 @@ pub fn menu_icon(active: bool) -> Retained<NSImage> {
         let center = NSPoint::new(9.0, 9.0);
         let (wide, narrow) = (from(center, 2.75, 90.0), from(center, 3.85, 270.0));
         let (right, left) = (-SIDE - TILT, 180.0 + SIDE - TILT);
-        let p = NSBezierPath::bezierPath();
-        p.setLineWidth(1.6);
-        p.setLineCapStyle(NSLineCapStyle::Round);
-        p.setLineJoinStyle(NSLineJoinStyle::Round);
         p.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(wide, 4.1, right, left);
         p.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(narrow, 3.0, left, right + 360.0);
+        let copied = state == MenuIcon::Copied;
+        if copied {
+            NSColor::colorWithWhite_alpha(0.0, 0.4).set();
+            p.fill();
+            NSColor::blackColor().set();
+        }
         let hinge = from(narrow, 3.0, -SIDE);
-        let (length, swing) = if active { (3.7, 32.0) } else { (4.0, 0.0) };
+        let (length, swing) = if copied { (3.7, 32.0) } else { (4.0, 0.0) };
         p.lineToPoint(from(hinge, length, 90.0 - SIDE + swing));
-        NSColor::blackColor().set();
         p.stroke();
     });
     image.setTemplate(true);
     image
+}
+
+/// A border inside the edges of a view, which has a layer already.
+pub fn outline(view: &NSView, color: &NSColor, width: f64) {
+    let Some(layer) = view.layer() else { return };
+    // SAFETY: two properties of CALayer, with their types.
+    unsafe {
+        let _: () = msg_send![&*layer, setBorderColor: &*color.CGColor()];
+        let _: () = msg_send![&*layer, setBorderWidth: width];
+    }
 }
 
 /// Colors a view without drawing in it.
@@ -619,6 +696,9 @@ pub enum Front {
     /// The name of a symbol, for a clip without an icon.
     Symbol(&'static str),
     Picture(Retained<NSImage>),
+    /// A whole picture, with nothing behind it. The size of the view decides how round its
+    /// corners are.
+    Preview(Retained<NSImage>),
     /// Red, green, blue and how opaque it is.
     Color([u8; 4]),
 }
@@ -663,6 +743,18 @@ define_class!(
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
 
+        /// A picture that grows gets rounder, and the layer is not updated for that.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the same method of the superclass, and a property of CALayer.
+            unsafe {
+                let _: () = msg_send![super(self), setFrameSize: size];
+                if let Some(layer) = self.layer() {
+                    let _: () = msg_send![&*layer, setCornerRadius: self.radius()];
+                }
+            }
+        }
+
         /// All of it belongs to the layer: the color behind, the picture and a thin edge.
         /// Without that, white would be lost on a light panel, black on a dark one, and any
         /// color on a selection like it.
@@ -689,11 +781,12 @@ define_class!(
                         (None, color, shade(1.0, 0.3, 0.45))
                     }
                     Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
+                    Front::Preview(picture) => (Some(picture.clone()), NSColor::clearColor(), shade(0.35, 0.12, 0.2)),
                     Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
                     // It is somewhere else, and the tile is hidden.
                     Front::Icon(_) => return,
                 };
-                fill(self, Some(&back), v.radius);
+                fill(self, Some(&back), self.radius());
                 let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
                 // SAFETY: properties of CALayer, with their types. The contents can be an
                 // image of AppKit.
@@ -723,6 +816,13 @@ impl Tile {
             }
         }
         this
+    }
+
+    /// Less round for a small picture: an icon would become a circle, and a strip a pill.
+    fn radius(&self) -> f64 {
+        let (size, most) = (self.frame().size, self.ivars().radius);
+        let whole = matches!(&*self.ivars().front.borrow(), Front::Preview(_));
+        if whole { (size.width.min(size.height) / 8.0).min(most) } else { most }
     }
 
     pub fn show(&self, front: Front) {
@@ -1267,6 +1367,14 @@ pub fn install_main_menu(mtm: MainThreadMarker) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_says_one_thing() {
+        assert_eq!(MenuIcon::of(true, true, true), MenuIcon::Paused);
+        assert_eq!(MenuIcon::of(false, true, true), MenuIcon::NotSaved);
+        assert_eq!(MenuIcon::of(false, false, true), MenuIcon::Copied);
+        assert_eq!(MenuIcon::of(false, false, false), MenuIcon::Rest);
+    }
 
     #[test]
     fn a_picture_fills_its_tile() {

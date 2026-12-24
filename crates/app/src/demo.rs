@@ -199,7 +199,7 @@ fn menu_bar(mtm: MainThreadMarker, on: &NSView) {
     let icons = [
         views::symbol("battery.100percent", "").map(|i| (i, 24.0)),
         views::symbol("wifi", "").map(|i| (i, 18.0)),
-        Some((views::menu_icon(false), 18.0)),
+        Some((views::menu_icon(views::MenuIcon::Rest), 18.0)),
     ];
     let mut x = STAGE.width - 136.0;
     for (image, width) in icons.into_iter().flatten() {
