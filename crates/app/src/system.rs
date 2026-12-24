@@ -312,7 +312,8 @@ mod tests {
         assert_eq!(key(18, "!", true), "!");
         // What a keyboard types wins over where the key is.
         assert_eq!([key(18, "1", false), key(25, "4", false)], ["1", "4"]);
-        assert!(key(35, "з", false).is_ascii());
+        // Letters are left to the self-tests: macOS aborts when two threads ask for
+        // the keyboard layout at once, and the test below already does.
     }
 
     #[test]
