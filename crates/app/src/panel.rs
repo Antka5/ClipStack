@@ -5,7 +5,7 @@ use crate::app::app;
 use crate::preview::{MAX_ROOM, Preview};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, HEADER_HEIGHT, HoverTable, ROW_HEIGHT, rect};
+use crate::views::{self, ClipCell, ClipRow, HEADER_HEIGHT, HoverTable, IconButton, ROW_HEIGHT, rect};
 use clipstack_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -183,9 +183,9 @@ pub struct Ivars {
     search: Retained<NSSearchField>,
     empty: Retained<NSTextField>,
     hint: Retained<NSTextField>,
-    pause: OnceCell<Retained<NSButton>>,
+    pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
-    reset: OnceCell<Retained<NSButton>>,
+    reset: OnceCell<Retained<IconButton>>,
     chips: RefCell<Vec<Retained<NSButton>>>,
     entries: RefCell<Vec<Entry>>,
     filter: Cell<usize>,
@@ -515,8 +515,8 @@ impl Panel {
         let gear = views::icon_button(mtm, "gearshape", tr().settings, self, sel!(openSettings:));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
         let reset = views::icon_button(mtm, "arrow.counterclockwise", tr().reset_panel, self, sel!(resetPanel:));
-        for (b, from_right) in [(&gear, 36.0), (&pause, 62.0), (&reset, 88.0)] {
-            b.setFrame(rect(WIDTH - from_right, 8.0, 22.0, 22.0));
+        for (b, from_right) in [(&gear, 34.0), (&pause, 62.0), (&reset, 90.0)] {
+            b.setFrame(rect(WIDTH - from_right, 6.0, 26.0, 26.0));
             b.setAutoresizingMask(Follow::ViewMinXMargin);
             page.addSubview(b);
         }
@@ -703,6 +703,7 @@ impl Panel {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
             b.setImage(views::symbol(name, tip).as_deref());
             b.setToolTip(Some(&NSString::from_str(tip)));
+            b.set_active(paused);
         }
     }
 
@@ -1079,8 +1080,15 @@ impl Panel {
 
     /// Nothing when there is nothing to undo.
     #[cfg(feature = "self-test")]
-    pub fn reset_button(&self) -> Option<Retained<NSButton>> {
+    pub fn reset_button(&self) -> Option<Retained<IconButton>> {
         self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
+    }
+
+    /// The buttons in the footer, from the right.
+    #[cfg(feature = "self-test")]
+    pub fn footer_buttons(&self) -> Vec<Retained<IconButton>> {
+        let page = self.ivars().window.contentView().expect("contents");
+        page.subviews().iter().filter_map(|v| v.downcast::<IconButton>().ok()).collect()
     }
 
     /// Whether the last change to the window has been taken in.

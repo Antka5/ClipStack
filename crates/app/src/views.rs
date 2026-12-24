@@ -6,19 +6,21 @@ use crate::system;
 use block2::{RcBlock, StackBlock};
 use clipstack_core::{Clip, Kind, text};
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, Sel};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSAutoresizingMaskOptions,
-    NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont,
-    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSLineCapStyle,
-    NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField,
-    NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
+    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont,
+    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
+    NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView,
+    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSObjectProtocol, NSPoint, NSRect,
     NSSize, NSString, ns_string,
 };
+use std::cell::Cell;
 use std::ptr::NonNull;
 
 pub const ROW_HEIGHT: f64 = 44.0;
@@ -68,6 +70,18 @@ pub fn menu_icon(active: bool) -> Retained<NSImage> {
     image
 }
 
+/// Colors a view without drawing in it.
+pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
+    view.setWantsLayer(true);
+    let Some(layer) = view.layer() else { return };
+    let color = color.map(NSColor::CGColor);
+    // SAFETY: two properties of CALayer, with their types.
+    unsafe {
+        let _: () = msg_send![&*layer, setBackgroundColor: color.as_deref()];
+        let _: () = msg_send![&*layer, setCornerRadius: radius];
+    }
+}
+
 /// Stretchable mask giving a translucent window round corners.
 pub fn corner_mask(radius: f64) -> Retained<NSImage> {
     let side = radius * 2.0 + 1.0;
@@ -111,14 +125,20 @@ pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
 /// Secondary text for use directly on glass. There the system color is blended
 /// with the background and nearly disappears in dark mode.
 pub fn soft_text() -> Retained<NSColor> {
-    let pick = RcBlock::new(|look: NonNull<NSAppearance>| -> NonNull<NSColor> {
+    ink(0.65, 0.65)
+}
+
+/// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
+fn ink(light: f64, dark: f64) -> Retained<NSColor> {
+    let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
         // SAFETY: AppKit passes a valid appearance, and the constants are its own.
-        let dark = unsafe {
+        let is_dark = unsafe {
             let names = NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]);
             let best = look.as_ref().bestMatchFromAppearancesWithNames(&names);
             best.is_some_and(|n| &*n == NSAppearanceNameDarkAqua)
         };
-        let color = NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, 0.65);
+        let color =
+            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) };
         NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
     });
     // SAFETY: the block returns an autoreleased color, as documented.
@@ -131,22 +151,6 @@ pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Reta
     l.setTextColor(Some(color));
     l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     l
-}
-
-pub fn icon_button(
-    mtm: MainThreadMarker,
-    name: &str,
-    tip: &str,
-    target: &objc2::runtime::AnyObject,
-    action: Sel,
-) -> Retained<NSButton> {
-    let image = symbol(name, tip).unwrap_or_default();
-    // SAFETY: callers pass an action their target implements.
-    let b = unsafe { NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm) };
-    b.setBordered(false);
-    b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
-    b.setToolTip(Some(&NSString::from_str(tip)));
-    b
 }
 
 fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) -> String {
@@ -208,6 +212,172 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     }
     parts.push(when(c.last_at, now));
     parts.join(" · ")
+}
+
+// MARK: Icon buttons
+
+/// Seconds. Coming is quicker than going, and a press shows at once.
+const FADE_IN: f64 = 0.12;
+const FADE_OUT: f64 = 0.2;
+
+define_class!(
+    // SAFETY: NSButtonCell may be subclassed and IconCell has no Drop.
+    #[unsafe(super(NSButtonCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackIconCell"]
+    struct IconCell;
+
+    impl IconCell {
+        /// The only place that hears of a press, also when the mouse leaves the
+        /// button while it is down, or comes back.
+        #[unsafe(method(highlight:withFrame:inView:))]
+        fn highlight(&self, on: bool, frame: NSRect, view: &NSView) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), highlight: on, withFrame: frame, inView: view] };
+            if let Some(b) = view.downcast_ref::<IconButton>() {
+                b.restyle(if on { 0.0 } else { FADE_OUT });
+            }
+        }
+    }
+);
+
+pub struct IconIvars {
+    hovered: Cell<bool>,
+    /// What it stands for is on, like the pause.
+    active: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSButton may be subclassed and IconButton has no Drop.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ClipStackIconButton"]
+    #[ivars = IconIvars]
+    pub struct IconButton;
+
+    unsafe impl NSObjectProtocol for IconButton {}
+
+    impl IconButton {
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> Option<&'static AnyClass> { Some(IconCell::class()) }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _: &NSEvent) { self.hover(true) }
+
+        /// A panel that opens under the pointer hears of no one entering.
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _: &NSEvent) { self.hover(true) }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) { self.hover(false) }
+
+        /// Nor does a button that goes away under it hear of an exit, or of the end
+        /// of the press that sent it away.
+        #[unsafe(method(viewDidHide))]
+        fn did_hide(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidHide] };
+            self.ivars().hovered.set(false);
+            self.restyle(0.0);
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.restyle(0.0);
+        }
+    }
+);
+
+impl IconButton {
+    fn hover(&self, on: bool) {
+        if self.ivars().hovered.replace(on) != on {
+            self.restyle(if on { FADE_IN } else { FADE_OUT });
+        }
+    }
+
+    pub fn set_active(&self, on: bool) {
+        self.ivars().active.set(on);
+        // On glass, white has to be stronger than black to stand out as much.
+        let color = if on { NSColor::controlAccentColor() } else { ink(0.9, 1.0) };
+        self.setContentTintColor(Some(&color));
+        self.restyle(0.0);
+    }
+
+    /// The background is the color of the layer, as in the list. The icon keeps
+    /// its color: it is the whole button that is less opaque at rest, so both fade
+    /// together.
+    fn restyle(&self, seconds: f64) {
+        let v = self.ivars();
+        let (pressed, hovered) = (self.isHighlighted() && !self.isHidden(), v.hovered.get());
+        let back = if pressed {
+            0.2
+        } else if hovered {
+            0.1
+        } else {
+            0.0
+        };
+        let opacity = if pressed || hovered || v.active.get() { 1.0 } else { 0.85 };
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let seconds = if still { 0.0 } else { seconds };
+        if let Some(layer) = self.layer().filter(|_| seconds == 0.0) {
+            // SAFETY: stops the fades under way, or they would go on over the new look.
+            let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
+        }
+        NSAnimationContext::beginGrouping();
+        let context = NSAnimationContext::currentContext();
+        context.setDuration(seconds);
+        context.setAllowsImplicitAnimation(seconds > 0.0);
+        let paint = StackBlock::new(|| fill(self, Some(&ink(back, back)), 7.0));
+        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+        self.setAlphaValue(opacity);
+        NSAnimationContext::endGrouping();
+    }
+}
+
+/// An icon with no border, which lights up under the mouse.
+pub fn icon_button(
+    mtm: MainThreadMarker,
+    name: &str,
+    tip: &str,
+    target: &AnyObject,
+    action: Sel,
+) -> Retained<IconButton> {
+    let this = IconButton::alloc(mtm).set_ivars(IconIvars { hovered: Cell::new(false), active: Cell::new(false) });
+    // SAFETY: NSView's designated initializer.
+    let b: Retained<IconButton> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 26.0, 26.0)] };
+    b.setButtonType(NSButtonType::MomentaryPushIn);
+    b.setBordered(false);
+    b.setImagePosition(NSCellImagePosition::ImageOnly);
+    // SAFETY: AppKit font weight constant.
+    let weight = unsafe { NSFontWeightMedium };
+    b.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, weight)));
+    b.setImage(symbol(name, tip).as_deref());
+    b.setToolTip(Some(&NSString::from_str(tip)));
+    // SAFETY: callers pass an action their target implements.
+    unsafe {
+        b.setTarget(Some(target));
+        b.setAction(Some(action));
+    }
+    // Always, because the panel never makes the app active.
+    let options = NSTrackingAreaOptions::MouseEnteredAndExited
+        | NSTrackingAreaOptions::MouseMoved
+        | NSTrackingAreaOptions::ActiveAlways
+        | NSTrackingAreaOptions::InVisibleRect;
+    // SAFETY: the owner is this button, which owns the area.
+    let area = unsafe {
+        NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            rect(0.0, 0.0, 0.0, 0.0),
+            options,
+            Some(&b),
+            None,
+        )
+    };
+    b.addTrackingArea(&area);
+    b.set_active(false);
+    b
 }
 
 // MARK: List
