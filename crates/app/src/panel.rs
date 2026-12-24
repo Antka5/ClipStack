@@ -151,6 +151,30 @@ fn place(entries: &[Entry], id: i64, row: usize, on: bool) -> Option<(usize, i64
     }
 }
 
+/// Where the shortcut starts from when it is pressed again: the last copy, unless it
+/// is still on the pasteboard, where ⌘V already finds it. Pinned clips are above it
+/// but are not copies to go back to, so they come last.
+fn start(entries: &[Entry], current: Option<i64>) -> Option<usize> {
+    let recent = entries.iter().position(|e| matches!(e, Entry::Header(s) if *s != Section::Pinned)).unwrap_or(0);
+    let around = || (recent..entries.len()).chain(0..recent);
+    let other = |i: &usize| matches!(entries[*i], Entry::Clip { id, .. } if Some(id) != current);
+    around().find(other).or_else(|| around().find(|i| matches!(entries[*i], Entry::Clip { .. })))
+}
+
+/// The shortcut that opened the panel, until all of its modifiers are let go.
+#[derive(Clone, Copy)]
+struct Held {
+    key: u16,
+    modifiers: NSEventModifierFlags,
+    /// It was pressed again, so letting go uses the selected clip. Any other key or
+    /// click takes this back, except for those that move the selection.
+    choosing: bool,
+    /// They were already up at the last look at the keyboard.
+    up: bool,
+}
+
+/// Seconds between two looks at the keyboard while the shortcut is held.
+const LOOK_AFTER: f64 = 0.05;
 /// Seconds that the selection rests on a clip before its preview comes.
 const REST: f64 = 0.12;
 /// Seconds that a picture stays large without the mouse, which may only be on its
@@ -248,7 +272,13 @@ define_class!(
 
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
-            if event.r#type() == NSEventType::KeyDown && app().with_panel(|p| p.key(event)) == Some(true) {
+            let done = app().with_panel(|p| match event.r#type() {
+                NSEventType::KeyDown => p.key(event),
+                NSEventType::FlagsChanged => p.modifiers(event.modifierFlags()),
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown => p.stop_choosing(),
+                _ => false,
+            });
+            if done == Some(true) {
                 return;
             }
             // SAFETY: same signature as the overridden method.
@@ -303,6 +333,7 @@ pub struct Ivars {
     pointed: Cell<Option<i64>>,
     /// Where the mouse was when it stopped counting, for example at the last key.
     resting: Cell<NSPoint>,
+    held: Cell<Option<Held>>,
     /// The clips chosen to be used together, in that order. Empty as long as the only
     /// selected one follows the mouse and the arrows.
     chosen: RefCell<Vec<i64>>,
@@ -470,7 +501,7 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
-                let plain = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Shift);
+                let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
                 app().use_clip(id, plain, true);
             }
         }
@@ -496,6 +527,9 @@ define_class!(
                 p.grow(screen.is_none());
             }
         }
+
+        #[unsafe(method(lookAtKeyboard:))]
+        fn look_at_keyboard(&self, _: Option<&AnyObject>) { self.look(system::modifiers_down()) }
 
         // The mouse over the preview.
         #[unsafe(method(mouseEntered:))]
@@ -652,6 +686,7 @@ impl Panel {
             resting: Cell::default(),
             chosen: RefCell::default(),
             asked: Cell::new(false),
+            held: Cell::new(None),
             also_dragged: RefCell::default(),
             in_hand: Cell::new(None),
             // For the self-tests, a corner of the main screen.
@@ -1211,6 +1246,7 @@ impl Panel {
     /// other clicks, which are not for this.
     pub fn pick(&self, row: NSInteger, flags: NSEventModifierFlags) -> bool {
         let clip = self.entry(row).and_then(|e| e.clip());
+        let flags = self.not_held(flags);
         let picks = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Control);
         let Some(id) = clip.filter(|_| picks) else { return false };
         self.stop_naming(true);
@@ -1441,6 +1477,10 @@ impl Panel {
     }
 
     pub fn point_at_row(&self, row: NSInteger) {
+        // The mouse only has to be bumped, and letting go would use another clip.
+        if self.ivars().held.get().is_some_and(|h| h.choosing) {
+            return;
+        }
         let clip = match self.entry(row) {
             Some(Entry::Clip { id, .. }) => Some(id),
             _ => None,
@@ -1567,11 +1607,95 @@ impl Panel {
         }
     }
 
+    // MARK: Shortcut held down
+
+    /// The shortcut has just opened the panel, and its modifiers are still down.
+    pub fn hold(&self, key: u16, modifiers: NSEventModifierFlags) {
+        self.ivars().held.set(Some(Held { key, modifiers, choosing: false, up: false }));
+        self.look_later();
+    }
+
+    fn look_later(&self) {
+        if app().live() {
+            self.soon(sel!(lookAtKeyboard:), LOOK_AFTER);
+        }
+    }
+
+    /// The shortcut again. True if it was still held and moved down the list.
+    pub fn press_again(&self) -> bool {
+        let v = self.ivars();
+        let Some(held) = v.held.get() else { return false };
+        v.held.set(Some(Held { choosing: true, ..held }));
+        if self.selected().is_some() {
+            self.step(1);
+            return true;
+        }
+        self.ignore_mouse();
+        let row = start(&v.entries.borrow(), app().on_pasteboard());
+        if let Some(row) = row {
+            self.select(row as NSInteger);
+        }
+        true
+    }
+
+    /// Letting go of the shortcut will only leave the panel open. Never consumes the
+    /// event.
+    fn stop_choosing(&self) -> bool {
+        let held = &self.ivars().held;
+        held.set(held.get().map(|h| Held { choosing: false, ..h }));
+        false
+    }
+
+    /// Some modifiers were pressed or let go, and these are still down. True if that
+    /// used a clip.
+    ///
+    /// It waits for all those of the shortcut: nobody lets go of two keys at once, and
+    /// whoever lifts only one can still go on.
+    pub fn modifiers(&self, down: NSEventModifierFlags) -> bool {
+        let held = &self.ivars().held;
+        let Some(before) = held.get().filter(|h| !down.intersects(h.modifiers)) else { return false };
+        held.set(None);
+        let clip = self.selected().filter(|_| before.choosing);
+        if let Some(id) = clip {
+            app().use_clip(id, false, true);
+        }
+        clip.is_some()
+    }
+
+    /// Whoever is quick lets go before the panel has the keyboard, and then nobody
+    /// tells it. So it also looks by itself, until the modifiers are up. That counts
+    /// the second time: the news may be on its way, behind another press.
+    pub fn look(&self, down: NSEventModifierFlags) {
+        let held = &self.ivars().held;
+        let Some(before) = held.get() else { return };
+        let up = !down.intersects(before.modifiers);
+        if up && before.up {
+            self.modifiers(down);
+            return;
+        }
+        held.set(Some(Held { up, ..before }));
+        self.look_later();
+    }
+
+    /// Without the modifiers that are only down because of the shortcut.
+    fn not_held(&self, flags: NSEventModifierFlags) -> NSEventModifierFlags {
+        flags.difference(self.ivars().held.get().map_or(NSEventModifierFlags::empty(), |h| h.modifiers))
+    }
+
     // MARK: Keyboard
 
     /// Handles a key before the search field sees it. True when consumed.
     pub fn key(&self, event: &NSEvent) -> bool {
         let v = self.ivars();
+        let code = event.keyCode();
+        // A key without the modifiers: they were let go, and nobody said so.
+        let held = v.held.get().filter(|h| event.modifierFlags().intersects(h.modifiers));
+        // The key of the shortcut repeats while it is down, and counts once.
+        if held.is_some_and(|h| h.key == code) && event.isARepeat() {
+            return true;
+        }
+        v.held.set(held);
+        self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
         let editor = editor(name.as_deref().unwrap_or(&v.search));
         // Never interfere with accents and Asian input methods while composing.
@@ -1584,7 +1708,11 @@ impl Panel {
         if name.is_some() {
             return self.naming_key(event, editor.as_deref());
         }
-        let flags = event.modifierFlags();
+        let moves = matches!(code, 116 | 121 | 125 | 126);
+        // Shift and Command change what these do, but not when they are down for the
+        // shortcut.
+        let plain = moves || matches!(code, 36 | 48 | 76);
+        let flags = if plain { self.not_held(event.modifierFlags()) } else { event.modifierFlags() };
         let command = flags.contains(NSEventModifierFlags::Command);
         let shift = flags.contains(NSEventModifierFlags::Shift);
         let control = flags.contains(NSEventModifierFlags::Control);
@@ -1592,7 +1720,7 @@ impl Panel {
         let page = 8;
         if v.asked.get() {
             // Kept down, the same keys repeat, which is not a second request.
-            if command && event.keyCode() == 51 {
+            if command && code == 51 {
                 if !event.isARepeat() {
                     self.delete();
                 }
@@ -1601,11 +1729,11 @@ impl Panel {
             // Any other key is a change of mind, and Escape is nothing more than that.
             v.asked.set(false);
             self.schedule_preview(0.0);
-            if event.keyCode() == 53 {
+            if code == 53 {
                 return true;
             }
         }
-        match event.keyCode() {
+        match code {
             126 if command && option => self.nudge(-1),
             125 if command && option => self.nudge(1),
             126 if command => self.select_first(),
@@ -1619,9 +1747,10 @@ impl Panel {
             36 | 76 if option => self.choose(|ids| app().use_in_turn(ids, shift, !command)),
             36 | 76 => self.choose(|ids| app().use_clips(ids, shift, !command)),
             53 => {
-                if !v.chosen.borrow().is_empty() {
+                let chosen = !v.chosen.borrow().is_empty();
+                if held.is_none() && chosen {
                     self.select_none();
-                } else if v.search.stringValue().is_empty() {
+                } else if held.is_some() || v.search.stringValue().is_empty() {
                     app().close_panel();
                 } else {
                     v.search.setStringValue(ns_string!(""));
@@ -1630,8 +1759,18 @@ impl Panel {
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
             51 if command => self.delete(),
-            _ if command || control => return self.shortcut(&letter(event), command, editor.as_deref()),
+            _ if command || control => {
+                let done = self.shortcut(&letter(event), command, editor.as_deref());
+                // Control-N and Control-P move too.
+                if done && !command {
+                    v.held.set(held);
+                }
+                return done;
+            }
             _ => return false,
+        }
+        if moves {
+            v.held.set(held);
         }
         true
     }
@@ -2134,6 +2273,22 @@ mod tests {
         assert_eq!(pinned(&list[4..]), 0..0);
         assert_eq!(place(&list[4..], 4, 2, false), None, "with nothing pinned");
         assert_eq!(place(&[], 1, 0, false), None);
+    }
+
+    #[test]
+    fn the_shortcut_starts_from_the_copy_before() {
+        let (pinned, today, older) =
+            (Entry::Header(Section::Pinned), Entry::Header(Section::Today), Entry::Header(Section::Older));
+        let c = |id| Entry::Clip { id, nth: 1 };
+        let list = [pinned, c(1), c(2), today, c(3), c(4), older, c(5)];
+        assert_eq!(start(&list, Some(3)), Some(5), "the last copy is on the pasteboard");
+        assert_eq!(start(&list, None), Some(4), "something else is");
+        assert_eq!(start(&list, Some(2)), Some(4), "a pinned one is");
+        assert_eq!(start(&[today, c(3), older, c(5)], Some(3)), Some(3), "past a title");
+        assert_eq!(start(&list[..5], Some(3)), Some(1), "only pinned clips are left");
+        assert_eq!(start(&list[..3], Some(1)), Some(2), "there are no others");
+        assert_eq!(start(&[today, c(3)], Some(3)), Some(1), "it is the only one");
+        assert_eq!(start(&[], None), None);
     }
 
     #[test]
