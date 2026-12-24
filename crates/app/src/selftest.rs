@@ -3232,6 +3232,14 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     });
     press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
     check!("escape clears all of it", (typed(), count()) == (String::new(), Some(5)));
+    // From the calendar while a name is being written: the keyboard goes back to the search.
+    app().with_panel(|p| p.select_first());
+    press(mtm, 15, "r", NSEventModifierFlags::Command);
+    let naming = name_field().is_some();
+    choose(5);
+    let back = name_field().is_none() && search.currentEditor().is_some();
+    check!("also in place of a name, another day is there to type over", naming && back && caret() == (before, day));
+    press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
     // The panel knows the order of day and month in the region of the Mac.
     app().with_panel(|p| p.type_text(&format!("date:{}", views::short_day(noon(60)))));
     check!("a date can be typed too", count() == Some(1));

@@ -2153,11 +2153,12 @@ impl Panel {
         };
         let typed = format!("{} ", Query::redated(&search.stringValue().to_string(), &date));
         search.setStringValue(&NSString::from_str(&typed));
+        // Before the selection: it brings the keyboard back from a name being written.
+        self.search();
         if let Some(e) = search.currentEditor() {
             let until = if selected > 0 { &date } else { &typed };
             e.setSelectedRange(NSRange::new(until.encode_utf16().count() - selected, selected));
         }
-        self.search();
     }
 
     /// What can be done with the clip in a row.
