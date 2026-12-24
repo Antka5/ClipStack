@@ -1850,9 +1850,12 @@ fn giving_back(mtm: MainThreadMarker) {
     let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.finder"));
     let finder = finder.firstObject().expect("Finder is open");
     crate::share::give_back(mtm, Some(&finder));
-    let behind = wait(mtm, &|| front().is_some_and(|f| f != ours));
+    // macOS says who is in front a little before the app itself knows, and an app that
+    // does not know has nothing to give back. Nobody answers a question that fast.
+    let active = || NSApplication::sharedApplication(mtm).isActive();
+    let behind = wait(mtm, &|| front().is_some_and(|f| f != ours) && !active());
     let before = front();
-    let asked = crate::app::in_front_while(mtm, || wait(mtm, &|| front() == Some(ours)));
+    let asked = crate::app::in_front_while(mtm, || wait(mtm, &|| front() == Some(ours) && active()));
     check!("a question comes to the front", behind && asked);
     check!("and then the app in use has the keyboard back", wait(mtm, &|| front() == before));
 }
