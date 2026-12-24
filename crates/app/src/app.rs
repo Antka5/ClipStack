@@ -368,30 +368,27 @@ impl App {
 
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
-        if check("cannot store a clip", stored).is_none() {
-            return;
-        }
-        self.signal(capture, kind);
+        let Some(stored) = check("cannot store a clip", stored) else { return };
+        self.signal(stored.id);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
             p.reload();
         }
     }
 
-    /// Tells the user a copy was kept, in the ways they chose.
-    fn signal(&self, capture: &Capture, kind: Kind) {
-        if !self.ivars().live {
-            return;
-        }
+    /// Tells the user a clip was copied, in the ways they chose. It may be new, or
+    /// an old one taken from the panel.
+    fn signal(&self, id: i64) {
         let s = self.ivars().settings.borrow();
         if s.sound {
             self.play_sound();
         }
-        if s.notify {
-            let body = match kind {
-                Kind::Image => tr().image.to_string(),
-                _ => capture.title(kind),
-            };
-            notify(tr().copied, text::prefix(&body, 100));
+        if !self.ivars().live {
+            return;
+        }
+        if s.notify
+            && let Some(clip) = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten()
+        {
+            notify(tr().copied, text::prefix(&views::clip_title(&clip), 100));
         }
         if s.flash_icon {
             self.draw_icon(true);
@@ -493,9 +490,15 @@ impl App {
             return;
         }
         let reps = pasteboard::without_lost_file(reps);
-        v.seen.set(pasteboard::write(&v.board, &reps, plain));
+        let written = pasteboard::write(&v.board, &reps, plain);
+        // Our own copy is not a new one.
+        v.seen.set(v.board.changeCount());
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
         self.close_panel();
+        // The panel is gone either way: only a copy that worked is confirmed.
+        if written {
+            self.signal(id);
+        }
         if paste && v.settings.borrow().paste_directly {
             self.paste();
         }
