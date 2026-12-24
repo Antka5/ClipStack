@@ -7,8 +7,8 @@
 //! `--self-test --memory` measures memory with a thousand clips.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
-//! `--self-test --keys` presses real keys: the global shortcut, Return and the
-//! resulting Command-V. They go to a window of its own, and only while that
+//! `--self-test --keys` presses real keys: the global shortcut, also held down,
+//! Return and the resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
 //!
 //! Windows stay behind the desktop picture, except with `--keys` and `--demo`.
@@ -139,6 +139,7 @@ pub fn run(mtm: MainThreadMarker) {
         pointing(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
+        holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
         if let Some(shots) = shots {
@@ -234,10 +235,22 @@ fn titles(q: &str) -> Vec<String> {
 
 /// Presses a key in the panel, through the same path as the real keyboard.
 pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifierFlags) {
+    keyboard(mtm, NSEventType::KeyDown, code, chars, flags, false);
+}
+
+/// The same, for whatever else a keyboard says.
+fn keyboard(
+    mtm: MainThreadMarker,
+    kind: NSEventType,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) {
     let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
     let s = NSString::from_str(chars);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+        kind, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
     );
     if let Some(e) = event {
         autoreleasepool(|_| window.sendEvent(&e));
@@ -1480,6 +1493,223 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
+/// The shortcut held down, as with Command-Tab: pressed again it moves down the list,
+/// and letting go chooses.
+fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const C: u16 = 8;
+    let none = NSEventModifierFlags::empty();
+    let (command, shift) = (NSEventModifierFlags::Command, NSEventModifierFlags::Shift);
+    let both = command | shift;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    // What Carbon says of the shortcut, and then the panel of its modifiers.
+    let shortcut = |times: usize| (0..times).for_each(|_| app().press_shortcut());
+    let down = |flags| keyboard(mtm, NSEventType::FlagsChanged, 55, "", flags, false);
+    let left_open = || {
+        down(none);
+        is_open()
+    };
+    let start_again = || {
+        app().close_panel();
+        spin(mtm, 0.02);
+    };
+    let fresh = |paste_directly: bool| {
+        start_again();
+        app().store().clear().expect("cleared");
+        app().apply(Settings { paste_directly, ..Settings::default() });
+        (1..=5).for_each(|i| text(&format!("nota {i}")));
+    };
+
+    // Once, as always.
+    fresh(false);
+    shortcut(1);
+    check!("the shortcut opens the panel with nothing selected", is_open() && selected().is_none());
+    let count = board.changeCount();
+    check!("letting go leaves it there", left_open() && selected().is_none() && board.changeCount() == count);
+    shortcut(1);
+    check!("pressing it later closes it", !is_open());
+
+    // Again, without letting go.
+    shortcut(2);
+    check!("held and pressed again, it selects the copy before the last", is("nota 4"));
+    shortcut(1);
+    check!("and then the one before", is("nota 3"));
+    down(shift);
+    check!("one modifier still down is not letting go", is_open() && is("nota 3"));
+    let pastes = app().pastes();
+    down(none);
+    check!("letting go chooses", !is_open() && pasted().as_deref() == Some("nota 3") && app().pastes() == pastes);
+    shortcut(2);
+    check!("the clip in use is skipped", is("nota 5"));
+    down(none);
+    check!("so twice goes back and forth", pasted().as_deref() == Some("nota 5"));
+
+    // As Return, and not as Shift-Return.
+    let html = b"<b>ricca</b>";
+    fresh(true);
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"ricca"), (uti::HTML, html)]]);
+    text("dopo");
+    let rich = || board.dataForType(&NSString::from_str(uti::HTML)).is_some_and(|d| d.to_vec() == html);
+    let pastes = app().pastes();
+    shortcut(2);
+    down(shift);
+    down(none);
+    check!("it also pastes, if asked to, with the formatting", rich() && app().pastes() == pastes + 1);
+    text("ancora dopo");
+    shortcut(2);
+    press(mtm, 36, "\r", both);
+    check!("return while held is a plain return", !is_open() && rich() && app().pastes() == pastes + 2);
+
+    // Where it starts.
+    fresh(false);
+    let id = |title: &str| app().store().rows(&Query::parse(title), None).expect("rows")[0].id;
+    app().toggle_pin(id("nota 1"));
+    app().toggle_pin(id("nota 2"));
+    shortcut(2);
+    check!("pinned clips are not where it starts", is("nota 4"));
+    shortcut(2);
+    check!("they come after the last one", is("nota 1"));
+    start_again();
+    app().toggle_pin(id("nota 5"));
+    shortcut(2);
+    check!("the last copy may be pinned", is("nota 4"));
+    start_again();
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"hunter2"), ("org.nspasteboard.ConcealedType", b"")]]);
+    app().toggle_pin(id("nota 5"));
+    shortcut(2);
+    check!("after a copy that was not saved, it starts from the last clip", is("nota 5"));
+    ["nota 1", "nota 2"].iter().for_each(|t| app().toggle_pin(id(t)));
+
+    // A change of mind.
+    fresh(false);
+    let count = board.changeCount();
+    shortcut(3);
+    press(mtm, 53, "\u{1b}", both);
+    check!("escape closes it", !is_open());
+    shortcut(1);
+    app().with_panel(|p| p.type_text("nota"));
+    shortcut(1);
+    press(mtm, 53, "\u{1b}", both);
+    check!("also during a search", !is_open());
+    shortcut(2);
+    press(mtm, 35, "p", both);
+    check!(
+        "another key too, and it still does its own",
+        left_open() && app().store().clip(id("nota 4")).unwrap().unwrap().pinned
+    );
+    app().toggle_pin(id("nota 4"));
+    start_again();
+    shortcut(2);
+    press(mtm, 7, "x", none);
+    check!("and so does typing", left_open());
+    start_again();
+    shortcut(2);
+    hold(mtm, NSPoint::new(3.0, 3.0), 0.0);
+    check!("and a click", left_open());
+    start_again();
+    check!("none of these chooses anything", board.changeCount() == count);
+
+    // Other ways to move.
+    shortcut(1);
+    press(mtm, 125, "\u{F701}", both);
+    check!("while held an arrow moves by one", is("nota 5"));
+    check!("but does not choose by itself", left_open() && board.changeCount() == count);
+    press(mtm, 125, "\u{F701}", command);
+    check!("later, with Command, it goes to the end", is("nota 1"));
+    start_again();
+    shortcut(2);
+    let row = |title: &str| {
+        let wanted = id(title);
+        let found = (0..20).find(|r| {
+            app().with_panel(|p| p.point_at_row(*r));
+            app().with_panel(|p| p.selected()).flatten() == Some(wanted)
+        });
+        found.is_some()
+    };
+    check!("bumping the mouse does not change the clip", !row("nota 2") && is("nota 4"));
+    press(mtm, 125, "\u{F701}", both);
+    down(none);
+    check!("the arrows do", !is_open() && pasted().as_deref() == Some("nota 3"));
+    shortcut(1);
+    check!("before that, the mouse selects as always", row("nota 2"));
+    shortcut(1);
+    check!("and the shortcut goes on from there", is("nota 1"));
+    start_again();
+
+    // The key itself stays down, and repeats.
+    let repeat = |flags| (0..5).for_each(|_| keyboard(mtm, NSEventType::KeyDown, C, "c", flags, true));
+    shortcut(1);
+    repeat(both);
+    repeat(command);
+    check!("a key held down counts once", is_open() && selected().is_none());
+    shortcut(1);
+    let before = selected();
+    repeat(both);
+    repeat(command);
+    check!("also after moving", is_open() && selected() == before && before.is_some());
+    text("arrivata adesso");
+    check!("a new copy does not move it", selected() == before);
+    down(none);
+    check!("and letting go still chooses", !is_open() && pasted() == before);
+
+    // Let go before the panel had the keyboard.
+    let count = board.changeCount();
+    let look = |flags| app().with_panel(|p| p.look(flags));
+    shortcut(1);
+    look(both);
+    look(none);
+    look(command);
+    look(none);
+    shortcut(1);
+    check!("a single look at the keyboard is not enough", is_open() && selected().is_some());
+    start_again();
+    shortcut(1);
+    look(none);
+    look(none);
+    check!("two are, and the panel stays", is_open() && selected().is_none());
+    shortcut(1);
+    check!("so the next press closes it", !is_open());
+    shortcut(2);
+    press(mtm, 125, "\u{F701}", none);
+    check!("a key without the modifiers says it too", left_open() && board.changeCount() == count);
+    shortcut(1);
+    check!("and then the next press closes it", !is_open());
+
+    // Any shortcut.
+    let control = NSEventModifierFlags::Control;
+    let set = |key_code, modifiers| {
+        app().apply(Settings { hotkey: Hotkey { key_code, modifiers }, ..app().settings() });
+    };
+    set(9, modifier::CONTROL);
+    shortcut(2);
+    let before = selected();
+    down(control);
+    press(mtm, 45, "n", control);
+    check!("control-N moves too", is_open() && selected().is_some() && selected() != before);
+    let before = selected();
+    down(none);
+    check!("one modifier is enough", !is_open() && pasted() == before);
+    set(96, 0);
+    shortcut(2);
+    check!("with none, it opens and closes", !is_open());
+    set(8, modifier::COMMAND | modifier::SHIFT);
+    app().open_panel(true);
+    shortcut(1);
+    check!("a panel opened from the icon closes", !is_open());
+    app().store().clear().expect("cleared");
+    shortcut(3);
+    check!("an empty list has nothing to choose", left_open());
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
 // MARK: Look
 
 /// The views of a kind that are on show, wherever they are.
@@ -1804,7 +2034,9 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
     if !system::can_paste(false) {
         return println!("skip: no Accessibility permission");
     }
-    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"incollami")]]);
+    for text in ["incollami", "tenendo premuto"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, text.as_bytes())]]);
+    }
     let all = modifier::CONTROL | modifier::OPTION | modifier::COMMAND;
     app().apply(Settings {
         hotkey: Hotkey { key_code: u32::from(K), modifiers: all },
@@ -1856,6 +2088,47 @@ fn real_keys(mtm: MainThreadMarker, board: &NSPasteboard) {
             let opened = wait(&is_open);
             system::press_key(K, CONTROL_OPTION_COMMAND);
             check!("the shortcut also closes the panel", opened && wait(&|| app().with_panel(|_| ()).is_none()));
+        }
+        // The same three modifiers, one after the other, and then back up.
+        let modifiers = |down: bool| {
+            let keys = [(59, 0x0004_0001), (58, 0x0008_0020), (55, 0x0010_0008)];
+            let flags = |n: usize| keys[..n].iter().map(|(_, flag)| flag).sum();
+            match down {
+                true => (0..3).for_each(|n| system::send_key(keys[n].0, flags(n + 1), true, true)),
+                false => (0..3).rev().for_each(|n| system::send_key(keys[n].0, flags(n), false, true)),
+            }
+        };
+        let is_closed = || app().with_panel(|_| ()).is_none();
+        let selected = || app().with_panel(|p| p.selected()).flatten();
+        if in_front() {
+            let before = lines.lock().expect("lock").len();
+            modifiers(true);
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            let opened = wait(&is_open) && selected().is_none();
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            let moved = wait(&|| selected().is_some());
+            // Always, whatever happens: nobody else would let them go.
+            modifiers(false);
+            check!("held and pressed again, it moves down the list", opened && moved);
+            check!("letting go pastes", wait(&|| is_closed() && lines.lock().expect("lock").len() > before));
+            spin(mtm, 0.3);
+            let last = lines.lock().expect("lock").split_off(before);
+            check!("once, and nothing else", last == ["key 9 command true"]);
+            let text = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+            check!("the copy before the last", text.as_deref() == Some("tenendo premuto"));
+        }
+        if in_front() {
+            // Faster than any hand: the panel is not there yet.
+            modifiers(true);
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            modifiers(false);
+            let opened = wait(&is_open);
+            spin(mtm, 0.3);
+            check!("let go before the panel opens, it stays there", opened && is_open() && selected().is_none());
+            modifiers(true);
+            system::press_key(K, CONTROL_OPTION_COMMAND);
+            modifiers(false);
+            check!("and closes the next time", wait(&is_closed));
         }
         if in_front() {
             app().open_panel(false);

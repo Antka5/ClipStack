@@ -10,7 +10,9 @@ use crate::update::Updates;
 use crate::{images, views};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
-use copylatch_core::{Arrangement, Capture, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti};
+use copylatch_core::{
+    Arrangement, Capture, Hotkey, Kind, Look, Representation, Retention, Settings, Store, Theme, text, uti,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
@@ -52,6 +54,8 @@ struct Prepared {
     capture: Capture,
     thumb: Option<Thumbnail>,
     at: i64,
+    /// The change count of the pasteboard it was read from.
+    count: isize,
 }
 
 pub struct Ivars {
@@ -62,6 +66,8 @@ pub struct Ivars {
     /// False in self-tests: no hotkey, no synthetic keys, no sounds, no pointer.
     live: bool,
     seen: Cell<isize>,
+    /// The last clip that was on the pasteboard, and the change count of that moment.
+    current: Cell<Option<(isize, i64)>>,
     paused: Cell<bool>,
     front: RefCell<Origin>,
     status: RefCell<Option<Retained<NSStatusItem>>>,
@@ -176,7 +182,7 @@ define_class!(
 );
 
 extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
-    app().toggle_panel(false);
+    app().press_shortcut();
     0
 }
 
@@ -258,6 +264,7 @@ impl App {
             board,
             live,
             seen: Cell::new(seen),
+            current: Cell::new(None),
             paused: Cell::new(false),
             front: RefCell::default(),
             status: RefCell::default(),
@@ -347,13 +354,13 @@ impl App {
         let Some((capture, kind)) = read.and_then(Capture::normalize) else { return };
         let at = system::now();
         if kind != Kind::Image {
-            return self.keep(&capture, kind, None, at);
+            return self.keep(&capture, kind, None, at, count);
         }
         // Compressing a large screenshot takes a while: not on the main thread.
         v.pending.set(v.pending.get() + 1);
         let send = v.prepared.0.clone();
         std::thread::spawn(move || {
-            let _ = send.send(prepare(capture, at));
+            let _ = send.send(prepare(capture, at, count));
             system::trim_memory();
             system::on_main(pictures_ready);
         });
@@ -362,19 +369,28 @@ impl App {
     fn store_prepared(&self) {
         while let Ok(p) = self.ivars().prepared.1.try_recv() {
             self.ivars().pending.set(self.ivars().pending.get() - 1);
-            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at);
+            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at, p.count);
         }
     }
 
-    fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64) {
+    fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
-        if check("cannot store a clip", stored).is_none() {
-            return;
+        let Some(stored) = check("cannot store a clip", stored) else { return };
+        // Pictures take a while: something else may be on the pasteboard by now.
+        if self.ivars().seen.get() == count {
+            self.ivars().current.set(Some((count, stored.id)));
         }
         self.signal(capture, kind);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
             p.reload();
         }
+    }
+
+    /// The clip that ⌘V would paste now. Nothing when the pasteboard holds something
+    /// that was not saved, such as a password.
+    pub fn on_pasteboard(&self) -> Option<i64> {
+        let v = self.ivars();
+        v.current.get().filter(|(count, _)| *count == v.board.changeCount()).map(|(_, id)| id)
     }
 
     /// Tells the user a copy was kept, in the ways they chose.
@@ -443,6 +459,23 @@ impl App {
 
     // MARK: Panel
 
+    /// The first press opens the panel. As long as the modifiers stay down, each other
+    /// one moves down the list. Once they have been let go, the next one closes it.
+    pub fn press_shortcut(&self) {
+        if self.with_panel(Panel::press_again) == Some(true) {
+            return;
+        }
+        let Hotkey { key_code, modifiers } = self.ivars().settings.borrow().hotkey;
+        let modifiers = system::from_carbon(modifiers);
+        // Before opening, which takes a moment. The tests have a keyboard of their own.
+        let down = if self.ivars().live { system::modifiers_down() } else { modifiers };
+        self.toggle_panel(false);
+        // Function keys may have no modifiers: there is nothing to let go.
+        if down.intersects(modifiers) {
+            self.with_panel(|p| p.hold(key_code as u16, modifiers));
+        }
+    }
+
     pub fn toggle_panel(&self, from_icon: bool) {
         if self.ivars().panel.borrow().is_some() { self.close_panel() } else { self.open_panel(from_icon) }
     }
@@ -493,7 +526,9 @@ impl App {
             return;
         }
         let reps = pasteboard::without_lost_file(reps);
-        v.seen.set(pasteboard::write(&v.board, &reps, plain));
+        let count = pasteboard::write(&v.board, &reps, plain);
+        v.seen.set(count);
+        v.current.set(Some((count, id)));
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
         self.close_panel();
         if paste && v.settings.borrow().paste_directly {
@@ -872,7 +907,7 @@ pub fn come_forward(mtm: MainThreadMarker) {
 }
 
 /// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
-fn prepare(mut capture: Capture, at: i64) -> Prepared {
+fn prepare(mut capture: Capture, at: i64, count: isize) -> Prepared {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
@@ -883,7 +918,7 @@ fn prepare(mut capture: Capture, at: i64) -> Prepared {
         width: s.width,
         height: s.height,
     });
-    Prepared { capture, thumb, at }
+    Prepared { capture, thumb, at, count }
 }
 
 /// The name is the one the file keeps where it is dropped.

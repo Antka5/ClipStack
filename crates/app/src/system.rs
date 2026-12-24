@@ -2,7 +2,7 @@
 //! accessibility permission and keyboard layout.
 
 use copylatch_core::{Hotkey, settings::modifier};
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSEventModifierFlags, NSWorkspace};
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
 use std::ffi::c_void;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,6 +58,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> u8;
     fn CGEventSourceCreate(state: i32) -> Ref;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CGEventCreateKeyboardEvent(source: Ref, code: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPost(tap: u32, event: Ref);
@@ -68,6 +69,16 @@ unsafe extern "C" {
     static _dispatch_main_q: c_void;
     fn dispatch_async_f(queue: *const c_void, context: Ref, work: extern "C" fn(Ref));
     fn malloc_zone_pressure_relief(zone: Ref, goal: usize) -> usize;
+}
+
+/// The state of the keyboard, without the keys pressed by other programs.
+const KEYBOARD: i32 = 1;
+
+/// The modifiers that somebody is holding down. AppKit would also say those of a
+/// shortcut pressed by a program, which stay down until the next key.
+pub fn modifiers_down() -> NSEventModifierFlags {
+    // SAFETY: only answers, and events have the same bits.
+    NSEventModifierFlags(unsafe { CGEventSourceFlagsState(KEYBOARD) } as usize)
 }
 
 /// Milliseconds since 1970.
@@ -175,17 +186,22 @@ pub fn press_paste() {
 
 /// Sends a key press to whatever has the keyboard.
 pub fn press_key(code: u16, flags: u64) {
-    const SESSION_TAP: u32 = 1;
+    send_key(code, flags, true, false);
+    send_key(code, flags, false, false);
+}
+
+/// Half of a key press: the key goes down, or comes back up. It comes from a program,
+/// or as from the keyboard itself.
+pub fn send_key(code: u16, flags: u64, down: bool, by_hand: bool) {
+    let (state, tap) = if by_hand { (KEYBOARD, 0) } else { (0, 1) };
     // SAFETY: each object is checked for null and released once.
     unsafe {
-        let source = CGEventSourceCreate(0);
-        for down in [true, false] {
-            let event = CGEventCreateKeyboardEvent(source, code, down);
-            if !event.is_null() {
-                CGEventSetFlags(event, flags);
-                CGEventPost(SESSION_TAP, event);
-                CFRelease(event);
-            }
+        let source = CGEventSourceCreate(state);
+        let event = CGEventCreateKeyboardEvent(source, code, down);
+        if !event.is_null() {
+            CGEventSetFlags(event, flags);
+            CGEventPost(tap, event);
+            CFRelease(event);
         }
         if !source.is_null() {
             CFRelease(source);
@@ -243,6 +259,22 @@ fn translate(code: u16, modifiers: u32) -> Option<String> {
         CFRelease(source);
         text
     }
+}
+
+/// The modifiers of a shortcut, as events have them and as Carbon wants them.
+const MODIFIERS: [(NSEventModifierFlags, u32); 4] = [
+    (NSEventModifierFlags::Command, modifier::COMMAND),
+    (NSEventModifierFlags::Shift, modifier::SHIFT),
+    (NSEventModifierFlags::Option, modifier::OPTION),
+    (NSEventModifierFlags::Control, modifier::CONTROL),
+];
+
+pub fn to_carbon(flags: NSEventModifierFlags) -> u32 {
+    MODIFIERS.iter().filter(|(flag, _)| flags.contains(*flag)).map(|(_, carbon)| carbon).sum()
+}
+
+pub fn from_carbon(modifiers: u32) -> NSEventModifierFlags {
+    MODIFIERS.iter().filter(|(_, carbon)| modifiers & carbon != 0).map(|(flag, _)| *flag).collect()
 }
 
 /// How a shortcut is written in menus, such as "⇧⌘C".
@@ -314,6 +346,15 @@ mod tests {
         assert_eq!([key(18, "1", false), key(25, "4", false)], ["1", "4"]);
         // Letters are left to the self-tests: macOS aborts when two threads ask for
         // the keyboard layout at once, and the test below already does.
+    }
+
+    #[test]
+    fn modifiers_go_back_and_forth() {
+        for carbon in (0..16).map(|n| (n & 3) << 8 | (n >> 2) << 11) {
+            assert_eq!(to_carbon(from_carbon(carbon)), carbon);
+        }
+        // Caps Lock and the like are not part of a shortcut.
+        assert_eq!(to_carbon(NSEventModifierFlags::CapsLock | NSEventModifierFlags::Shift), modifier::SHIFT);
     }
 
     #[test]

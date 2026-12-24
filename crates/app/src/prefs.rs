@@ -12,12 +12,12 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSFont,
-    NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
-    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController,
-    NSTabViewControllerTabStyle, NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSGridCellPlacement,
+    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
+    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle,
+    NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
@@ -181,18 +181,7 @@ impl Recorder {
         if !self.ivars().get() {
             return false;
         }
-        let flags = event.modifierFlags();
-        let mut modifiers = 0;
-        for (flag, carbon) in [
-            (NSEventModifierFlags::Command, modifier::COMMAND),
-            (NSEventModifierFlags::Shift, modifier::SHIFT),
-            (NSEventModifierFlags::Option, modifier::OPTION),
-            (NSEventModifierFlags::Control, modifier::CONTROL),
-        ] {
-            if flags.contains(flag) {
-                modifiers |= carbon;
-            }
-        }
+        let modifiers = system::to_carbon(event.modifierFlags());
         let code = event.keyCode();
         if code == ESCAPE && modifiers == 0 {
             self.stop();

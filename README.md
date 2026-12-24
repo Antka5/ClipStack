@@ -66,6 +66,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | Keys | Action |
 | --- | --- |
 | ⇧⌘C | Open or close Copylatch. You can change it in the settings |
+| ⇧⌘C, C, C… | As with ⌘Tab: keep ⇧⌘ down and press C again to go back one copy at a time, then let go to choose. ⎋ closes without choosing |
 | ↑ ↓ | Move |
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
