@@ -1,3 +1,5 @@
+# An exact version, so that a release does not depend on the day it is built.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
+profile = "minimal"
