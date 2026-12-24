@@ -2293,15 +2293,27 @@ fn names(mtm: MainThreadMarker) {
         autoreleasepool(|_| app().close_panel());
         spin(mtm, 0.15);
     };
-    (0..5).for_each(cycle);
-    // What the large panels took goes away in the meantime, and would hide a growth.
-    settled(mtm);
-    let held = in_use();
-    (5..15).for_each(cycle);
-    let (after, growth) = (settled(mtm), in_use() - held);
-    println!("     after 15 names: {after:.1} MB");
-    check!("the last name is there", titles("nome 14").len() == 1);
-    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 names ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
+    // The pictures shown before go away one at a time, and would hide a growth.
+    let mut written = 0;
+    let mut five = || {
+        (written..written + 5).for_each(cycle);
+        written += 5;
+        in_use()
+    };
+    let (mut before, mut held) = (in_use(), five());
+    for _ in 0..12 {
+        if held > before - 0.1 {
+            break;
+        }
+        (before, held) = (held, five());
+    }
+    let steady = held > before - 0.1;
+    five();
+    let growth = five() - held;
+    println!("     in use: {held:.1} MB, and {growth:.2} MB more after 10 names, {written} in all");
+    check!("the last name is there", titles(&format!("nome {}", written - 1)).len() == 1);
+    check!("the memory is steady before measuring names", steady);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 names"), growth < MAX_GROWTH_MB);
 }
 
 // MARK: Languages
