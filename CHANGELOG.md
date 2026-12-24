@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Make ClipStack yours: the new **Appearance** page in the settings has a light or dark theme, eight colors, one to three lines for each clip and five text sizes. A sample shows the result while you choose.
+- Drag the panel by any empty spot to move it, or by an edge to resize it: from then on it opens that way. The ↺ button, in the panel and in the settings, takes it back to its usual place and size.
+- The panel opens with nothing selected and no preview. Point at a clip or press an arrow to choose one; Return right after opening still uses the first clip.
+- The list is a little more compact: the same panel shows 11 clips instead of 9. The filters are in the middle, under the search field.
+- The gear in the panel now opens a menu: About ClipStack, Check for Updates, Settings and Quit. ⌘, still opens the settings right away. The menu of the menu bar icon has About ClipStack too.
+- The pause and settings buttons at the bottom of the panel are larger and light up under the mouse. While ClipStack is paused, the button is colored.
+- Several texts or pictures copied together are all kept, and no longer replace an earlier copy that begins the same way. Dragging a clip with several files or pictures gives all of them, not only the first.
+- Passwords marked as private a moment after being copied are no longer saved, and a copy is no longer missed while another app is still writing it.
+- ⌘1 … ⌘9 and the other shortcuts work on French and Russian keyboards.
+- If your Mac always shows scroll bars, as it does with a mouse, the one in the panel no longer covers the end of each clip.
+- Long dates and names have more room in the preview, and files without an extension no longer look like folders.
+
 ## 0.2.0
 
 - Sixteen new sounds for when you copy something, eight modern and eight natural, besides Pop. Turn on **Play a sound** in the settings and choose one from the menu next to it: you hear it right away. Sounds are still off unless you want them.
