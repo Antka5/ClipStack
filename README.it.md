@@ -25,6 +25,7 @@ Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, es
 - **Cerca** ignorando maiuscole e accenti.
 - **Immagini** che si ingrandiscono quando ci passi sopra, da trascinare in altre app o salvare come file.
 - **Più elementi insieme.** Sceglili con ⌘-clic o con ⇧↑ ⇧↓ e incollali in una volta, nell'ordine in cui li hai scelti. Testi e link vanno uno sotto l'altro, immagini e file come se li avessi copiati insieme nel Finder. I due tipi non si mescolano.
+- **Oppure uno alla volta.** Sceglili e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare al pannello. Qui testi, immagini e file si possono mescolare. Un numero accanto all'icona nella barra dei menu dice quanti ne mancano.
 - **Un pannello su misura.** Trascinalo da un punto vuoto per spostarlo o da un bordo per ridimensionarlo: da lì in poi si apre così. Un pulsante lo riporta al suo posto e alle dimensioni di sempre.
 - **Limiti di tempo e spazio** diversi per testo, immagini e file. Gli elementi fissati non scadono.
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.

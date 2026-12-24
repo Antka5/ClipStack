@@ -423,6 +423,9 @@ define_class!(
         #[unsafe(method(pastePlain:))]
         fn paste_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, true)) }
 
+        #[unsafe(method(pasteOneByOne:))]
+        fn paste_one_by_one(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_in_turn(ids, false, true)) }
+
         #[unsafe(method(copyClip:))]
         fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
 
@@ -654,7 +657,7 @@ impl Panel {
         let _ = v.reset.set(reset);
 
         // The narrowest that shows every filter, and the footer whatever it says.
-        let footer = [keys(), tr().paused.to_string()].map(|s| {
+        let footer = [keys(), tr().paused.to_string(), (tr().still_to_paste)(100)].map(|s| {
             v.hint.setStringValue(&NSString::from_str(&s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
@@ -850,7 +853,8 @@ impl Panel {
     pub fn update_footer(&self) {
         let v = self.ivars();
         let paused = app().paused();
-        let hint = if paused { tr().paused.to_string() } else { keys() };
+        let usual = || if paused { tr().paused.to_string() } else { keys() };
+        let hint = app().still_to_paste().unwrap_or_else(usual);
         v.hint.setStringValue(&NSString::from_str(&hint));
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
@@ -1286,6 +1290,7 @@ impl Panel {
         let command = flags.contains(NSEventModifierFlags::Command);
         let shift = flags.contains(NSEventModifierFlags::Shift);
         let control = flags.contains(NSEventModifierFlags::Control);
+        let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
         if v.asked.get() {
             // Kept down, the same keys repeat, which is not a second request.
@@ -1311,6 +1316,7 @@ impl Panel {
             125 => self.step(1),
             116 => self.step(-page),
             121 => self.step(page),
+            36 | 76 if option => self.choose(|ids| app().use_in_turn(ids, shift, !command)),
             36 | 76 => self.choose(|ids| app().use_clips(ids, shift, !command)),
             53 => {
                 if !v.chosen.borrow().is_empty() {
@@ -1460,8 +1466,9 @@ impl Panel {
                     add(tr().paste, sel!(pasteClip:));
                 }
                 add(tr().copy, sel!(copyClip:));
-                menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
             }
+            add(tr().one_by_one, sel!(pasteOneByOne:));
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
             add(if sum.all_pinned() { tr().unpin } else { tr().pin }, sel!(pinClip:));
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
             return add(&(tr().delete_clips)(chosen.len() as u64), sel!(deleteClip:));
@@ -1608,6 +1615,11 @@ impl Panel {
         // Queued first: from the press on, the list waits for the button to come up.
         window.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
         window.sendEvent(&event(NSEventType::LeftMouseDown));
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn footer_text(&self) -> String {
+        self.ivars().hint.stringValue().to_string()
     }
 
     /// The titles in the menu of the selected clips.

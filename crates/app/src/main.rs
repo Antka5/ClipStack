@@ -8,6 +8,7 @@ mod panel;
 mod pasteboard;
 mod prefs;
 mod preview;
+mod queue;
 #[cfg(feature = "self-test")]
 mod selftest;
 mod sounds;

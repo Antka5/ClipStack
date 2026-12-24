@@ -9,6 +9,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
 | `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
+| `crates/app/src/queue.rs` | Several clips pasted one by one |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |

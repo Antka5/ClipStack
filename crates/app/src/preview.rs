@@ -535,6 +535,7 @@ impl Several {
         if self.asked {
             return vec![((tr().delete_clips)(self.sum.count() as u64), sel!(deleteClip:))];
         }
-        vec![(if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:))]
+        let pin = if self.sum.all_pinned() { tr().unpin } else { tr().pin };
+        vec![(pin.into(), sel!(pinClip:)), (tr().one_by_one.into(), sel!(pasteOneByOne:))]
     }
 }

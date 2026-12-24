@@ -23,6 +23,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "senza formato",
     key_pin: "fissa",
     paused: "In pausa: le copie non vengono salvate",
+    still_to_paste: |n| format!("Ancora da incollare: {n}"),
     pause: "Pausa",
     resume: "Riprendi",
     settings_and_more: "Impostazioni e altro",
@@ -53,6 +54,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Insieme superano {size}: troppo per una copia sola."),
     delete_clips: |n| format!("Elimina {n} elementi"),
     delete_again: "Premi di nuovo ⌘⌫ per eliminarli. Non si può annullare.",
+    one_by_one: "Incolla uno alla volta",
 
     paste: "Incolla",
     paste_plain: "Incolla senza formato",
@@ -62,6 +64,7 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Non salvare più da {app}"),
     delete: "Elimina",
 
+    stop_one_by_one: "Smetti di incollare uno alla volta",
     open_history: "Apri cronologia",
     clear_history: "Svuota cronologia…",
     about_copylatch: "Informazioni su Copylatch",

@@ -140,6 +140,7 @@ pub fn run(mtm: MainThreadMarker) {
         arranging(mtm, &board);
         selecting(mtm, &board);
         choosing(mtm, &board, &dir);
+        in_turn(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
         if let Some(shots) = shots {
@@ -1563,14 +1564,14 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("the preview says how many they are", told(&(tr().selected)(3)) && told("ricco"));
     check!("and offers no action for only one", {
         let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
-        find::<NSButton>(&side).iter().map(|b| b.title().to_string()).collect::<Vec<_>>() == [tr().pin]
+        find::<NSButton>(&side).iter().map(|b| b.title().to_string()).collect::<Vec<_>>() == [tr().pin, tr().one_by_one]
     });
     click("ricco", command);
     check!("another click takes one away", chosen() == ["nota 2", "nota 3"] && numbered() == ["nota 2", "nota 3"]);
     click("ricco", command);
     let menu = app().with_panel(|p| p.menu_of_chosen());
     let same = |a: Option<Vec<String>>, b: &[&str]| a.is_some_and(|a| a == b);
-    check!("the menu is for all of them", same(menu, &[tr().copy, tr().pin, &(tr().delete_clips)(3)]));
+    check!("the menu is for all of them", same(menu, &[tr().copy, tr().one_by_one, tr().pin, &(tr().delete_clips)(3)]));
 
     let (changes, pastes) = (board.changeCount(), app().pastes());
     enter(none);
@@ -1748,7 +1749,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("texts and pictures do not go together", is_open() && board.changeCount() == changes);
     check!("and the preview says so", told(tr().not_together));
     let menu = app().with_panel(|p| p.menu_of_chosen());
-    check!("the menu does not offer it", same(menu, &[tr().pin, &(tr().delete_clips)(4)]));
+    check!("the menu does not offer it", same(menu, &[tr().one_by_one, tr().pin, &(tr().delete_clips)(4)]));
     let row = row_of("altro").expect("a row");
     app().with_panel(|p| p.drag(row, board));
     check!("nor can they be dragged", board.types().is_none_or(|t| t.is_empty()));
@@ -1771,6 +1772,190 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     [0, 1, 2].iter().for_each(|_| down(shift));
     enter(none);
     check!("a text without a plain one gets it", pasted() == "solo HTML\nsolo RTF\naltro");
+    app().apply(Settings::default());
+}
+
+/// Several clips, pasted one by one.
+fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let (command, option) = (NSEventModifierFlags::Command, NSEventModifierFlags::Option);
+    let shift = NSEventModifierFlags::Shift;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let is_open = || app().with_panel(|_| ()).is_some();
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+    let open = || {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+    let choose = |title: &str| {
+        let nth = titles("").iter().position(|t| t == title).expect("a clip");
+        app().with_panel(|p| {
+            let row = (0..1000).filter(|r| p.is_clip(*r)).nth(nth).expect("a row");
+            p.click(row, command);
+        });
+    };
+    // Chooses these clips, and begins to paste them one by one.
+    let start = |all: &[&str], flags| {
+        open();
+        all.iter().for_each(|t| choose(t));
+        press(mtm, 36, "\r", option | flags);
+        spin(mtm, 0.05);
+    };
+    let left = || app().queue().left();
+    let offers = |kind: &str| crate::pasteboard::types(board).iter().any(|t| t == kind);
+    let temporary = || offers("org.nspasteboard.TransientType");
+    // An app reads the pasteboard: by itself, or because somebody pastes.
+    let read = |kind: &str| {
+        let data = autoreleasepool(|_| board.dataForType(&NSString::from_str(kind)).map(|d| d.to_vec()));
+        data.unwrap_or_default()
+    };
+    let paste = |kind: &str| {
+        app().set_pressing(1);
+        let got = read(kind);
+        spin(mtm, 0.2);
+        got
+    };
+    let paste_all =
+        |n: usize| (0..n).map(|_| String::from_utf8_lossy(&paste(uti::TEXT)).into_owned()).collect::<Vec<_>>();
+
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    ["uno", "due", "tre", "quattro"].into_iter().for_each(text);
+    open();
+    let usual = footer();
+    let before = titles("");
+    start(&["uno", "due", "tre"], none);
+    check!("option-return closes the panel, with three to paste", !is_open() && left() == 3);
+    check!("the pasteboard says that it is only for a moment", temporary());
+    open();
+    check!("the panel says how many are left", footer() == (tr().still_to_paste)(3));
+    app().close_panel();
+    check!("each paste gives the next one", paste_all(3) == ["uno", "due", "tre"] && left() == 0);
+    check!("the last one can be pasted again", paste_all(1) == ["tre"]);
+    app().check_pasteboard(origin("Notes"));
+    check!("they are used like any other clip", titles("")[..3] == ["tre", "due", "uno"]);
+    check!("and nothing is saved twice", titles("").len() == before.len());
+    open();
+    check!("the footer is the usual one again", footer() == usual);
+
+    // Who only looks at the pasteboard.
+    start(&["uno", "due"], none);
+    let looks = |n: usize| {
+        (0..n).all(|_| {
+            let before = board.changeCount();
+            let seen = read(uti::TEXT) == b"uno";
+            spin(mtm, 0.2);
+            seen && board.changeCount() > before && left() == 2
+        })
+    };
+    check!("a look is not a paste", looks(3) && paste_all(1) == ["uno"] && left() == 1);
+    app().set_pressing(0);
+    [0; 4].iter().for_each(|_| {
+        read(uti::TEXT);
+        spin(mtm, 0.2);
+    });
+    let count = board.changeCount();
+    read(uti::TEXT);
+    spin(mtm, 0.2);
+    check!("whoever reads all that is copied is left alone", board.changeCount() == count && left() == 1);
+    check!("and the clip is still there", read(uti::TEXT) == b"due");
+
+    // What ends it.
+    start(&["uno", "due", "tre"], none);
+    let menu = app().icon_menu();
+    check!("the menu of the icon can stop it", items(&menu)[0].0 == tr().stop_one_by_one);
+    paste(uti::TEXT);
+    menu.performActionForItemAtIndex(0);
+    check!("the next one stays there for good", left() == 0 && !temporary() && read(uti::TEXT) == b"due");
+    check!("and the menu is the usual one", items(&app().icon_menu())[0].0 == tr().open_history);
+    start(&["uno", "due", "tre"], none);
+    paste(uti::TEXT);
+    text("copiato intanto");
+    check!("another copy ends it", left() == 0 && titles("")[0] == "copiato intanto");
+    let id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
+    start(&["uno", "due", "tre"], none);
+    app().use_clip(id("quattro"), false, true);
+    check!("and so does another clip", left() == 0 && !temporary() && read(uti::TEXT) == b"quattro");
+
+    // Deleted while they wait.
+    let again = || ["uno", "due", "tre"].into_iter().for_each(text);
+    start(&["uno", "due", "tre"], none);
+    app().delete(&[id("due")]);
+    check!("one that is deleted is skipped", left() == 2 && paste_all(2) == ["uno", "tre"]);
+    again();
+    start(&["uno", "due", "tre"], none);
+    app().delete(&[id("uno"), id("due")]);
+    check!("also when it is its turn", left() == 1 && paste_all(1) == ["tre"] && left() == 0);
+    again();
+    start(&["uno", "due"], none);
+    app().delete(&[id("uno"), id("due")]);
+    check!("with all of them gone it ends", left() == 0 && !temporary() && read(uti::TEXT) == b"uno");
+    again();
+
+    // The other ways to begin.
+    start(&["due"], none);
+    check!("one alone is an ordinary clip", left() == 0 && !temporary() && read(uti::TEXT) == b"due");
+    open();
+    ["uno", "due"].into_iter().for_each(choose);
+    app().with_panel(|p| p.update_preview());
+    let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+    let button = find::<NSButton>(&side).into_iter().find(|b| b.title().to_string() == tr().one_by_one);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { button.expect("a button").performClick(None) };
+    spin(mtm, 0.05);
+    check!("the button in the preview begins too", !is_open() && paste_all(2) == ["uno", "due"] && left() == 0);
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    let pastes = app().pastes();
+    start(&["uno", "due"], none);
+    check!("the first is pasted right away, if chosen so", app().pastes() == pastes + 1 && left() == 2);
+    start(&["uno", "due"], command);
+    check!("but not with command", app().pastes() == pastes + 1 && paste_all(2) == ["uno", "due"]);
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+
+    // Whatever they are.
+    copy(mtm, board, "Mail", &[&[(uti::TEXT, b"grassetto"), (uti::HTML, b"<b>grassetto</b>")]]);
+    let urls = ["file:///tmp/a.pdf", "file:///tmp/b.pdf"];
+    let files = urls.map(|f| [(uti::FILE_URL, f.as_bytes())]);
+    copy(mtm, board, "Finder", &files.each_ref().map(|f| &f[..]));
+    let png = painting(300, 200, 3, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &png)]]);
+    let picture = titles("")[0].clone();
+    let several = titles("")[1].clone();
+    start(&[&picture, "grassetto", &several, "uno"], none);
+    check!("texts, pictures and files wait together", left() == 4 && offers(uti::PNG) && !offers(uti::TEXT));
+    check!("a picture is pasted whole", paste(uti::PNG) == png);
+    check!("a formatted text keeps its formats", paste(uti::HTML) == b"<b>grassetto</b>");
+    app().set_pressing(1);
+    let items = board.pasteboardItems().map(|i| i.to_vec()).unwrap_or_default();
+    let url = |i: &Retained<NSPasteboardItem>| i.stringForType(&NSString::from_str(uti::FILE_URL));
+    let given: Vec<String> = items.iter().filter_map(url).map(|u| u.to_string()).collect();
+    check!("files copied together stay together", given == urls);
+    spin(mtm, 0.2);
+    check!("and count as one", left() == 1 && paste_all(1) == ["uno"]);
+    start(&["grassetto", "uno"], none);
+    let slow = paste(uti::HTML) == b"<b>grassetto</b>" && left() == 1 && read(uti::TEXT) == b"grassetto";
+    check!("an app that is slow to paste one gets nothing of the next", slow);
+    spin(mtm, 0.2);
+    check!("which is still to be pasted", left() == 1 && paste_all(1) == ["uno"] && left() == 0);
+    // Pressed three times at once: the app was busy, and does the other two later.
+    start(&["uno", "due", "tre", "quattro"], none);
+    app().set_pressing(3);
+    let read_all = |n: usize| {
+        let one = || {
+            let got = read(uti::TEXT);
+            spin(mtm, 0.2);
+            String::from_utf8_lossy(&got).into_owned()
+        };
+        (0..n).map(|_| one()).collect::<Vec<_>>()
+    };
+    check!("an app that is behind gets one for each time", read_all(3) == ["uno", "due", "tre"] && left() == 1);
+    check!("and no more than that", read_all(1) == ["tre"] && left() == 1 && paste_all(1) == ["quattro"]);
+    start(&["grassetto", "uno"], shift);
+    check!("with shift they are plain", !offers(uti::HTML) && paste_all(2) == ["grassetto", "uno"]);
+    app().close_panel();
+    spin(mtm, 0.05);
     app().apply(Settings::default());
 }
 
@@ -2350,6 +2535,24 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
     check!("a hundred pictures are copied", whole && board.pasteboardItems().is_some_and(|i| i.len() == 100));
     check!("without having them all in memory", pasted - open < 5.0);
     app().check_pasteboard(origin("Finder"));
+
+    let (whole, _) = choose(2, 30);
+    press(mtm, 36, "\r", NSEventModifierFlags::Option);
+    spin(mtm, 0.15);
+    let held = in_use();
+    let pasted = (0..30)
+        .take_while(|_| {
+            app().set_pressing(1);
+            let png = autoreleasepool(|_| board.dataForType(&NSString::from_str(uti::PNG)).map_or(0, |d| d.len()));
+            spin(mtm, 0.12);
+            png > 0
+        })
+        .count();
+    let (growth, after) = (in_use() - held, footprint());
+    println!("     30 pictures pasted one by one: {after:.1} MB, {growth:.2} MB more than at the first");
+    check!("pictures are pasted one by one", whole && pasted == 30 && app().queue().left() == 0);
+    check!("each one only when it is asked for", growth < MAX_GROWTH_MB && after - open < 5.0);
+    app().queue().stop();
 }
 
 // MARK: Languages
@@ -2462,14 +2665,19 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         let largest = Look { text_size: 150, ..Look::default() };
         app().apply(Settings { panel: narrow, look: largest, ..app().settings() });
         app().open_panel(false);
-        for paused in [true, false] {
+        let all: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+        for (paused, in_turn) in [(true, false), (false, false), (false, true)] {
             app().set_paused(paused);
+            if in_turn {
+                app().queue().start(&all, false);
+            }
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
-                look(&[main], "narrow");
+                look(&[main], if in_turn { "one-by-one" } else { "narrow" });
                 off_center |= !centered();
             }
         }
+        app().queue().stop();
         app().close_panel();
 
         app().apply(Settings { paste_directly: true, ..app().settings() });

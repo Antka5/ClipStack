@@ -5,7 +5,7 @@ use copylatch_core::{Hotkey, settings::modifier};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
 use std::ffi::c_void;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 type Ref = *mut c_void;
 
@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> Ref;
     fn TISGetInputSourceProperty(source: Ref, key: Ref) -> *const NSData;
     fn LMGetKbdType() -> u8;
+    fn IsSecureEventInputEnabled() -> u8;
     fn UCKeyTranslate(
         layout: *const c_void,
         code: u16,
@@ -58,6 +59,9 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> u8;
     fn CGEventSourceCreate(state: i32) -> Ref;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
     fn CGEventCreateKeyboardEvent(source: Ref, code: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPost(tap: u32, event: Ref);
@@ -166,9 +170,102 @@ pub fn request_paste() {
     }
 }
 
+const COMMAND: u64 = 0x0010_0000;
+
+// Kinds of events, and where they come from.
+const EVERYWHERE: i32 = 0;
+const CLICK: u32 = 2;
+const MENU: u32 = 3;
+const KEY: u32 = 10;
+const MODIFIERS: u32 = 12;
+
+/// A moment, and how much had been pressed on the keyboard up to then.
+#[derive(Clone, Copy)]
+pub struct Moment {
+    at: Instant,
+    keys: u32,
+    modifiers: u32,
+}
+
+impl Moment {
+    pub fn now() -> Moment {
+        // SAFETY: it only answers, whatever the kind of event.
+        let count = |kind| unsafe { CGEventSourceCounterForEventType(EVERYWHERE, kind) };
+        Moment { at: Instant::now(), keys: count(KEY), modifiers: count(MODIFIERS) }
+    }
+
+    /// Seconds since then.
+    pub fn ago(self) -> f64 {
+        self.at.elapsed().as_secs_f64()
+    }
+}
+
+/// What somebody did last with the keyboard and the mouse. In seconds since then.
+#[derive(Clone, Copy)]
+struct Hands {
+    key: f64,
+    /// Any change of the modifiers, and whether Command is down now.
+    modifiers: f64,
+    command: bool,
+    /// The left button came up, and the right one went down.
+    click: f64,
+    menu: f64,
+    /// Somebody is in a password field: macOS keeps to itself when keys are pressed.
+    secret: bool,
+}
+
+impl Hands {
+    fn now() -> Hands {
+        // SAFETY: they only answer, whatever the kind of event.
+        let ago = |kind| unsafe { CGEventSourceSecondsSinceLastEventType(EVERYWHERE, kind) };
+        let command = unsafe { CGEventSourceFlagsState(EVERYWHERE) } & COMMAND != 0;
+        let secret = unsafe { IsSecureEventInputEnabled() } != 0;
+        Hands { key: ago(KEY), modifiers: ago(MODIFIERS), command, click: ago(CLICK), menu: ago(MENU), secret }
+    }
+
+    /// Whether this looks like a paste. Both times are in seconds: since what was pressed
+    /// is for these contents, and since the app in front is there. Some apps read the
+    /// pasteboard when they come to the front, and some when a menu opens.
+    fn pasting(self, since: f64, in_front: f64) -> bool {
+        let mouse = self.click.min(self.menu);
+        // Whoever is quick has already let go of Command. A key pressed long ago, or before
+        // the mouse, is not why somebody asks now.
+        let with_command = self.command || self.modifiers < self.key;
+        let by_key = with_command && self.key < since.min(in_front).min(mouse).min(3.0);
+        // In a menu. The click that brought the app to the front does not count.
+        let by_mouse = self.click < since.min(1.0) && self.click < self.menu && self.click + 0.5 < in_front;
+        let in_secret = self.secret && (self.command || since.min(in_front).min(mouse) > 0.4);
+        by_key || by_mouse || in_secret
+    }
+
+    /// How many keys were pressed with Command, at most. Each time it goes down and up
+    /// again counts as two changes of the modifiers.
+    fn with_command(self, keys: u32, changes: u32) -> u32 {
+        let always_down = changes == 0 || (changes == 1 && !self.command);
+        if always_down { keys } else { keys.min(changes.div_ceil(2)) }
+    }
+}
+
+/// How many pastes the app that asks for what we put on the pasteboard has to do, this one
+/// included: more than one if it is behind whoever presses the keys, none if it is only
+/// looking. As far as one can tell without a permission: macOS says when a key was pressed
+/// and how many were, not which ones.
+pub fn pastes(since: Moment, in_front: Moment) -> u32 {
+    let hands = Hands::now();
+    if !hands.pasting(since.ago(), in_front.ago()) {
+        return 0;
+    }
+    if hands.secret || hands.click < hands.key {
+        return 1;
+    }
+    // What was pressed in another app is not for this one.
+    let from = if in_front.at > since.at { in_front } else { since };
+    let now = Moment::now();
+    hands.with_command(now.keys.wrapping_sub(from.keys), now.modifiers.wrapping_sub(from.modifiers)).max(1)
+}
+
 /// Presses Command-V in the active app.
 pub fn press_paste() {
-    const COMMAND: u64 = 0x0010_0000;
     const LEFT_COMMAND: u64 = 0x0000_0008;
     press_key(paste_key_code(), COMMAND | LEFT_COMMAND);
 }
@@ -301,6 +398,53 @@ mod tests {
         let yesterday = day_start(t, 1);
         assert!((23..=25).contains(&((today - yesterday) / 3_600_000)));
         assert_eq!(day_start(today, 0), today);
+    }
+
+    #[test]
+    fn a_paste_is_told_from_a_look() {
+        // Nobody has touched anything for an hour, and the contents are there for a minute.
+        let idle = Hands { key: 3600.0, modifiers: 3600.0, command: false, click: 3600.0, menu: 3600.0, secret: false };
+        let (since, in_front) = (60.0, 3600.0);
+        let pasting = |hands: Hands| hands.pasting(since, in_front);
+        assert!(!pasting(idle));
+        // With the keys, which may be up again by the time a busy app asks.
+        let with_keys = Hands { key: 0.02, modifiers: 0.2, command: true, ..idle };
+        assert!(pasting(with_keys));
+        assert!(pasting(Hands { key: 0.13, modifiers: 0.07, ..idle }));
+        assert!(!pasting(Hands { key: 0.02, ..idle }), "it is only typing");
+        assert!(!with_keys.pasting(0.01, in_front), "it was for what was there before");
+        // Command-Tab, and the app that comes looks at the pasteboard.
+        let switching = Hands { key: 0.6, modifiers: 0.3, ..idle };
+        assert!(!switching.pasting(since, 0.2));
+        assert!(Hands { modifiers: 0.1, ..with_keys }.pasting(since, 0.4));
+        // Command-T, and then something else that makes an app look.
+        let new_tab = Hands { key: 2.0, modifiers: 1.9, ..idle };
+        assert!(!pasting(Hands { menu: 0.1, ..new_tab }) && !pasting(Hands { click: 1.5, ..new_tab }));
+        assert!(!pasting(Hands { key: 9.0, modifiers: 8.9, ..idle }), "too long ago");
+        // With a menu, after the click that chooses and not the one that opens it.
+        assert!(pasting(Hands { click: 0.2, menu: 1.5, ..idle }));
+        assert!(!pasting(Hands { click: 0.8, menu: 0.1, ..idle }), "the menu has just opened");
+        assert!(!pasting(Hands { click: 5.0, ..idle }), "too long ago");
+        assert!(!Hands { click: 0.1, ..idle }.pasting(since, 0.2), "the click brought the app to the front");
+        // In a password field, where only Command can be seen.
+        let secret = Hands { secret: true, ..idle };
+        assert!(pasting(Hands { command: true, ..secret }) && pasting(secret));
+        assert!(!secret.pasting(0.2, in_front), "somebody who reads all that is copied");
+        assert!(!secret.pasting(since, 0.2) && !pasting(Hands { menu: 0.1, ..secret }));
+    }
+
+    #[test]
+    fn a_busy_app_has_more_than_one_paste_to_do() {
+        let (up, down) = (false, true);
+        let pastes = |keys, changes, command| {
+            let hands = Hands { key: 0.0, modifiers: 0.0, command, click: 9.0, menu: 9.0, secret: false };
+            hands.with_command(keys, changes)
+        };
+        // One after the other, letting go of Command each time or not.
+        assert_eq!([pastes(1, 2, down), pastes(1, 3, up)], [1, 1]);
+        assert_eq!([pastes(3, 6, down), pastes(3, 7, up), pastes(3, 0, down), pastes(3, 1, up)], [3; 4]);
+        // Tab goes to the next field, and a word was written in it.
+        assert_eq!([pastes(2, 2, down), pastes(4, 4, down), pastes(6, 1, down)], [1, 2, 1]);
     }
 
     #[test]

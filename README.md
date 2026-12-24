@@ -39,6 +39,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Search** that ignores case and accents.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
+- **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
@@ -72,6 +73,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | ⇧↩ | The same, as plain text |
 | ⌘-click | Choose one more clip, or take it back |
 | ⇧↑ ⇧↓ | Choose one more clip above or below, or go back |
+| ⌥↩ | Paste the chosen clips one by one: each ⌘V gives the next. With ⇧ too, as plain text |
 | ⌘↩ or ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
@@ -81,7 +83,7 @@ The button opens the right page of System Settings: **System & App Protection Ov
 | ⌘⌫ | Delete. With several clips, press it again to confirm |
 | ⌘, | Settings |
 
-The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch, clear the history or stop pasting one by one.
 
 ## Privacy
 

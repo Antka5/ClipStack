@@ -25,6 +25,7 @@ pub const STRINGS: Strings = Strings {
     key_plain: "ohne Format",
     key_pin: "fixieren",
     paused: "Pausiert: Kopien werden nicht gesichert",
+    still_to_paste: |n| format!("Noch einzusetzen: {n}"),
     pause: "Pause",
     resume: "Fortsetzen",
     settings_and_more: "Einstellungen und mehr",
@@ -55,6 +56,7 @@ pub const STRINGS: Strings = Strings {
     too_large: |size| format!("Zusammen sind es mehr als {size}, zu viel für eine Kopie."),
     delete_clips: |n| format!("{n} Elemente löschen"),
     delete_again: "Drücke noch einmal ⌘⌫, um sie zu löschen. Das lässt sich nicht rückgängig machen.",
+    one_by_one: "Nacheinander einsetzen",
 
     paste: "Einsetzen",
     paste_plain: "Ohne Format einsetzen",
@@ -64,6 +66,7 @@ pub const STRINGS: Strings = Strings {
     never_save_from: |app| format!("Nie aus {app} sichern"),
     delete: "Löschen",
 
+    stop_one_by_one: "Nicht mehr nacheinander einsetzen",
     open_history: "Verlauf öffnen",
     clear_history: "Verlauf löschen\u{a0}…",
     about_copylatch: "Über Copylatch",
