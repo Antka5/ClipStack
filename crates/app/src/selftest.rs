@@ -4189,7 +4189,7 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     down(none);
     delete();
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let event = key_event(&window, 6, "z", command).expect("an event");
+    let event = key_event(&window, 6, "z", command, false).expect("an event");
     check!("the Edit menu does not get there first", window.performKeyEquivalent(&event) && shown().len() == 4);
 
     // The same after an app is ignored, with the key and with the button.
