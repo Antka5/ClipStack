@@ -2,14 +2,18 @@
 
 use crate::strings::tr;
 use copylatch_core::{Capture, Representation, Settings, classify::is_image, uti};
+use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_app_kit::{
+    NSAttributedStringAppKitDocumentFormats, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSAttributedString, NSData, NSString};
 use std::path::Path;
 
-/// Larger copies are left alone: they would only fill the disk.
-const MAX_BYTES: usize = 100_000_000;
+/// Larger copies are left alone: they would only fill the disk. Several clips together
+/// have the same limit.
+pub const MAX_BYTES: usize = 100_000_000;
 /// Set by macOS on content that arrived from another Apple device.
 const REMOTE: &str = "com.apple.is-remote-clipboard";
 
@@ -112,6 +116,18 @@ pub fn without_lost_file(reps: Vec<Representation>) -> Vec<Representation> {
         capture.reps.retain(|r| is_image(&r.uti));
     }
     capture.reps
+}
+
+/// The words of a clip that came with no plain text, from its formatted one.
+pub fn unformatted(reps: Vec<Representation>) -> Option<String> {
+    let capture = Capture { reps, ..Default::default() };
+    capture.markup_text().or_else(|| {
+        let rtf = NSData::with_bytes(&capture.first(uti::RTF)?.data);
+        // SAFETY: nobody asks for the attributes of the document.
+        let text =
+            unsafe { NSAttributedString::initWithRTF_documentAttributes(NSAttributedString::alloc(), &rtf, None) };
+        Some(text?.string().to_string())
+    })
 }
 
 /// Replaces the pasteboard contents. False if macOS did not take the new ones.

@@ -504,9 +504,15 @@ pub struct CellIvars {
     sizes: Sizes,
     /// A picture takes more room than an icon.
     wide: Cell<bool>,
+    /// Its place in the list, for the first nine.
+    nth: Cell<Option<usize>>,
+    /// Its place among the chosen clips, which takes the room of the other one.
+    order: Cell<Option<usize>>,
     icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
     subtitle: Retained<NSTextField>,
+    /// Behind the number of a chosen clip.
+    badge: Retained<NSView>,
     key: Retained<NSTextField>,
 }
 
@@ -530,13 +536,11 @@ define_class!(
                 let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
                 v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
-                v.key.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
             } else {
                 v.title.setTextColor(Some(&NSColor::labelColor()));
                 v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                v.key.setTextColor(Some(&NSColor::tertiaryLabelColor()));
             }
-            self.setNeedsDisplay(true);
+            self.color_key();
         }
 
         /// The selection is the color of a layer. Drawing it would take a bitmap as
@@ -547,8 +551,12 @@ define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             let paint = StackBlock::new(|| {
-                let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
-                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 7.0);
+                let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
+                fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
+                if self.ivars().order.get().is_some() {
+                    let badge = &self.ivars().badge;
+                    fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
+                }
             });
             // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
@@ -580,12 +588,23 @@ impl ClipCell {
         let subtitle = label(mtm, "", 11.0 * sizes.scale, &NSColor::secondaryLabelColor());
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
-        key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        let badge = NSView::new(mtm);
+        badge.setHidden(true);
+        let this = Self::alloc(mtm).set_ivars(CellIvars {
+            sizes,
+            wide: Cell::new(false),
+            nth: Cell::new(None),
+            order: Cell::new(None),
+            icon,
+            title,
+            subtitle,
+            badge,
+            key,
+        });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.key] {
+        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.badge, &v.key] {
             this.addSubview(part);
         }
         this
@@ -597,7 +616,9 @@ impl ClipCell {
         v.icon.setImage(picture);
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
-        v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
+        v.nth.set(nth);
+        v.order.set(None);
+        self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
     }
@@ -608,6 +629,43 @@ impl ClipCell {
         self.ivars().title.setStringValue(ns_string!(""));
         self.arrange();
         self.ivars().title.frame()
+    }
+
+    /// Shows the place of the clip among the chosen ones, if it is one of them.
+    pub fn set_order(&self, order: Option<usize>) {
+        if self.ivars().order.replace(order) != order {
+            self.write_key();
+            self.arrange();
+        }
+    }
+
+    fn write_key(&self) {
+        let v = self.ivars();
+        let text = match (v.order.get(), v.nth.get()) {
+            (Some(order), _) => order.to_string(),
+            (None, Some(nth)) => format!("⌘{nth}"),
+            (None, None) => String::new(),
+        };
+        v.key.setStringValue(&NSString::from_str(&text));
+        let chosen = v.order.get().is_some();
+        v.key.setAlignment(if chosen { NSTextAlignment::Center } else { NSTextAlignment::Right });
+        v.badge.setHidden(!chosen);
+        self.color_key();
+    }
+
+    /// The number of a chosen clip has the colors of its row, swapped.
+    fn color_key(&self) {
+        let v = self.ivars();
+        let tint = app().look().tint;
+        let color = if v.order.get().is_some() {
+            color(tint)
+        } else if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
+            color_over(tint).colorWithAlphaComponent(0.8)
+        } else {
+            NSColor::tertiaryLabelColor()
+        };
+        v.key.setTextColor(Some(&color));
+        self.setNeedsDisplay(true);
     }
 
     /// Puts every part in its place, whatever the width.
@@ -623,18 +681,23 @@ impl ClipCell {
         };
         v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
 
+        // Round with one figure, and longer with more.
+        let badge = NSSize::new((v.key.intrinsicContentSize().width + 6.0).max(s.detail + 4.0).ceil(), s.detail + 4.0);
+        let key = if v.order.get().is_some() { badge.width } else { 32.0 };
+        v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
+        v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
+
         let x = 10.0 + icon.width + 8.0;
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
-        let room = (width - x - 44.0).clamp(0.0, widest);
+        let room = (width - x - key.max(32.0) - 12.0).clamp(0.0, widest);
         // A text that fits on one line stays close to what is under it.
         let title = v.title.sizeThatFits(NSSize::new(room, 1000.0)).height.ceil().clamp(s.title, s.tallest);
         let below = if s.lines == 1 { 0.0 } else { s.detail };
         let bottom = centered(title + below);
         v.subtitle.setFrame(rect(x, bottom, room, s.detail));
         v.title.setFrame(rect(x, bottom + below, room, title));
-        v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
     }
 }
 
@@ -736,6 +799,9 @@ define_class!(
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
             // The click that ends the writing of a name does nothing else.
             if clip && app().with_panel(|p| p.stop_naming(true)) == Some(true) {
+                return;
+            }
+            if clip && app().with_panel(|p| p.pick(row, event.modifierFlags())) == Some(true) {
                 return;
             }
             match self.window().filter(|_| !clip) {

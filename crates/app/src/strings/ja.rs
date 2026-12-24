@@ -58,6 +58,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "書式なし",
     open_page: "ページを開く",
 
+    selected: |n| format!("{n}項目を選択中"),
+    and_more: |n| format!("ほか{n}項目"),
+    not_together: "テキストやリンクは、画像やファイルと一緒にはコピーできません。",
+    too_large: |size| format!("合計が{size}を超えるため、一度にコピーできません。"),
+    delete_clips: |n| format!("{n}項目を削除"),
+    delete_again: "削除するには、もう一度⌘⌫を押してください。この操作は取り消せません。",
+
     paste: "ペースト",
     paste_plain: "書式なしでペースト",
     copy: "コピー",

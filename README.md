@@ -44,6 +44,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
 - **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
+- **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
@@ -83,15 +84,17 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ↑ ↓ | Move |
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
+| ⌘-click | Choose one more clip, or take it back |
+| ⇧↑ ⇧↓ | Choose one more clip above or below, or go back |
 | ⌘↩ or ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
-| ⌘P | Pin or unpin |
+| ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete |
+| ⌘⌫ | Delete. With several clips, press it again to confirm |
 | ⌘, | Settings |
 
 The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.

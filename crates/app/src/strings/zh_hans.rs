@@ -58,6 +58,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "纯文本",
     open_page: "打开网页",
 
+    selected: |n| format!("已选择 {n} 个项目"),
+    and_more: |n| format!("以及另外 {n} 个"),
+    not_together: "文本和链接不能与图片和文件一起拷贝。",
+    too_large: |size| format!("总大小超过 {size}，无法一次拷贝。"),
+    delete_clips: |n| format!("删除 {n} 个项目"),
+    delete_again: "再按一次 ⌘⌫ 即可删除。此操作无法撤销。",
+
     paste: "粘贴",
     paste_plain: "粘贴为纯文本",
     copy: "拷贝",

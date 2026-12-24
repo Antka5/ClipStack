@@ -58,6 +58,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Sem formatação",
     open_page: "Abrir página",
 
+    selected: |n| format!("{n} itens selecionados"),
+    and_more: |n| format!("e mais {n}"),
+    not_together: "Textos e links não podem ser copiados junto com imagens e arquivos.",
+    too_large: |size| format!("Juntos passam de {size}: é demais para uma só cópia."),
+    delete_clips: |n| format!("Apagar {n} itens"),
+    delete_again: "Pressione ⌘⌫ novamente para apagá-los. Esta ação não pode ser desfeita.",
+
     paste: "Colar",
     paste_plain: "Colar sem formatação",
     copy: "Copiar",

@@ -60,6 +60,13 @@ pub const STRINGS: Strings = Strings {
     plain_text: "Ohne Format",
     open_page: "Seite öffnen",
 
+    selected: |n| format!("{n} Elemente ausgewählt"),
+    and_more: |n| format!("und {n} weitere"),
+    not_together: "Texte und Links lassen sich nicht zusammen mit Bildern und Dateien kopieren.",
+    too_large: |size| format!("Zusammen sind es mehr als {size}, zu viel für eine Kopie."),
+    delete_clips: |n| format!("{n} Elemente löschen"),
+    delete_again: "Drücke noch einmal ⌘⌫, um sie zu löschen. Das lässt sich nicht rückgängig machen.",
+
     paste: "Einsetzen",
     paste_plain: "Ohne Format einsetzen",
     copy: "Kopieren",

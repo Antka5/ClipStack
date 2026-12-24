@@ -207,7 +207,7 @@ impl Capture {
     }
 
     /// Readable text for the rare apps that only provide HTML.
-    fn markup_text(&self) -> Option<String> {
+    pub fn markup_text(&self) -> Option<String> {
         let html = std::str::from_utf8(&self.first(uti::HTML)?.data).ok()?;
         let mut out = String::new();
         let mut in_tag = false;
