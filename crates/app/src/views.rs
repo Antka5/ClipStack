@@ -142,6 +142,21 @@ pub fn dot(tint: Tint) -> Retained<NSImage> {
     })
 }
 
+/// A transparent color over the usual white and gray squares, this large. The
+/// picture is a tile of four, whatever the view it fills.
+fn checkered(color: Retained<NSColor>, side: f64) -> Retained<NSColor> {
+    let tile = drawn(NSSize::new(2.0 * side, 2.0 * side), move |all| {
+        NSColor::whiteColor().set();
+        NSBezierPath::fillRect(all);
+        NSColor::colorWithWhite_alpha(0.75, 1.0).set();
+        NSBezierPath::fillRect(rect(0.0, 0.0, side, side));
+        NSBezierPath::fillRect(rect(side, side, side, side));
+        color.set();
+        NSBezierPath::bezierPathWithRect(all).fill();
+    });
+    NSColor::colorWithPatternImage(&tile)
+}
+
 /// Stretchable mask giving a translucent window round corners.
 pub fn corner_mask(radius: f64) -> Retained<NSImage> {
     let side = radius * 2.0 + 1.0;
@@ -439,6 +454,78 @@ pub fn icon_button(
     b
 }
 
+// MARK: Colors
+
+/// The color that a clip is the code of.
+pub fn clip_color(c: &Clip) -> Option<[u8; 4]> {
+    text::color(&c.title).filter(|_| c.kind == Kind::Text)
+}
+
+pub struct SwatchIvars {
+    color: Cell<[u8; 4]>,
+    /// Of its corners.
+    radius: f64,
+    /// On a selected row.
+    selected: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed and Swatch has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSwatch"]
+    #[ivars = SwatchIvars]
+    /// Shows a color.
+    pub struct Swatch;
+
+    unsafe impl NSObjectProtocol for Swatch {}
+
+    impl Swatch {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        /// The color of the layer, with a thin edge. Without it white would be lost on
+        /// a light panel, black on a dark one, and any color on a selection like it.
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let v = self.ivars();
+            let [r, g, b, a] = v.color.get().map(|c| f64::from(c) / 255.0);
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+            let color = if a < 1.0 { checkered(color, self.frame().size.height / 4.0) } else { color };
+            fill(self, Some(&color), v.radius);
+            let Some(layer) = self.layer() else { return };
+            let edge = if v.selected.get() { color_over(app().look().tint) } else { ink(0.3, 0.45) };
+            let paint = StackBlock::new(|| {
+                // SAFETY: two properties of CALayer, with their types.
+                unsafe {
+                    let _: () = msg_send![&*layer, setBorderColor: &*edge.CGColor()];
+                    let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
+                }
+            });
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+        }
+    }
+);
+
+impl Swatch {
+    pub fn new(mtm: MainThreadMarker, radius: f64) -> Retained<Swatch> {
+        let ivars = SwatchIvars { color: Cell::default(), radius, selected: Cell::new(false) };
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Red, green, blue and how opaque it is.
+    pub fn show(&self, color: [u8; 4]) {
+        self.ivars().color.set(color);
+        self.setNeedsDisplay(true);
+    }
+
+    fn select(&self, on: bool) {
+        self.ivars().selected.set(on);
+        self.setNeedsDisplay(true);
+    }
+}
+
 // MARK: List
 
 /// The most that one part of a row can draw, in square points. Beyond 384 × 384
@@ -453,6 +540,8 @@ pub struct CellIvars {
     /// A picture takes more room than an icon.
     wide: Cell<bool>,
     icon: Retained<NSImageView>,
+    /// In place of the icon, when the clip is the code of a color.
+    swatch: Retained<Swatch>,
     title: Retained<NSTextField>,
     subtitle: Retained<NSTextField>,
     key: Retained<NSTextField>,
@@ -474,6 +563,7 @@ define_class!(
             // SAFETY: same signature as the overridden method.
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
             let v = self.ivars();
+            v.swatch.select(style == NSBackgroundStyle::Emphasized);
             if style == NSBackgroundStyle::Emphasized {
                 let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
@@ -511,6 +601,7 @@ impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        let swatch = Swatch::new(mtm, 5.0);
         let title = label(mtm, "", 0.0, &NSColor::labelColor());
         // SAFETY: AppKit font weight constant.
         let medium = unsafe { NSFontWeightMedium };
@@ -526,11 +617,12 @@ impl ClipCell {
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
         key.setAlignment(NSTextAlignment::Right);
-        let this = Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, title, subtitle, key });
+        let this =
+            Self::alloc(mtm).set_ivars(CellIvars { sizes, wide: Cell::new(false), icon, swatch, title, subtitle, key });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.title, &v.subtitle, &v.key] {
+        for part in [&*v.icon as &NSView, &v.swatch, &v.title, &v.subtitle, &v.key] {
             this.addSubview(part);
         }
         this
@@ -540,6 +632,12 @@ impl ClipCell {
         let v = self.ivars();
         v.wide.set(wide);
         v.icon.setImage(picture);
+        let color = clip_color(clip);
+        v.icon.setHidden(color.is_some());
+        v.swatch.setHidden(color.is_none());
+        if let Some(c) = color {
+            v.swatch.show(c);
+        }
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
         v.key.setStringValue(&NSString::from_str(&nth.map(|n| format!("⌘{n}")).unwrap_or_default()));
@@ -559,6 +657,9 @@ impl ClipCell {
             (false, _) => NSSize::new(24.0, 30.0),
         };
         v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
+        // Icons have some empty space around them.
+        let side = icon.width - 4.0;
+        v.swatch.setFrame(rect(12.0, centered(side), side, side));
 
         let x = 10.0 + icon.width + 8.0;
         // In a very wide panel a text stops before the end of the row. macOS draws it
