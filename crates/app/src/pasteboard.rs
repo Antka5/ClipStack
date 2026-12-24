@@ -103,9 +103,8 @@ pub fn without_lost_file(reps: Vec<Representation>) -> Vec<Representation> {
     capture.reps
 }
 
-/// Replaces the pasteboard contents and returns the new change count, so the
-/// monitor can tell our own writes from the user's copies.
-pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> isize {
+/// Replaces the pasteboard contents. False if macOS did not take the new ones.
+pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool {
     let has_text = reps.iter().any(|r| r.uti == uti::TEXT);
     let mut items: Vec<(u32, Retained<NSPasteboardItem>)> = Vec::new();
     for r in reps.iter().filter(|r| !(plain && has_text) || r.uti == uti::TEXT) {
@@ -119,6 +118,5 @@ pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> isiz
     let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
         items.into_iter().map(|(_, i)| ProtocolObject::from_retained(i)).collect();
     board.clearContents();
-    board.writeObjects(&NSArray::from_retained_slice(&objects));
-    board.changeCount()
+    board.writeObjects(&NSArray::from_retained_slice(&objects))
 }

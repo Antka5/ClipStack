@@ -129,6 +129,7 @@ pub fn run(mtm: MainThreadMarker) {
         languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        confirming(mtm, &board);
         odd_copies(mtm, &board);
         other_keyboards(mtm, &board);
         updates(mtm, &dir);
@@ -639,6 +640,32 @@ fn sounds(prefs: &Prefs) {
     check!("the menu is on only with the sounds", prefs.can_choose_sound());
     prefs.click_sound(false);
     check!("turning them off keeps the choice", !prefs.can_choose_sound() && app().settings().sound_name == id);
+}
+
+/// Copies are confirmed, new ones and those taken from the panel.
+fn confirming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let set = |sound, name: &str| app().apply(Settings { sound, sound_name: name.into(), ..app().settings() });
+    let choose = |flags| {
+        app().open_panel(false);
+        spin(mtm, 0.1);
+        press(mtm, 36, "\r", flags);
+    };
+    let before = app().last_sound();
+    set(false, "drop");
+    choose(NSEventModifierFlags::empty());
+    check!("with sounds off, choosing a clip is silent", before != Some("drop") && app().last_sound() == before);
+    set(true, "drop");
+    choose(NSEventModifierFlags::empty());
+    check!("choosing a clip plays the sound", app().last_sound() == Some("drop"));
+    set(true, "glass");
+    choose(NSEventModifierFlags::Shift);
+    check!("and so does its plain text", app().last_sound() == Some("glass"));
+    set(true, "paper");
+    app().use_clip(-1, false, false);
+    check!("a clip that is gone plays nothing", app().last_sound() == Some("glass"));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"con un suono")]]);
+    check!("a new copy plays the sound", app().last_sound() == Some("paper"));
+    set(false, "pop");
 }
 
 // MARK: Updates

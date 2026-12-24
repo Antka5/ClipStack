@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choosing a clip from the panel now confirms that it was copied, just like a new copy: with the sound, the notification and the blink of the icon, whichever you turned on under **On copy** in the settings.
+
 ## 0.3.0
 
 - Make ClipStack yours: the new **Appearance** page in the settings has a light or dark theme, eight colors, one to three lines for each clip and five text sizes. A sample shows the result while you choose.
