@@ -182,6 +182,8 @@ struct Held {
 const LOOK_AFTER: f64 = 0.05;
 /// Seconds that the selection rests on a clip before its preview comes.
 const REST: f64 = 0.12;
+/// Seconds without a ⌫ before the next one can delete a clip, once the search is empty.
+const EMPTIED_PAUSE: f64 = 0.7;
 /// Seconds that a picture stays large without the mouse, which may only be on its
 /// way from the list to the preview.
 const LINGER: f64 = 0.25;
@@ -373,6 +375,9 @@ pub struct Ivars {
     /// The user is still writing a search: the selected clip, if any, is there because the
     /// search found it, and not because they went to it.
     found: Cell<bool>,
+    /// When ⌫ last had a text to delete, or was pressed on after that. None once it has
+    /// been about clips.
+    emptied: Cell<Option<f64>>,
     /// What was in the search at the last thing that can be undone, or undone.
     typed: RefCell<String>,
     /// What is being dragged and no row has given yet, until the drag begins.
@@ -736,6 +741,7 @@ impl Panel {
             resting: Cell::default(),
             chosen: RefCell::default(),
             found: Cell::new(false),
+            emptied: Cell::new(None),
             typed: RefCell::default(),
             held: Cell::new(None),
             also_dragged: RefCell::default(),
@@ -1931,6 +1937,9 @@ impl Panel {
         self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
         let editor = editor(name.as_deref().unwrap_or(&v.search));
+        // ⌫ and the forward delete of full keyboards. What is being composed is text too.
+        let erases = matches!(code, 51 | 117);
+        let about_text = erases && self.still_erasing_text(event);
         // Never interfere with accents and Asian input methods while composing.
         if editor.as_ref().is_some_and(|e| {
             let marked: bool = unsafe { msg_send![&**e, hasMarkedText] };
@@ -1951,8 +1960,16 @@ impl Panel {
         let control = flags.contains(NSEventModifierFlags::Control);
         let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
+        // ⌫ alone, also when the modifiers of the shortcut are still down, is for clips
+        // once there is no text left.
+        let others = NSEventModifierFlags::Command
+            | NSEventModifierFlags::Shift
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option;
+        let for_clips =
+            erases && v.search.stringValue().is_empty() && !self.not_held(event.modifierFlags()).intersects(others);
         // One press is one clip deleted or pinned, however long it is.
-        if command && event.isARepeat() && (code == 51 || letter(event) == "p") {
+        if event.isARepeat() && (for_clips || command && (code == 51 || letter(event) == "p")) {
             return true;
         }
         let undo = command && !shift && letter(event) == "z";
@@ -1989,6 +2006,11 @@ impl Panel {
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
+            51 | 117 if for_clips => {
+                if !about_text {
+                    self.delete();
+                }
+            }
             // Whoever is still writing means the text, as everywhere else on the Mac.
             51 if command && v.found.get() => {
                 if let Some(e) = editor {
@@ -2012,6 +2034,18 @@ impl Panel {
             v.held.set(held);
         }
         true
+    }
+
+    /// Whether this ⌫ is still about the text of the search. Whoever empties it with many
+    /// presses, or a long one, does not stop at the last letter, and a mouse that is only
+    /// bumped selects a clip meanwhile. So the ones that follow do nothing, until a pause.
+    fn still_erasing_text(&self, event: &NSEvent) -> bool {
+        let v = self.ivars();
+        let now = event.timestamp();
+        let goes_on = v.emptied.get().is_some_and(|last| event.isARepeat() || now - last < EMPTIED_PAUSE);
+        let about_text = goes_on || !v.search.stringValue().is_empty();
+        v.emptied.set(about_text.then_some(now));
+        about_text
     }
 
     /// `key` was pressed with Command, or else with Control.
