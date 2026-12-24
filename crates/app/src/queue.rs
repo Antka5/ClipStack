@@ -6,19 +6,20 @@
 
 use crate::app::app;
 use crate::pasteboard;
-use crate::system::Moment;
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use crate::system::{Alarm, Moment};
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType};
-use objc2_foundation::{NSActivityOptions, NSObject, NSObjectProtocol, NSProcessInfo, ns_string};
-use std::cell::RefCell;
+use objc2_foundation::{NSObject, NSObjectProtocol};
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
+use std::ffi::c_void;
 
 /// Seconds between the last question of an app and the next clip. It may take the same
-/// text in two forms, and nobody pastes again that soon. An app that is behind does.
+/// text in two forms, and nobody pastes again that soon.
 const REST: f64 = 0.1;
-const SHORT_REST: f64 = 0.05;
+/// The most for an app that is behind, which is slow to take it too.
+const LONG_REST: f64 = 0.25;
 /// Seconds after a paste. Who asks sooner than this, with nothing pressed, is not done with
 /// it, and an app that is behind does what was pressed before within the other.
 const LATE: f64 = 1.0;
@@ -48,14 +49,16 @@ define_class!(
         /// paste is enough to follow.
         #[unsafe(method(pasteboard:item:provideDataForType:))]
         fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSPasteboardType) {
-            let v = self.ivars();
+            let (v, queue) = (self.ivars(), app().queue());
             #[cfg(feature = "self-test")]
             crate::probe::asked(v.clip, kind);
             #[cfg(not(feature = "self-test"))]
             let _ = kind;
-            let (clip, rest) = app().queue().asked(self).unwrap_or((v.clip, REST));
+            let (clip, rest) = queue.asked(self).unwrap_or((v.clip, REST));
             pasteboard::fill(item, &app().contents(clip), v.plain, v.item);
-            app().go_on_in(rest);
+            queue.go_on_in(rest);
+            #[cfg(feature = "self-test")]
+            crate::probe::say(format!("     given, the next in {rest:.3}"));
         }
     }
 );
@@ -106,7 +109,8 @@ struct Turn {
 pub struct Queue {
     now: RefCell<Option<Turn>>,
     next: RefCell<VecDeque<i64>>,
-    awake: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
+    /// Rings when it is time for the next one.
+    alarm: OnceCell<Alarm>,
 }
 
 impl Queue {
@@ -118,7 +122,6 @@ impl Queue {
 
     pub fn start(&self, clips: &[i64], plain: bool) {
         self.next.replace(clips.iter().copied().collect());
-        self.stay_awake(true);
         self.turn(plain, Past::nothing());
     }
 
@@ -132,7 +135,6 @@ impl Queue {
                 None => {
                     // The last one stays: it can be pasted again.
                     self.now.borrow_mut().iter_mut().for_each(|t| t.last = true);
-                    self.stay_awake(false);
                     break;
                 }
             }
@@ -165,8 +167,8 @@ impl Queue {
         let past = turn.past;
         let paste = turn.asked.filter(|(_, pastes)| *pastes > 0);
         let (when, pastes) = paste.unwrap_or_else(|| {
-            let same = past.since.ago() < BEHIND && app().same_app(past.since);
-            (Moment::now(), app().pastes_due(past.since) + if same { past.behind } else { 0 })
+            let behind = past.since.ago() < BEHIND && app().still_behind(past.since);
+            (Moment::now(), app().pastes_due(past.since) + if behind { past.behind } else { 0 })
         });
         turn.asked = Some((when, pastes));
         let last = past.clip.filter(|_| pastes == 0 && past.since.ago() < LATE);
@@ -176,11 +178,22 @@ impl Queue {
             past.behind,
             last.is_some()
         ));
-        Some((last.unwrap_or(turn.clip), if pastes > 1 { SHORT_REST } else { REST }))
+        // Half of what the one before took: still in time for the one after.
+        let rest = if pastes > 1 { (past.since.ago() / 2.0).clamp(REST, LONG_REST) } else { REST };
+        Some((last.unwrap_or(turn.clip), rest))
     }
 
-    /// Called a moment after the last question.
-    pub fn go_on(&self) {
+    /// Moves on in some seconds, counting from the last question.
+    fn go_on_in(&self, seconds: f64) {
+        extern "C" fn ring(_: *mut c_void) {
+            #[cfg(feature = "self-test")]
+            crate::probe::say("   it rings".into());
+            autoreleasepool(|_| app().queue().go_on());
+        }
+        self.alarm.get_or_init(|| Alarm::new(ring)).set(seconds);
+    }
+
+    fn go_on(&self) {
         self.check();
         let now = self.now.borrow().as_ref().filter(|t| !t.last).map(|t| (t.clip, t.plain, t.past, t.asked, t.tries));
         let Some((clip, plain, past, Some((since, pastes)), tries)) = now else { return };
@@ -237,20 +250,7 @@ impl Queue {
     pub fn end(&self) {
         self.next.borrow_mut().clear();
         if self.now.take().is_some() {
-            self.stay_awake(false);
             app().queue_changed();
-        }
-    }
-
-    /// macOS may slow down the timers of an app with no windows. The next clip would be
-    /// late, and the same one would be pasted twice.
-    fn stay_awake(&self, on: bool) {
-        let mac = NSProcessInfo::processInfo();
-        let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
-        let awake = on.then(|| mac.beginActivityWithOptions_reason(options, ns_string!("Pasting one by one")));
-        if let Some(before) = self.awake.replace(awake) {
-            // SAFETY: it comes from the method above, and ends once.
-            unsafe { mac.endActivity(&before) };
         }
     }
 }

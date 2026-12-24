@@ -179,10 +179,6 @@ define_class!(
             system::press_paste();
         }
 
-        /// Time for the next of the clips to paste one by one.
-        #[unsafe(method(goOn:))]
-        fn go_on(&self, _: Option<&AnyObject>) { self.ivars().queue.go_on() }
-
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
@@ -770,18 +766,11 @@ impl App {
         }
     }
 
-    /// Whether nobody has gone to another app since then.
-    pub fn same_app(&self, since: Moment) -> bool {
-        self.ivars().in_front.get().ago() > since.ago()
-    }
-
-    /// Moves on with the queue in some seconds, counting from the last time this was asked.
-    pub fn go_on_in(&self, seconds: f64) {
-        // SAFETY: the selector exists and takes one object argument.
-        unsafe {
-            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(goOn:), None);
-            self.performSelector_withObject_afterDelay(sel!(goOn:), None, seconds);
-        }
+    /// Whether an app that was behind then may still be: nobody has gone to another one, or
+    /// opened a menu, for which some apps have a look.
+    pub fn still_behind(&self, since: Moment) -> bool {
+        let v = self.ivars();
+        v.in_front.get().ago() > since.ago() && !(v.live && system::menu_opened(since))
     }
 
     pub fn pasted(&self, id: i64) {

@@ -1,5 +1,5 @@
 //! The few C interfaces AppKit does not cover: global hotkey, synthetic paste,
-//! accessibility permission and keyboard layout.
+//! accessibility permission, keyboard layout and what was pressed last.
 
 use copylatch_core::{Hotkey, settings::modifier};
 use objc2_app_kit::NSWorkspace;
@@ -70,7 +70,13 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     static _dispatch_main_q: c_void;
+    static _dispatch_source_type_timer: c_void;
     fn dispatch_async_f(queue: *const c_void, context: Ref, work: extern "C" fn(Ref));
+    fn dispatch_source_create(kind: *const c_void, handle: usize, mask: usize, queue: *const c_void) -> Ref;
+    fn dispatch_source_set_event_handler_f(source: Ref, work: extern "C" fn(Ref));
+    fn dispatch_source_set_timer(source: Ref, start: u64, interval: u64, leeway: u64);
+    fn dispatch_time(when: u64, nanoseconds: i64) -> u64;
+    fn dispatch_activate(source: Ref);
     fn malloc_zone_pressure_relief(zone: Ref, goal: usize) -> usize;
 }
 
@@ -100,6 +106,33 @@ pub fn day_start(at: i64, days: i32) -> i64 {
 pub fn on_main(work: extern "C" fn(*mut c_void)) {
     // SAFETY: the main queue lives as long as the process, no context is passed.
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), work) }
+}
+
+/// Rings on the main thread, and always on time. To save energy macOS puts off all other
+/// timers: by a millisecond or so, but by 75 to 100 when it takes an app for a service.
+pub struct Alarm(Ref);
+
+impl Alarm {
+    /// Never freed: the app needs one, and keeps it.
+    pub fn new(ring: extern "C" fn(*mut c_void)) -> Alarm {
+        const STRICT: usize = 1;
+        // SAFETY: the main queue lives as long as the process, no context is passed.
+        unsafe {
+            let timer =
+                dispatch_source_create(&raw const _dispatch_source_type_timer, 0, STRICT, &raw const _dispatch_main_q);
+            dispatch_source_set_event_handler_f(timer, ring);
+            dispatch_activate(timer);
+            Alarm(timer)
+        }
+    }
+
+    /// Rings once, in some seconds from now, and no longer when it was to ring before.
+    pub fn set(&self, seconds: f64) {
+        const NOW: u64 = 0;
+        const NEVER: u64 = u64::MAX;
+        // SAFETY: the timer is never freed.
+        unsafe { dispatch_source_set_timer(self.0, dispatch_time(NOW, (seconds * 1e9) as i64), NEVER, 0) };
+    }
 }
 
 /// Asks malloc to return free pages to the system.
@@ -262,6 +295,11 @@ pub fn pastes(since: Moment, in_front: Moment) -> u32 {
     let from = if in_front.at > since.at { in_front } else { since };
     let now = Moment::now();
     hands.with_command(now.keys.wrapping_sub(from.keys), now.modifiers.wrapping_sub(from.modifiers)).max(1)
+}
+
+/// Whether somebody opened a menu with the right button since then.
+pub fn menu_opened(since: Moment) -> bool {
+    Hands::now().menu < since.ago()
 }
 
 /// Presses Command-V in the active app.

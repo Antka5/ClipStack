@@ -378,19 +378,19 @@ type Told = Arc<Mutex<Vec<String>>>;
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>probe</title>
 <style>input,textarea,div{position:fixed;left:40px;width:400px;height:40px;font-size:18px} div{background:#eee;overflow:auto}</style>
 <input id=name style='top:20px'><input id=word type=password style='top:80px'><input id=mail style='top:140px'>
-<textarea id=busy style='top:20px;left:500px;height:200px'></textarea><textarea id=own style='top:240px;left:500px;height:200px'></textarea><textarea id=note style='top:200px;height:130px'></textarea><div id=rich contenteditable style='top:350px;height:130px'></div>
+<textarea id=busy style='top:20px;left:500px;height:200px'></textarea><textarea id=own style='top:240px;left:500px;height:90px'></textarea><textarea id=soft style='top:350px;left:500px;height:90px'></textarea><textarea id=note style='top:200px;height:130px'></textarea><div id=rich contenteditable style='top:350px;height:130px'></div>
 <script>const tell = s => fetch('/log?' + encodeURIComponent(s).replaceAll('%0A','/'));
 const all = [...document.querySelectorAll('input,textarea,div')];
 const top0 = () => window.mozInnerScreenY ?? (screenY + outerHeight - innerHeight);
 const where = () => all.forEach(e => { const r = e.getBoundingClientRect();
   tell('at ' + e.id + ' ' + (screenX + r.x + r.width/2) + ' ' + (top0() + r.y + r.height/2)) });
 setTimeout(where, 1500); setTimeout(where, 4000);
-const work = () => { const from = performance.now(); while (performance.now() - from < 450); };
+const work = ms => { const from = performance.now(); while (performance.now() - from < ms); };
 all.forEach(e => {
   e.onpaste = p => { const d = p.clipboardData, t = d.getData('text/plain'), h = d.getData('text/html');
     tell('paste in ' + e.id + ': ' + t + ' and ' + h.length + ' of html');
-    if (e.id == 'own') { p.preventDefault(); e.setRangeText(t, e.selectionStart, e.selectionEnd, 'end'); work(); tell('own = ' + e.value) } };
-  e.oninput = () => { if (e.id == 'busy') work(); tell(e.id + ' = ' + (e.value ?? e.innerText)) } });
+    if (e.id == 'own') { p.preventDefault(); e.setRangeText(t, e.selectionStart, e.selectionEnd, 'end'); work(450); tell('own = ' + e.value) } };
+  e.oninput = () => { if (e.id == 'busy') work(450); if (e.id == 'soft') work(200); tell(e.id + ' = ' + (e.value ?? e.innerText)) } });
 </script>";
 
 /// A page that tells what is pasted in it.
@@ -456,7 +456,7 @@ fn enter(mtm: MainThreadMarker, at: NSPoint) {
 }
 
 fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, told: &Told) {
-    let there = || ["name", "word", "note", "rich", "busy", "own"].map(|id| place(told, id));
+    let there = || ["name", "word", "note", "rich", "busy", "own", "soft"].map(|id| place(told, id));
     let end = Instant::now() + Duration::from_secs(60);
     while there().iter().any(Option::is_none) && Instant::now() < end {
         live(mtm, 200);
@@ -468,7 +468,7 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
         click(mtm, at);
         live(mtm, 1500);
     }
-    let [Some(first), Some(word), Some(note), Some(rich), Some(busy), Some(own)] = there() else {
+    let [Some(first), Some(word), Some(note), Some(rich), Some(busy), Some(own), Some(soft)] = there() else {
         picture(shots, name);
         return say!("   {name} never told where its fields are");
     };
@@ -515,8 +515,22 @@ fn browser(mtm: MainThreadMarker, shots: Option<&Path>, name: &str, id: &str, to
     start(mtm, &format!("{name}, as quickly as one can"), &WORDS, false);
     pastes(mtm, &AT_ONCE);
     say!("   left {}", left());
+    // V again and again, without letting go of Command.
+    enter(mtm, note);
+    start(mtm, &format!("{name}, with Command held down"), &WORDS, false);
+    key(55, true, COMMAND);
+    for _ in 0..6 {
+        key(V, true, COMMAND);
+        V_AT.set(Some(Instant::now()));
+        live(mtm, 60);
+        key(V, false, COMMAND);
+        live(mtm, 140);
+    }
+    key(55, false, 0);
+    live(mtm, 700);
+    say!("   left {}", left());
     // It takes a while for each one, and the keys do not wait for it.
-    for (at, how) in [(busy, "busy after it"), (own, "that pastes by itself")] {
+    for (at, how) in [(busy, "busy after it"), (own, "that pastes by itself"), (soft, "a little busy")] {
         enter(mtm, at);
         live(mtm, 600);
         start(mtm, &format!("{name}, quickly in a page {how}"), &WORDS, false);
