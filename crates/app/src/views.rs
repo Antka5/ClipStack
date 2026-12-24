@@ -13,12 +13,12 @@ use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
-    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling,
-    NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu,
-    NSMenuItem, NSSearchField, NSSearchFieldCell, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment,
-    NSTextContainer, NSTextField, NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSWindingRule, NSWorkspace,
+    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent,
+    NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
+    NSLineJoinStyle, NSMenu, NSMenuItem, NSSearchField, NSSearchFieldCell, NSTableCellView, NSTableRowView,
+    NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -117,10 +117,54 @@ pub const APP: f64 = 824.0 / 1024.0;
 /// The same for a folder, the widest icon among those of files.
 pub const FILE: f64 = 0.92;
 
-/// The color of what is selected. White is readable on all of them but yellow.
-pub fn color(tint: Tint) -> Retained<NSColor> {
-    let [r, g, b] = match tint {
-        Tint::Mac => return NSColor::controlAccentColor(),
+/// Whether the Mac is set to **Increase Contrast**. It costs nothing to ask, and with every
+/// opening the panel and the preview ask again.
+pub fn more_contrast() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+/// How much light the selection gives off, from 0 to 1. White over it, and it over dark
+/// glass, both stand out enough only around here: 4.57 and 3.06 to 1.
+const SELECTION: f64 = 0.18;
+
+fn srgb([r, g, b]: [f64; 3]) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+}
+
+/// Red, green and blue as amounts of light, which can be added and scaled.
+fn light(rgb: [f64; 3]) -> [f64; 3] {
+    rgb.map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
+}
+
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The hue of an accent color, as light or as dark as texts over it need. A color
+/// that is already darker stays as it is on light glass.
+fn readable(accent: [f64; 3], dark: bool) -> [f64; 3] {
+    let from = light(accent);
+    let now = luminance(from);
+    // Yellow. With white over it, it would be brown: it has black, and on light glass it is
+    // gold, or it would not be seen.
+    if now > 0.5 {
+        return if dark { accent } else { [0xA6, 0x7C, 0x00].map(|c| f64::from(c) / 255.0) };
+    }
+    let light = if now > SELECTION {
+        from.map(|c| c * SELECTION / now)
+    } else if dark {
+        let white = (SELECTION - now) / (1.0 - now);
+        from.map(|c| c + (1.0 - c) * white)
+    } else {
+        return accent;
+    };
+    light.map(|c| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 })
+}
+
+/// What is selected, on dark glass or on light glass.
+fn selection(tint: Tint, dark: bool) -> [f64; 3] {
+    let accent = match tint {
+        Tint::Mac => mac_accent(dark),
         Tint::Blue => [0x00, 0x7A, 0xFF],
         Tint::Purple => [0x95, 0x3D, 0x96],
         Tint::Pink => [0xD9, 0x3B, 0x86],
@@ -129,29 +173,58 @@ pub fn color(tint: Tint) -> Retained<NSColor> {
         Tint::Yellow => [0xFF, 0xC7, 0x26],
         Tint::Green => [0x43, 0x93, 0x2A],
         Tint::Graphite => [0x70, 0x70, 0x75],
-    }
-    .map(|c| f64::from(c) / 255.0);
-    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+    };
+    readable(accent.map(|c| f64::from(c) / 255.0), dark)
 }
 
-/// The color of the text over it.
+/// The accent color of the Mac, from 0 to 255. It is not the same in light and dark.
+fn mac_accent(dark: bool) -> [u8; 3] {
+    let accent = Cell::new([0x00, 0x7A, 0xFF]);
+    let read = StackBlock::new(|| {
+        let Some(c) = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) else {
+            return;
+        };
+        let parts = [c.redComponent(), c.greenComponent(), c.blueComponent()];
+        accent.set(parts.map(|c| (c * 255.0).round() as u8));
+    });
+    // SAFETY: constants of AppKit.
+    let look = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+    if let Some(look) = NSAppearance::appearanceNamed(look) {
+        look.performAsCurrentDrawingAppearance(&read);
+    }
+    accent.get()
+}
+
+/// The color of what is selected: the hue the user chose, made readable.
+pub fn color(tint: Tint) -> Retained<NSColor> {
+    dynamic(move |dark| srgb(selection(tint, dark)))
+}
+
+/// The color of the text over it: white, unless black is needed to read it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
-    if tint == Tint::Yellow { NSColor::blackColor() } else { NSColor::alternateSelectedControlTextColor() }
+    dynamic(move |dark| if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() })
+}
+
+fn has_black(tint: Tint, dark: bool) -> bool {
+    1.05 / (luminance(light(selection(tint, dark))) + 0.05) < 4.5
 }
 
 /// The color behind the words of a search. On the selected row it moves away from the
 /// color of the text, which gets easier to read. On dark glass some colors are as
 /// dark as the glass, so there all of them are lighter.
 fn color_behind(tint: Tint, selected: bool) -> Retained<NSColor> {
-    let color = color(tint);
-    match (selected, tint) {
-        (true, Tint::Yellow) => NSColor::colorWithWhite_alpha(1.0, 0.5),
+    let dark = is_dark(&NSAppearance::currentDrawingAppearance());
+    let color = || srgb(selection(tint, dark));
+    match (selected, dark) {
+        (true, _) if has_black(tint, dark) => NSColor::colorWithWhite_alpha(1.0, 0.5),
         (true, _) => NSColor::colorWithWhite_alpha(0.0, 0.25),
-        (false, _) if is_dark(&NSAppearance::currentDrawingAppearance()) => {
-            let lighter = color.blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
-            lighter.unwrap_or(color).colorWithAlphaComponent(0.3)
+        // The darker of the two colors: under white, a lighter one would be worse than usual.
+        _ if more_contrast() => srgb(selection(tint, false)).colorWithAlphaComponent(0.6),
+        (false, true) => {
+            let lighter = color().blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
+            lighter.unwrap_or_else(color).colorWithAlphaComponent(0.3)
         }
-        (false, _) => color.colorWithAlphaComponent(0.4),
+        (false, false) => color().colorWithAlphaComponent(0.35),
     }
 }
 
@@ -274,6 +347,29 @@ pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
     }
 }
 
+/// The edge of a view, inside it. No color, no edge.
+fn outline(view: &NSView, color: Option<&NSColor>, width: f64) {
+    let Some(layer) = view.layer() else { return };
+    let color = color.map(NSColor::CGColor);
+    // SAFETY: two properties of CALayer, with their types.
+    unsafe {
+        let _: () = msg_send![&*layer, setBorderColor: color.as_deref()];
+        let _: () = msg_send![&*layer, setBorderWidth: if color.is_some() { width } else { 0.0 }];
+    }
+}
+
+/// Colors what is selected, or takes its color away. With Increase Contrast it has an
+/// edge too, as the buttons of macOS do.
+pub fn fill_selected(view: &NSView, color: Option<&NSColor>, radius: f64) {
+    let paint = StackBlock::new(|| {
+        fill(view, color, radius);
+        let edge = color.filter(|_| more_contrast()).map(|_| NSColor::labelColor());
+        outline(view, edge.as_deref(), 1.0);
+    });
+    // As drawings do. On light glass the same color would be darker.
+    NSApplication::sharedApplication(view.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+}
+
 /// A sample of a color, for the menus.
 pub fn dot(tint: Tint) -> Retained<NSImage> {
     // Wider than the dot, or it would touch the name.
@@ -386,7 +482,26 @@ fn small_symbol(name: &str, side: f64, color: &NSColor) -> Option<Retained<NSIma
 /// Secondary text for use directly on glass. There the system color is blended
 /// with the background and nearly disappears in dark mode.
 pub fn soft_text() -> Retained<NSColor> {
-    ink(0.65, 0.65)
+    ink_or(0.65, 0.65, 0.85)
+}
+
+/// The small texts of the list and of the preview: the titles of the sections, the second
+/// line of a clip and its keys. The least that can be read on the glass, so that the titles
+/// come first.
+pub fn small_text() -> Retained<NSColor> {
+    ink_or(0.55, 0.55, 0.85)
+}
+
+/// The title of a clip.
+pub fn title_text() -> Retained<NSColor> {
+    if more_contrast() { ink(1.0, 1.0) } else { NSColor::labelColor() }
+}
+
+/// The filter that hides nothing, when it is on, and its name. It is on nearly always, so
+/// it leaves the color to the selected clip.
+pub fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
+    let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
+    if more_contrast() { (ink(0.55, 0.55), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
 
 fn is_dark(look: &NSAppearance) -> bool {
@@ -397,11 +512,23 @@ fn is_dark(look: &NSAppearance) -> bool {
 
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
+    dynamic(
+        move |is_dark| {
+            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
+        },
+    )
+}
+
+/// The same, but `more` on both with Increase Contrast.
+fn ink_or(light: f64, dark: f64, more: f64) -> Retained<NSColor> {
+    if more_contrast() { ink(more, more) } else { ink(light, dark) }
+}
+
+/// A color that is chosen when it is drawn, knowing if that is on dark.
+fn dynamic(color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
     let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
         // SAFETY: AppKit passes a valid appearance.
-        let is_dark = is_dark(unsafe { look.as_ref() });
-        let color =
-            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) };
+        let color = color(is_dark(unsafe { look.as_ref() }));
         NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
     });
     // SAFETY: the block returns an autoreleased color, as documented.
@@ -649,14 +776,16 @@ impl IconButton {
     fn restyle(&self, seconds: f64) {
         let v = self.ivars();
         let (pressed, hovered) = (self.isHighlighted() && !self.isHidden(), v.hovered.get());
+        let more = more_contrast();
+        let (lit, down) = if more { (0.2, 0.35) } else { (0.1, 0.2) };
         let back = if pressed {
-            0.2
+            down
         } else if hovered {
-            0.1
+            lit
         } else {
             0.0
         };
-        let opacity = if pressed || hovered || v.active.get() { 1.0 } else { 0.85 };
+        let opacity = if pressed || hovered || more || v.active.get() { 1.0 } else { 0.85 };
         let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         let seconds = if still { 0.0 } else { seconds };
         if let Some(layer) = self.layer().filter(|_| seconds == 0.0) {
@@ -845,6 +974,10 @@ define_class!(
                     None => ink(light, dark),
                 };
                 let side = self.frame().size.height;
+                let thin = |selected, light, dark| {
+                    if more_contrast() { shade(1.0, 0.6, 0.7) } else { shade(selected, light, dark) }
+                };
+                let symbol = if more_contrast() { shade(1.0, 0.85, 0.85) } else { shade(1.0, 0.6, 0.75) };
                 // Around a symbol, or a small picture, and through a transparent one.
                 let quiet = shade(0.2, 0.08, 0.14);
                 let (picture, back, edge) = match &*v.front.borrow() {
@@ -852,22 +985,18 @@ define_class!(
                         let [r, g, b, a] = color.map(|c| f64::from(c) / 255.0);
                         let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
                         let color = if a < 1.0 { checkered(color, side / 4.0) } else { color };
-                        (None, color, shade(1.0, 0.3, 0.45))
+                        (None, color, thin(1.0, 0.3, 0.45))
                     }
-                    Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
-                    Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
+                    Front::Picture(picture) => (Some(picture.clone()), quiet, thin(0.35, 0.12, 0.2)),
+                    Front::Symbol(name) => (small_symbol(name, side, &symbol), quiet, NSColor::clearColor()),
                     // It is somewhere else, and the tile is hidden.
                     Front::Icon(_) => return,
                 };
                 fill(self, Some(&back), v.radius);
                 let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
-                // SAFETY: properties of CALayer, with their types. The contents can be an
-                // image of AppKit.
-                unsafe {
-                    let _: () = msg_send![&*layer, setContents: picture.as_deref()];
-                    let _: () = msg_send![&*layer, setBorderColor: &*edge.CGColor()];
-                    let _: () = msg_send![&*layer, setBorderWidth: pixel];
-                }
+                outline(self, Some(&edge), pixel);
+                // SAFETY: a property of CALayer, whose contents can be an image of AppKit.
+                let _: () = unsafe { msg_send![&*layer, setContents: picture.as_deref()] };
             });
             self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
@@ -955,10 +1084,10 @@ define_class!(
             if style == NSBackgroundStyle::Emphasized {
                 let on = color_over(app().look().tint);
                 v.title.setTextColor(Some(&on));
-                v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
+                v.subtitle.setTextColor(Some(&on));
             } else {
-                v.title.setTextColor(Some(&NSColor::labelColor()));
-                v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                v.title.setTextColor(Some(&title_text()));
+                v.subtitle.setTextColor(Some(&small_text()));
             }
             self.color_key();
         }
@@ -970,9 +1099,9 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
+            let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
+            fill_selected(self, selected.then(|| color(tint)).as_deref(), 7.0);
             let paint = StackBlock::new(|| {
-                let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
-                fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
                 if self.ivars().order.get().is_some() {
                     let badge = &self.ivars().badge;
                     fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
@@ -980,7 +1109,6 @@ define_class!(
                 let mark = color_behind(tint, selected);
                 self.ivars().marks.subviews().iter().for_each(|m| fill(&m, Some(&mark), 3.0));
             });
-            // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
 
@@ -1018,7 +1146,7 @@ impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleNone);
-        let title = label(mtm, "", 0.0, &NSColor::labelColor());
+        let title = label(mtm, "", 0.0, &title_text());
         title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
             title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
@@ -1027,9 +1155,9 @@ impl ClipCell {
                 cell.setTruncatesLastVisibleLine(true);
             }
         }
-        let subtitle = label(mtm, "", 11.0 * sizes.scale, &NSColor::secondaryLabelColor());
+        let subtitle = label(mtm, "", 11.0 * sizes.scale, &small_text());
         subtitle.setHidden(sizes.lines == 1);
-        let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
+        let key = label(mtm, "", 11.0 * sizes.scale, &small_text());
         let badge = NSView::new(mtm);
         badge.setHidden(true);
         let this = Self::alloc(mtm).set_ivars(CellIvars {
@@ -1114,9 +1242,9 @@ impl ClipCell {
         let color = if v.order.get().is_some() {
             color(tint)
         } else if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
-            color_over(tint).colorWithAlphaComponent(0.8)
+            color_over(tint)
         } else {
-            NSColor::tertiaryLabelColor()
+            small_text()
         };
         v.key.setTextColor(Some(&color));
         self.setNeedsDisplay(true);

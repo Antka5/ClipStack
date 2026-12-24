@@ -1270,7 +1270,7 @@ impl Panel {
             Entry::Header(s) => {
                 let (height, scale) = (v.sizes.header, v.sizes.scale);
                 let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, height));
-                let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
+                let l = views::label(mtm, s.title(), 11.0 * scale, &views::small_text());
                 // Short enough to never need all the width. Labels keep two points free on
                 // each side.
                 l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
@@ -1770,18 +1770,18 @@ impl Panel {
         self.say_filter();
     }
 
-    /// The filter in use has the same color as the selected clip. Only the one of
-    /// the Mac comes by itself.
+    /// The filter in use has the color of the selected clip, except the one that hides
+    /// nothing. AppKit would draw it two points taller than the others, and only with the
+    /// accent color of the Mac.
     fn mark_filter(&self) {
         let tint = app().look().tint;
         for (i, b) in self.ivars().chips.borrow().iter().enumerate() {
             let on = i == self.ivars().filter.get();
             b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-            if tint != Tint::Mac {
-                views::fill(b, on.then(|| views::color(tint)).as_deref(), 6.0);
-                b.setBordered(!on);
-                b.setContentTintColor(on.then(|| views::color_over(tint)).as_deref());
-            }
+            let (back, name) = if i == 0 { views::neutral() } else { (views::color(tint), views::color_over(tint)) };
+            views::fill_selected(b, on.then_some(&*back), 6.0);
+            b.setBordered(!on);
+            b.setContentTintColor(on.then_some(&*name));
         }
     }
 
