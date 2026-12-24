@@ -22,14 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-const LATEST: &str = "https://api.github.com/repos/Antka5/ClipStack/releases/latest";
-const PAGE: &str = "https://github.com/Antka5/ClipStack/releases/latest";
-/// The repository still has the old name of the app. Once it takes the new one, GitHub
-/// sends the addresses above on, but answers with the second of these.
-const DOWNLOADS: [&str; 2] = [
-    "https://github.com/Antka5/ClipStack/releases/download/",
-    "https://github.com/Antka5/Copylatch/releases/download/",
-];
+const LATEST: &str = "https://api.github.com/repos/Antka5/Copylatch/releases/latest";
+const PAGE: &str = "https://github.com/Antka5/Copylatch/releases/latest";
+const DOWNLOADS: &str = "https://github.com/Antka5/Copylatch/releases/download/";
 /// Self-tests may also read local files. The app we publish never does.
 const PROTOCOLS: &str = if cfg!(feature = "self-test") { "=https,file" } else { "=https" };
 
@@ -328,9 +323,7 @@ pub fn parse(json: &[u8]) -> Option<Release> {
         .filter_map(|a| a.downcast::<NSDictionary>().ok())
         .find(|a| string(a, "name").as_deref() == Some(&name))
         .and_then(|a| string(&a, "browser_download_url"))
-        .filter(|u| {
-            DOWNLOADS.iter().any(|d| u.starts_with(d)) || cfg!(feature = "self-test") && u.starts_with("file://")
-        })?;
+        .filter(|u| u.starts_with(DOWNLOADS) || cfg!(feature = "self-test") && u.starts_with("file://"))?;
     Some(Release { version, notes: text::plain_notes(&string(&root, "body").unwrap_or_default()), url })
 }
 
