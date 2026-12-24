@@ -33,14 +33,23 @@ impl Origin {
     }
 }
 
+/// What the pasteboard offers, in every item.
+pub fn types(board: &NSPasteboard) -> Vec<String> {
+    board.types().map(|all| all.iter().map(|t| t.to_string()).collect()).unwrap_or_default()
+}
+
+fn private(types: &[String]) -> bool {
+    types.iter().any(|t| uti::PRIVATE.contains(&t.as_str()))
+}
+
 /// Reads the pasteboard, unless its contents are private, ignored or empty.
-/// Types are checked first, so private data is never even read.
+/// Types are checked first, so data already marked as private is never even read.
 pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option<Capture> {
     if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
         return None;
     }
-    let all: Vec<String> = board.types()?.iter().map(|t| t.to_string()).collect();
-    if all.iter().any(|t| uti::PRIVATE.contains(&t.as_str())) {
+    let all = types(board);
+    if private(&all) {
         return None;
     }
     let items = board.pasteboardItems()?;
@@ -74,6 +83,11 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
             }
             capture.reps.push(Representation { item: index as u32, uti: t.into(), data: data.to_vec() });
         }
+    }
+    // An app may add the marker right after the contents: a password must not get
+    // through because we were quicker.
+    if private(&types(board)) {
+        return None;
     }
     (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture)
 }

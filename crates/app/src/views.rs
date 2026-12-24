@@ -17,8 +17,8 @@ use objc2_app_kit::{
     NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString, ns_string,
+    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
+    NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -184,9 +184,10 @@ pub fn full_date(at: i64) -> String {
     format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::ShortStyle)
 }
 
-/// Safe in file names.
+/// Safe in file names, and the same year for every calendar of the Mac.
 pub fn file_stamp(at: i64) -> String {
     let f = NSDateFormatter::new();
+    f.setLocale(Some(&NSLocale::localeWithLocaleIdentifier(ns_string!("en_US_POSIX"))));
     f.setDateFormat(Some(ns_string!("yyyy-MM-dd HH.mm.ss")));
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0)).to_string()
 }
@@ -622,8 +623,4 @@ pub fn install_main_menu(mtm: MainThreadMarker) {
     holder.setSubmenu(Some(&edit));
     main.addItem(&holder);
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&main));
-}
-
-pub fn views(list: &[&NSView]) -> Retained<NSArray<NSView>> {
-    NSArray::from_slice(list)
 }

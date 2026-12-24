@@ -6,7 +6,7 @@ use crate::images;
 use crate::panel::{Panel, glass, picture};
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, rect};
-use clipstack_core::{Clip, Kind, text, uti};
+use clipstack_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
@@ -94,12 +94,14 @@ impl Preview {
         for (i, (name, value)) in facts.iter().enumerate() {
             let (x, y) = (PAD + (column + GUTTER) * (i % columns) as f64, y + LINE * (i / columns) as f64);
             let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
-            l.setFrame(rect(x - 2.0, y, 90.0, 16.0));
+            // A date can need all the room its name leaves.
+            let named = l.intrinsicContentSize().width;
+            l.setFrame(rect(x - 2.0, y, named + 4.0, 16.0));
             page.addSubview(&l);
             let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
             r.setAlignment(NSTextAlignment::Right);
             r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-            r.setFrame(rect(x + 80.0, y, column - 78.0, 16.0));
+            r.setFrame(rect(x + named, y, column + 2.0 - named, 16.0));
             r.setToolTip(Some(&NSString::from_str(value)));
             page.addSubview(&r);
         }
@@ -225,14 +227,8 @@ fn actions(c: &Clip) -> Vec<(&'static str, Sel)> {
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     match c.kind {
         Kind::Image => out.push((tr().save, sel!(saveClip:))),
-        Kind::Text => {
-            let formatted = app()
-                .store()
-                .representations(c.id)
-                .is_ok_and(|r| r.iter().any(|r| r.uti == uti::HTML || r.uti == uti::RTF));
-            if formatted {
-                out.push((tr().plain_text, sel!(pastePlain:)));
-            }
+        Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {
+            out.push((tr().plain_text, sel!(pastePlain:)));
         }
         _ => {}
     }

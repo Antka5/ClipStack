@@ -350,6 +350,15 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
+    /// Chooses the page about the app, wherever it is among the others.
+    pub fn turn_to_about(&self) {
+        let Some(tabs) = self.ivars()._tabs.get() else { return };
+        let about = NSString::from_str(tr().about);
+        if let Some(page) = tabs.tabViewItems().iter().position(|t| t.label() == about) {
+            tabs.setSelectedTabViewItemIndex(page as NSInteger);
+        }
+    }
+
     /// Opens where `old` was and frees it from its window. The texts of a window
     /// are set when it is built, so a new language takes a new window.
     pub fn replace(&self, old: &Prefs) {
@@ -590,7 +599,7 @@ impl Prefs {
             .map(|(name, control)| {
                 let name = if name.is_empty() { String::new() } else { format!("{name}{}", tr().colon) };
                 let l = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
-                views::views(&[&l, control])
+                NSArray::from_slice(&[&*l as &NSView, control])
             })
             .collect();
         let grid = NSGridView::gridViewWithViews(&NSArray::from_retained_slice(&cells), mtm);
@@ -877,6 +886,13 @@ impl Prefs {
         let names = vec![String::new(); Language::ALL.len() + 1];
         let menu = self.popup(Field::Language, &names, index as usize);
         self.change(&menu);
+    }
+
+    /// The name of the page on show.
+    #[cfg(feature = "self-test")]
+    pub fn page_name(&self) -> String {
+        let tabs = self.ivars()._tabs.get().expect("built");
+        tabs.tabViewItems().objectAtIndex(tabs.selectedTabViewItemIndex() as usize).label().to_string()
     }
 
     #[cfg(feature = "self-test")]

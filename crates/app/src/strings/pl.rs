@@ -34,7 +34,7 @@ pub const STRINGS: Strings = Strings {
     paused: "Wstrzymano: kopie nie są zachowywane",
     pause: "Wstrzymaj",
     resume: "Wznów",
-    settings: "Ustawienia",
+    settings_and_more: "Ustawienia i nie tylko",
 
     now: "teraz",
     minutes_ago: |n| format!("{n} min temu"),
@@ -67,6 +67,7 @@ pub const STRINGS: Strings = Strings {
 
     open_history: "Otwórz historię",
     clear_history: "Wyczyść historię…",
+    about_clipstack: "ClipStack…",
     open_settings: "Ustawienia…",
     look_for_updates: "Szukaj uaktualnień…",
     quit: "Zakończ ClipStack",

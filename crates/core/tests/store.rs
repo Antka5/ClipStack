@@ -124,6 +124,39 @@ fn images_keep_thumbnail_and_size() {
 }
 
 #[test]
+fn a_picture_is_found_by_every_page_it_came_from() {
+    let mut s = Store::in_memory().unwrap();
+    let mut copy = |page: Option<&str>, at| {
+        let (mut c, k) = clip(uti::PNG, b"same", "Safari");
+        c.source_url = page.map(String::from);
+        s.insert(&c, k, None, at).unwrap().id
+    };
+    let id = copy(Some("https://one.example/a"), 1);
+    assert_eq!([copy(Some("https://two.example/b"), 2), copy(None, 3)], [id, id]);
+    assert_eq!(s.clip(id).unwrap().unwrap().source_url.as_deref(), Some("https://two.example/b"));
+    assert_eq!([ids(&s, "one.example"), ids(&s, "two.example")], [[id], [id]]);
+}
+
+#[test]
+fn several_texts_are_shown_together() {
+    let mut s = Store::in_memory().unwrap();
+    let reps = ["uno", "due"].iter().zip(0..);
+    let reps = reps.map(|(t, item)| Representation { item, uti: uti::TEXT.into(), data: t.as_bytes().to_vec() });
+    let (c, k) = Capture { reps: reps.collect(), ..Default::default() }.normalize().unwrap();
+    let id = s.insert(&c, k, None, 1).unwrap().id;
+    assert_eq!(s.text(id, 100).unwrap().as_deref(), Some("uno\ndue"));
+    assert_eq!(s.text(id, 5).unwrap().as_deref(), Some("uno\nd"));
+}
+
+#[test]
+fn formatting_is_noticed() {
+    let mut s = Store::in_memory().unwrap();
+    let plain = text(&mut s, "semplice", 1);
+    let rich = add(&mut s, uti::HTML, b"<b>ricco</b>", "Safari", 2);
+    assert!(!s.is_formatted(plain).unwrap() && s.is_formatted(rich).unwrap());
+}
+
+#[test]
 fn several_files_come_back_in_order() {
     let mut s = Store::in_memory().unwrap();
     let reps = (0..12)
