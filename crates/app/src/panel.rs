@@ -207,6 +207,14 @@ struct Opening {
     from_icon: bool,
 }
 
+/// A clip while its name is being written, in a field over its title.
+struct Naming {
+    clip: i64,
+    field: Retained<NSTextField>,
+    /// The field and what is around it.
+    frame: Retained<NSView>,
+}
+
 /// Something that can be dragged into another app.
 type Writer = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
 
@@ -224,6 +232,7 @@ pub struct Ivars {
     entries: RefCell<Vec<Entry>>,
     filter: Cell<usize>,
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
+    naming: RefCell<Option<Naming>>,
     preview: RefCell<Option<Rc<Preview>>>,
     preview_left: Cell<bool>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
@@ -268,7 +277,20 @@ define_class!(
 
     unsafe impl NSControlTextEditingDelegate for Panel {
         #[unsafe(method(controlTextDidChange:))]
-        fn text_changed(&self, _: &NSNotification) { self.search() }
+        fn text_changed(&self, news: &NSNotification) {
+            if is_about_search(news) {
+                self.search();
+            }
+        }
+
+        /// The keyboard went from a name to the search. AppKit is still at work on the
+        /// field, which can only go later.
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_left(&self, news: &NSNotification) {
+            if !is_about_search(news) {
+                self.soon(sel!(stopNaming:), 0.0);
+            }
+        }
     }
     unsafe impl NSTextFieldDelegate for Panel {}
     unsafe impl NSSearchFieldDelegate for Panel {}
@@ -324,7 +346,7 @@ define_class!(
 
     unsafe impl NSMenuDelegate for Panel {
         #[unsafe(method(menuNeedsUpdate:))]
-        fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu) }
+        fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu, self.ivars().table.clickedRow()) }
 
         /// An open menu keeps the mouse for itself, so nobody tells that it has left.
         #[unsafe(method(menuDidClose:))]
@@ -396,6 +418,12 @@ define_class!(
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().toggle_pin(id)) }
 
+        #[unsafe(method(renameClip:))]
+        fn rename_clip(&self, _: Option<&AnyObject>) { self.act(|id| self.start_naming(id)) }
+
+        #[unsafe(method(stopNaming:))]
+        fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.stop_naming(true) }
+
         #[unsafe(method(deleteClip:))]
         fn delete_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().delete(id)) }
 
@@ -416,6 +444,11 @@ define_class!(
         }
     }
 );
+
+/// Whether a change in a text field is one of the search, and not of a name.
+fn is_about_search(news: &NSNotification) -> bool {
+    news.object().is_some_and(|o| o.downcast::<NSSearchField>().is_ok())
+}
 
 /// The most useful keys and what they do.
 fn keys() -> String {
@@ -477,6 +510,7 @@ impl Panel {
             entries: RefCell::default(),
             filter: Cell::new(0),
             icons: RefCell::default(),
+            naming: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
             pointed: Cell::new(None),
@@ -718,19 +752,25 @@ impl Panel {
         v.table.reloadData();
         self.start_over();
         crate::app::present(&v.window, true);
-        v.window.makeFirstResponder(Some(&v.search));
-        let tint = app().look().tint;
-        let editor = v.search.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok());
-        if let Some(e) = editor.filter(|_| tint != Tint::Mac) {
-            e.setInsertionPointColor(Some(&views::color(tint)));
-        }
+        self.write_in(&v.search);
         v.known.set(v.window.frame());
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
     }
 
+    /// Gives the keyboard to a text field, with the caret in the chosen color.
+    fn write_in(&self, field: &NSTextField) {
+        self.ivars().window.makeFirstResponder(Some(field));
+        let tint = app().look().tint;
+        if let Some(e) = editor(field).filter(|_| tint != Tint::Mac) {
+            e.setInsertionPointColor(Some(&views::color(tint)));
+        }
+    }
+
     pub fn close(&self) {
         let v = self.ivars();
+        // What was written so far is kept, as when one clicks elsewhere in the Finder.
+        self.stop_naming(true);
         self.settle();
         // SAFETY: cancels only requests made by this object.
         unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(self) };
@@ -770,13 +810,18 @@ impl Panel {
 
     /// Lists what is wanted now, from the top.
     fn search(&self) {
+        self.stop_naming(true);
         self.refill();
         self.start_over();
     }
 
-    /// Reads the history again, keeping the selection where it was, if any.
+    /// Reads the history again, keeping the selection where it was, if any. While a
+    /// name is being written it waits: the field is in one of the rows.
     pub fn reload(&self) {
         let v = self.ivars();
+        if v.naming.borrow().is_some() {
+            return;
+        }
         let (row, id) = (v.table.selectedRow(), self.selected());
         self.refill();
         // The selected clip is gone: stay on the same line.
@@ -1010,7 +1055,7 @@ impl Panel {
 
     fn mouse_counts(&self) -> bool {
         // Whoever runs the tests may move it over the panel.
-        app().live() && NSEvent::mouseLocation() != self.ivars().resting.get()
+        app().live() && NSEvent::mouseLocation() != self.ivars().resting.get() && self.ivars().naming.borrow().is_none()
     }
 
     /// The mouse is on a row, or on none.
@@ -1088,18 +1133,84 @@ impl Panel {
         }
     }
 
+    // MARK: Names
+
+    /// Puts a field over the title of a clip in the list, to write its name.
+    fn start_naming(&self, id: i64) {
+        let v = self.ivars();
+        let clip = app().store().clip(id).ok().flatten();
+        let Some((clip, row)) = clip.zip(self.row_of(id)) else { return };
+        self.ignore_mouse();
+        v.table.scrollRowToVisible(row);
+        let line = v.table.rowViewAtRow_makeIfNecessary(row, true);
+        let cell = v.table.viewAtColumn_row_makeIfNecessary(0, row, true).and_then(|c| c.downcast::<ClipCell>().ok());
+        let Some((line, cell)) = line.zip(cell) else { return };
+        let title = line.convertRect_fromView(cell.make_room(), Some(&cell));
+        let (frame, field) = views::name_field(self.mtm(), title, &v.sizes);
+        // What the clip is called without a name, which is what an empty field gives.
+        field.setPlaceholderString(Some(&NSString::from_str(&views::own_title(&clip))));
+        field.setStringValue(&NSString::from_str(&clip.name.unwrap_or_default()));
+        field.setAccessibilityLabel(Some(&NSString::from_str(tr().rename)));
+        // SAFETY: the delegate is this object, which outlives its views.
+        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        line.addSubview(&frame);
+        v.naming.replace(Some(Naming { clip: id, field: field.clone(), frame }));
+        self.write_in(&field);
+    }
+
+    /// Goes back to the list, with or without the name just written. False when
+    /// nobody was writing one.
+    pub fn stop_naming(&self, save: bool) -> bool {
+        let v = self.ivars();
+        let Some(Naming { clip, field, frame }) = v.naming.take() else { return false };
+        // SAFETY: nobody has to hear about a field that goes away.
+        unsafe { field.setDelegate(None) };
+        if v.search.currentEditor().is_none() {
+            self.write_in(&v.search);
+            // It would select what was searched, and the next key would replace it.
+            if let Some(e) = editor(&v.search) {
+                e.setSelectedRange(NSRange::new(e.string().length(), 0));
+            }
+        }
+        // Read only now: by leaving the field, a word still being composed is final.
+        if save {
+            app().rename(clip, &field.stringValue().to_string());
+        }
+        frame.removeFromSuperview();
+        self.ignore_mouse();
+        self.reload();
+        true
+    }
+
+    /// Handles a key while a name is being written. All that is not here goes to the
+    /// field: no key does anything to the clip.
+    fn naming_key(&self, event: &NSEvent, editor: Option<&NSTextView>) -> bool {
+        match event.keyCode() {
+            36 | 76 | 48 => self.stop_naming(true),
+            53 => self.stop_naming(false),
+            _ if event.modifierFlags().contains(NSEventModifierFlags::Command) => {
+                editor.is_some_and(|e| edit(e, &letter(event)))
+            }
+            _ => false,
+        }
+    }
+
     // MARK: Keyboard
 
     /// Handles a key before the search field sees it. True when consumed.
     pub fn key(&self, event: &NSEvent) -> bool {
         let v = self.ivars();
-        let editor = v.search.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok());
+        let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
+        let editor = editor(name.as_deref().unwrap_or(&v.search));
         // Never interfere with accents and Asian input methods while composing.
         if editor.as_ref().is_some_and(|e| {
             let marked: bool = unsafe { msg_send![&**e, hasMarkedText] };
             marked
         }) {
             return false;
+        }
+        if name.is_some() {
+            return self.naming_key(event, editor.as_deref());
         }
         let flags = event.modifierFlags();
         let command = flags.contains(NSEventModifierFlags::Command);
@@ -1124,11 +1235,7 @@ impl Panel {
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
             51 if command => self.act(|id| app().delete(id)),
-            code if command || control => {
-                let typed = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
-                let key = system::shortcut_key(code, typed.unwrap_or_default(), shift);
-                return self.shortcut(&key, command, editor.as_deref());
-            }
+            _ if command || control => return self.shortcut(&letter(event), command, editor.as_deref()),
             _ => return false,
         }
         true
@@ -1146,6 +1253,7 @@ impl Panel {
         }
         match key {
             "p" => self.act(|id| app().toggle_pin(id)),
+            "r" => self.act(|id| self.start_naming(id)),
             "s" => self.act(|id| {
                 if matches!(app().store().clip(id), Ok(Some(c)) if c.kind == Kind::Image) {
                     app().save_image(id);
@@ -1157,18 +1265,7 @@ impl Panel {
             "c" if editor.is_none_or(|e| e.selectedRange().length == 0) => {
                 self.choose(|id| app().use_clip(id, false, false));
             }
-            "a" | "c" | "v" | "x" => {
-                let Some(e) = editor else { return false };
-                // SAFETY: standard editing actions of NSText.
-                unsafe {
-                    match key {
-                        "a" => e.setSelectedRange(NSRange::new(0, e.string().length())),
-                        "c" => e.copy(None),
-                        "v" => e.pasteAsPlainText(None),
-                        _ => e.cut(None),
-                    }
-                }
-            }
+            "a" | "c" | "v" | "x" => return editor.is_some_and(|e| edit(e, key)),
             k => match k.parse::<u32>() {
                 Ok(n @ 1..=9) => {
                     let found = self.ivars().entries.borrow().iter().find_map(|e| match e {
@@ -1187,6 +1284,7 @@ impl Panel {
 
     /// Runs `f` on the clip under the menu, or on the selected one.
     fn act(&self, f: impl FnOnce(i64)) {
+        self.stop_naming(true);
         if let Some(id) = self.selected() {
             f(id);
         }
@@ -1214,10 +1312,13 @@ impl Panel {
         gear.look_for_mouse();
     }
 
-    fn fill_menu(&self, menu: &NSMenu) {
+    /// What can be done with the clip in a row.
+    fn fill_menu(&self, menu: &NSMenu, row: isize) {
         menu.removeAllItems();
-        let row = self.ivars().table.clickedRow();
         let Some(Entry::Clip { id, .. }) = self.entry(row) else { return };
+        // This may bring clips that were waiting, and move the row.
+        self.stop_naming(true);
+        let Some(row) = self.row_of(id) else { return };
         self.select(row);
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| {
@@ -1250,6 +1351,7 @@ impl Panel {
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));
+        add(tr().rename, sel!(renameClip:));
         if clip.kind == Kind::Image {
             add(tr().save_image, sel!(saveClip:));
         }
@@ -1343,6 +1445,20 @@ impl Panel {
         page.subviews().iter().filter_map(|v| v.downcast::<IconButton>().ok()).collect()
     }
 
+    /// The menu of a clip, without opening it.
+    #[cfg(feature = "self-test")]
+    pub fn clip_menu(&self, row: NSInteger) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        self.fill_menu(&menu, row);
+        menu
+    }
+
+    /// The field with the name being written.
+    #[cfg(feature = "self-test")]
+    pub fn name_field(&self) -> Option<Retained<NSTextField>> {
+        self.ivars().naming.borrow().as_ref().map(|n| n.field.clone())
+    }
+
     /// What macOS does with a pasteboard when a row is dragged.
     #[cfg(feature = "self-test")]
     pub fn drag(&self, row: NSInteger, board: &NSPasteboard) {
@@ -1369,6 +1485,33 @@ impl Panel {
     pub fn count(&self) -> usize {
         self.ivars().entries.borrow().iter().filter(|e| matches!(e, Entry::Clip { .. })).count()
     }
+}
+
+/// Where the text of a field is being written, if it is.
+fn editor(field: &NSTextField) -> Option<Retained<NSTextView>> {
+    field.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok())
+}
+
+/// The usual keys for a text, with Command. False for all the others.
+fn edit(text: &NSTextView, key: &str) -> bool {
+    // SAFETY: standard editing actions of NSText.
+    unsafe {
+        match key {
+            "a" => text.setSelectedRange(NSRange::new(0, text.string().length())),
+            "c" => text.copy(None),
+            "v" => text.pasteAsPlainText(None),
+            "x" => text.cut(None),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What a key is called in shortcuts.
+fn letter(event: &NSEvent) -> String {
+    let typed = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
+    let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+    system::shortcut_key(event.keyCode(), typed.unwrap_or_default(), shift)
 }
 
 pub fn picture(data: &[u8]) -> Option<Retained<NSImage>> {

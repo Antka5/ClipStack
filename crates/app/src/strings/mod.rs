@@ -72,6 +72,7 @@ pub struct Strings {
     pub paste_plain: &'static str,
     pub copy: &'static str,
     pub copy_plain: &'static str,
+    pub rename: &'static str,
     pub save_image: &'static str,
     pub never_save_from: fn(&str) -> String,
     pub delete: &'static str,

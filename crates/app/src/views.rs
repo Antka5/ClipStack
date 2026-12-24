@@ -10,11 +10,11 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton, NSButtonCell, NSButtonType,
-    NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFont, NSFontWeightMedium, NSGraphicsContext,
-    NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle,
-    NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
+    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
+    NSFontWeightMedium, NSGraphicsContext, NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView,
+    NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSTableCellView, NSTableRowView, NSTableView,
+    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInteger, NSLocale, NSObjectProtocol,
@@ -259,7 +259,13 @@ pub fn file_stamp(at: i64) -> String {
     f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.0)).to_string()
 }
 
+/// The name of a clip, or else its own title.
 pub fn clip_title(c: &Clip) -> String {
+    c.name.clone().unwrap_or_else(|| own_title(c))
+}
+
+/// What a clip is called without a name.
+pub fn own_title(c: &Clip) -> String {
     match (c.kind, c.size) {
         (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr().image),
         (Kind::Image, None) => tr().image.into(),
@@ -507,14 +513,17 @@ define_class!(
     }
 );
 
+fn title_font(sizes: &Sizes) -> Retained<NSFont> {
+    // SAFETY: AppKit font weight constant.
+    NSFont::systemFontOfSize_weight(13.0 * sizes.scale, unsafe { NSFontWeightMedium })
+}
+
 impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         let title = label(mtm, "", 0.0, &NSColor::labelColor());
-        // SAFETY: AppKit font weight constant.
-        let medium = unsafe { NSFontWeightMedium };
-        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0 * sizes.scale, medium)));
+        title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
             title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
             title.setMaximumNumberOfLines(2);
@@ -547,6 +556,14 @@ impl ClipCell {
         self.arrange();
     }
 
+    /// Takes the title away until the clip is shown again, and says where its first
+    /// line was.
+    pub fn make_room(&self) -> NSRect {
+        self.ivars().title.setStringValue(ns_string!(""));
+        self.arrange();
+        self.ivars().title.frame()
+    }
+
     /// Puts every part in its place, whatever the width.
     fn arrange(&self) {
         let v = self.ivars();
@@ -573,6 +590,40 @@ impl ClipCell {
         v.title.setFrame(rect(x, bottom + below, room, title));
         v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
     }
+}
+
+/// A field to write a name where a title is, and the box around it. The text stays
+/// where the title had it.
+pub fn name_field(mtm: MainThreadMarker, title: NSRect, sizes: &Sizes) -> (Retained<NSView>, Retained<NSTextField>) {
+    const AROUND: NSSize = NSSize::new(4.0, 1.5);
+    let (width, height) = (title.size.width, title.size.height);
+    let frame = rect(
+        title.origin.x - AROUND.width,
+        title.origin.y - AROUND.height,
+        width + 2.0 * AROUND.width,
+        height + 2.0 * AROUND.height,
+    );
+    // SAFETY: NSView's designated initializer.
+    let around: Retained<NSView> = unsafe { msg_send![NSView::alloc(mtm), initWithFrame: frame] };
+    around.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let paint = StackBlock::new(|| fill(&around, Some(&NSColor::textBackgroundColor()), 5.0));
+    NSApplication::sharedApplication(mtm).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+
+    let field = NSTextField::new(mtm);
+    field.setFrame(rect(AROUND.width, AROUND.height, width, height));
+    field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    field.setBezeled(false);
+    field.setDrawsBackground(false);
+    field.setFocusRingType(NSFocusRingType::None);
+    field.setFont(Some(&title_font(sizes)));
+    // On one line that scrolls, however long the name is.
+    field.setUsesSingleLineMode(true);
+    field.setLineBreakMode(NSLineBreakMode::ByClipping);
+    if let Some(cell) = field.cell() {
+        cell.setScrollable(true);
+    }
+    around.addSubview(&field);
+    (around, field)
 }
 
 define_class!(
@@ -637,6 +688,10 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
+            // The click that ends the writing of a name does nothing else.
+            if clip && app().with_panel(|p| p.stop_naming(true)) == Some(true) {
+                return;
+            }
             match self.window().filter(|_| !clip) {
                 Some(w) => w.performWindowDragWithEvent(event),
                 // SAFETY: same signature as the overridden method.

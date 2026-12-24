@@ -12,6 +12,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk.
 
+**The history is upgraded where it is.** Each version of it adds a step to the one before, and the missing steps run together when the app opens: either all of them are done, or nothing has changed. They only add things that older versions of the app do not look at, so one can go back to them and lose nothing. The name of a clip has columns of its own for this reason, and because the text for the search is written again when the contents change.
+
 **Several things copied together are one clip.** Some apps put many items on the pasteboard, each with its own text or picture. All of them are stored, searched, compared and pasted back. The list and the preview show the first picture.
 
 **Work on images happens once, when they are copied.** A background thread converts TIFF to PNG and makes a 128-pixel thumbnail. The original is read again only to paste, save or preview it.
@@ -29,6 +31,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 **Nothing is selected until the user chooses.** The panel opens with the list alone, because nobody has asked for a preview yet. Pointing at a clip, an arrow or a search selects one. Return and ⌘C do not wait for that and use the clip at the top, so the shortcut followed by Return still gives the last copy, or the first pinned clip. Whatever changes a clip does wait.
 
 **The selected row is a colored layer, not a drawing.** macOS draws a view with the GPU when it has more than 384 × 384 pixels, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37. Texts count too, with the room macOS leaves around them, so in a very wide panel they stop before the end of the row.
+
+**A name is written where it will be read.** The field is in the list, over the title, as in the Finder. In place of the search it looked like a search, far from its clip. In the preview it would need the keyboard, and the panel closes when another window takes it. Here the keyboard never leaves the panel, so the app in use stays active and input methods work as they do in the search. Meanwhile the list stands still, and what is copied shows up right after. Every way out keeps the name, also closing the panel, except Escape. A name does not keep a clip from expiring: that is what pins are for.
 
 **The buttons in the footer fade as a whole.** Under the mouse, the background is the color of a layer, as in the list, and the button goes from a little transparent to opaque. AppKit cannot fade the color of an icon, and this way icon and background arrive together. With **Reduce Motion** they change at once. A press is read from the cell of the button, because it is the only part that AppKit tells when the mouse slides off the button and back.
 

@@ -51,6 +51,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "粘贴为纯文本",
     copy: "拷贝",
     copy_plain: "拷贝为纯文本",
+    rename: "重新命名",
     save_image: "存储图片…",
     never_save_from: |app| format!("不再存储来自“{app}”的内容"),
     delete: "删除",

@@ -51,6 +51,7 @@ pub const STRINGS: Strings = Strings {
     paste_plain: "書式なしでペースト",
     copy: "コピー",
     copy_plain: "書式なしでコピー",
+    rename: "名称変更",
     save_image: "画像を保存…",
     never_save_from: |app| format!("“{app}”からは保存しない"),
     delete: "削除",

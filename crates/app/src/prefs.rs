@@ -453,6 +453,7 @@ impl Prefs {
             id: 0,
             kind,
             title: title.into(),
+            name: None,
             app_id: None,
             app_name: Some(app.into()),
             source_url: None,

@@ -1,13 +1,20 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
-use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image};
-use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
+use crate::{Capture, Kind, Query, Representation, Settings, classify::is_image, text};
+use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
 use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
 
-const SCHEMA: &str = "
+/// What each version of the history adds to the one before. A history of version 1
+/// goes through all of them but the first.
+///
+/// Those already released never change. The versions before must be able to use what
+/// a new one leaves, for whoever goes back: they fill `reps`, `search` and `thumbs`
+/// without naming the columns, so only `clips` can have more of them.
+const STEPS: [&str; 2] = [
+    "
 CREATE TABLE clips(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind INTEGER NOT NULL,
@@ -37,8 +44,13 @@ CREATE TABLE reps(
 CREATE TABLE thumbs(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, png BLOB NOT NULL);
 CREATE TABLE search(clip INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, folded TEXT NOT NULL);
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-PRAGMA user_version = 1;
-";
+",
+    // Away from `search`, which is written again when the contents change.
+    "
+ALTER TABLE clips ADD COLUMN name TEXT;
+ALTER TABLE clips ADD COLUMN name_folded TEXT;
+",
+];
 
 pub struct Store {
     db: Connection,
@@ -73,6 +85,8 @@ pub struct Clip {
     pub id: i64,
     pub kind: Kind,
     pub title: String,
+    /// Given by the user, to be shown in place of the title.
+    pub name: Option<String>,
     pub app_id: Option<String>,
     pub app_name: Option<String>,
     pub source_url: Option<String>,
@@ -135,7 +149,7 @@ impl Store {
         Ok((Store::open(path)?, Some(aside)))
     }
 
-    fn prepare(db: Connection) -> Result<Store> {
+    fn prepare(mut db: Connection) -> Result<Store> {
         db.execute_batch(
             "PRAGMA auto_vacuum = INCREMENTAL;
              PRAGMA journal_mode = WAL;
@@ -145,16 +159,13 @@ impl Store {
              PRAGMA cache_size = -1024;
              PRAGMA journal_size_limit = 1000000;",
         )?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
-        }
+        upgrade(&mut db)?;
         db.set_prepared_statement_cache_capacity(12);
         Ok(Store { db })
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
-    /// to the top, counts the copy and keeps the pin.
+    /// to the top, counts the copy and keeps the pin and the name.
     pub fn insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
@@ -229,8 +240,9 @@ impl Store {
         }
         sql.push_str(" WHERE 1");
         for t in &q.terms {
-            sql.push_str(" AND instr(s.folded, ?) > 0");
             args.push(Box::new(t.clone()));
+            let n = args.len();
+            sql.push_str(&format!(" AND (instr(s.folded, ?{n}) > 0 OR instr(c.name_folded, ?{n}) > 0)"));
         }
         if let Some(app) = &q.app {
             sql.push_str(" AND instr(c.app_folded, ?) > 0");
@@ -251,7 +263,7 @@ impl Store {
         self.db
             .prepare_cached(
                 "SELECT id, kind, title, app_id, app_name, source_url, first_at, last_at, copies,
-                 pin IS NOT NULL, bytes, width, height FROM clips WHERE id = ?1",
+                 pin IS NOT NULL, bytes, width, height, name FROM clips WHERE id = ?1",
             )?
             .query_row([id], |r| {
                 let (w, h): (Option<u32>, Option<u32>) = (r.get(11)?, r.get(12)?);
@@ -259,6 +271,7 @@ impl Store {
                     id: r.get(0)?,
                     kind: Kind::from_i64(r.get(1)?),
                     title: r.get(2)?,
+                    name: r.get(13)?,
                     app_id: r.get(3)?,
                     app_name: r.get(4)?,
                     source_url: r.get(5)?,
@@ -339,6 +352,15 @@ impl Store {
             "UPDATE clips SET pin = NULL WHERE id = ?1"
         };
         self.db.execute(sql, [id]).map(drop)
+    }
+
+    /// Shows a name in place of the title of a clip. An empty one gives the title back.
+    pub fn set_name(&self, id: i64, name: &str) -> Result<()> {
+        let name = Some(text::title(name)).filter(|n| !n.is_empty());
+        let folded = name.as_deref().map(text::fold);
+        self.db
+            .execute("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1", params![id, name, folded])
+            .map(drop)
     }
 
     pub fn delete(&self, id: i64) -> Result<()> {
@@ -424,4 +446,20 @@ impl Store {
         drop(rows);
         self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).optional().map(drop)
     }
+}
+
+/// Brings a history to the last version, or makes a new one: all the way, or not at
+/// all. One that comes from a later version of the app stays as it is.
+fn upgrade(db: &mut Connection) -> Result<()> {
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| Ok(r.get::<_, u32>(0)? as usize));
+    if version(db)? >= STEPS.len() {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Asked again, now that nobody else can write.
+    for step in STEPS.iter().skip(version(&tx)?) {
+        tx.execute_batch(step)?;
+    }
+    tx.pragma_update(None, "user_version", STEPS.len() as u32)?;
+    tx.commit()
 }
