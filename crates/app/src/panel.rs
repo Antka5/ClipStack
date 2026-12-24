@@ -781,7 +781,7 @@ impl Panel {
                 let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, height));
                 let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
                 // Short enough to never need all the width.
-                l.setFrame(rect(10.0, 4.0, width.min(WIDTH) - 20.0, height - 11.0));
+                l.setFrame(rect(10.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
                 cell.addSubview(&l);
                 Some(Retained::into_super(cell))
             }

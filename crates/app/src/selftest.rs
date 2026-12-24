@@ -28,14 +28,16 @@ use clipstack_core::{
 };
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, Sel};
-use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, available, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, ClassType, DowncastTarget, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSAppearance, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem,
-    NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController, NSTextField,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSImageView, NSMenu, NSMenuItem, NSPasteboard,
+    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSTabViewController,
+    NSTableCellView, NSTextField, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -1302,12 +1304,16 @@ fn selecting(mtm: MainThreadMarker, board: &NSPasteboard) {
 
 // MARK: Look
 
-/// The clips on show, wherever they are.
-fn clips(view: &NSView) -> Vec<Retained<ClipCell>> {
-    match view.downcast_ref::<ClipCell>() {
+/// The views of a kind that are on show, wherever they are.
+fn find<T: DowncastTarget>(view: &NSView) -> Vec<Retained<T>> {
+    match view.downcast_ref::<T>() {
         Some(c) => vec![c.retain()],
-        None => view.subviews().iter().flat_map(|v| clips(&v)).collect(),
+        None => view.subviews().iter().flat_map(|v| find(&v)).collect(),
     }
+}
+
+fn clips(view: &NSView) -> Vec<Retained<ClipCell>> {
+    find(view)
 }
 
 /// The color a view is filled with, from 0 to 255. Its layer knows: how a view
@@ -1333,13 +1339,14 @@ fn is_dark(window: &NSWindow) -> bool {
     window.effectiveAppearance().name().to_string().contains("Dark")
 }
 
-/// The texts of a clip that do not have all the height they need, or leave it.
-fn squeezed(clip: &ClipCell) -> Vec<String> {
-    let labels: Vec<_> = clip.subviews().iter().filter_map(|v| v.downcast::<NSTextField>().ok()).collect();
+/// The texts of a clip, or of a section title, that do not have all the height they
+/// need, or leave it.
+fn squeezed(row: &NSTableCellView) -> Vec<String> {
+    let labels: Vec<_> = row.subviews().iter().filter_map(|v| v.downcast::<NSTextField>().ok()).collect();
     let shown = labels.iter().filter(|l| !l.isHidden() && !l.stringValue().is_empty());
     let bad = shown.filter(|l| {
         let needed = l.sizeThatFits(NSSize::new(l.frame().size.width, 1000.0)).height;
-        needed > l.frame().size.height || !inside(l.frame(), clip.bounds())
+        needed > l.frame().size.height || !inside(l.frame(), row.bounds())
     });
     bad.map(|l| l.stringValue().to_string()).collect()
 }
@@ -1371,7 +1378,7 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     // Colors get to the screen a moment later.
     let shows = |page: &NSView, color| wait(mtm, &|| alike(selected(page), color));
     let (_, _, page) = open();
-    check!("rows are as high as ever", height(&page) == 44.0);
+    check!("the usual rows are compact", height(&page) == 38.0);
     app().close_panel();
 
     app().open_settings();
@@ -1408,19 +1415,25 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     let mut wrong = Vec::new();
     let mut heights = Vec::new();
+    let mut thumbnail = 0.0f64;
     for lines in Look::LINES {
         for text_size in Look::TEXT_SIZES {
             app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
             let (_, _, page) = open();
             heights.push(height(&page));
             let clips = clips(&page);
-            wrong.extend(clips.iter().flat_map(|c| squeezed(c)).map(|s| format!("{lines} at {text_size}%: {s}")));
+            let rows = find::<NSTableCellView>(&page);
+            wrong.extend(rows.iter().flat_map(|r| squeezed(r)).map(|s| format!("{lines} at {text_size}%: {s}")));
+            let pictures = clips.iter().flat_map(|c| find::<NSImageView>(c)).map(|v| v.frame().size);
+            thumbnail = pictures.fold(thumbnail, |most, s| most.max(s.width).max(s.height));
             check!(format!("{lines} lines at {text_size}%: every kind of clip is there"), clips.len() >= 4);
             app().close_panel();
         }
     }
     check!(format!("no text is cut, in rows from {} to {} points", heights[0], heights[14]), wrong.is_empty());
     wrong.iter().for_each(|w| println!("     {w}"));
+    // Two pixels for each point, and thumbnails have 128.
+    check!(format!("thumbnails stay sharp, at most {thumbnail} points long"), thumbnail <= 64.0);
     check!("larger text takes more room", heights.chunks(5).all(|h| h.is_sorted_by(|a, b| a < b)));
     // The last look is the largest: with two more clips the list has to scroll.
     ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
@@ -2015,6 +2028,34 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().close_panel();
     }
     app().apply(before.clone());
+    // More clips than the panel can show at once.
+    let more = [
+        ("Notes", "Passport, charger, headphones, the book for Anna"),
+        ("Safari", "https://example.com/recipes/lemon-cake"),
+        ("Terminal", "cargo test --workspace"),
+        (
+            "Mail",
+            "Thanks, the second draft reads much better. I would only shorten the ending, and then it is ready to go.",
+        ),
+        ("Notes", "Via Garibaldi 12, second floor"),
+        ("Safari", "https://example.com/trains/timetable?from=Turin"),
+        ("Mail", "See you on Monday"),
+    ];
+    for (app, text) in more {
+        copy(mtm, board, app, &[&[(uti::TEXT, t(text))]]);
+    }
+    let png = painting(1200, 1200, 2, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), (uti::CHROMIUM_SOURCE, t("https://example.com/logo"))]]);
+    copy(mtm, board, "Finder", &[&[(uti::FILE_URL, t("file:///tmp/Holiday%20photos.zip"))]]);
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        app().open_panel(false);
+        spin(mtm, 0.6);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            check!(format!("screenshot: full, {name}"), shoot(&[main], &dir.join(format!("panel-full-{name}.png"))));
+        }
+        app().close_panel();
+    }
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
     app().apply(Settings { panel, ..before.clone() });
     app().open_settings();

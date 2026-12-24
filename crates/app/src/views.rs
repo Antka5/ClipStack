@@ -30,7 +30,7 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 // MARK: Look
 
 /// The room that things take in the list, as the user chose. With two lines for
-/// each clip and the usual text, a row is 44 points high.
+/// each clip and the usual text, a row is 38 points high.
 #[derive(Clone, Copy)]
 pub struct Sizes {
     pub row: f64,
@@ -41,8 +41,8 @@ pub struct Sizes {
     /// The text of a clip, on one line and on all that it can have.
     title: f64,
     tallest: f64,
-    /// Where it comes from.
-    detail: f64,
+    /// Where it comes from, and the titles of the sections.
+    pub detail: f64,
 }
 
 impl Sizes {
@@ -50,10 +50,12 @@ impl Sizes {
         let look = app().look();
         let scale = f64::from(look.text_size) / 100.0;
         let of = |usual: f64| (usual * scale).ceil();
-        let (title, detail) = (of(17.0), of(15.0));
-        let tallest = if look.lines > 2 { title + of(16.0) } else { title };
-        let row = if look.lines == 1 { title + 11.0 } else { tallest + detail + 12.0 };
-        Sizes { row, header: detail + 11.0, scale, lines: look.lines, title, tallest, detail }
+        // The least that macOS needs to draw them whole. The space around them is
+        // the same at every size: larger text already comes with more of its own.
+        let (title, detail) = (of(16.0), of(14.0));
+        let tallest = if look.lines > 2 { 2.0 * title } else { title };
+        let texts = if look.lines == 1 { tallest } else { tallest + detail };
+        Sizes { row: texts + 8.0, header: detail + 8.0, scale, lines: look.lines, title, tallest, detail }
     }
 }
 
@@ -452,6 +454,9 @@ pub fn icon_button(
 /// pixels macOS turns to the GPU: 70 MB more while the panel is open.
 const MAX_DRAWN: f64 = 36_000.0;
 
+/// The longest side of a thumbnail. It has 128 pixels: any larger, it would blur.
+const MAX_THUMBNAIL: f64 = 64.0;
+
 pub struct CellIvars {
     sizes: Sizes,
     /// A picture takes more room than an icon.
@@ -500,7 +505,7 @@ define_class!(
         fn update_layer(&self) {
             let paint = StackBlock::new(|| {
                 let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
-                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 8.0);
+                fill(self, selected.then(|| color(app().look().tint)).as_deref(), 7.0);
             });
             // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
@@ -556,15 +561,15 @@ impl ClipCell {
         let v = self.ivars();
         let (s, width) = (&v.sizes, self.frame().size.width);
         let centered = |height: f64| ((s.row - height) / 2.0).floor();
-        let tall = s.row - 8.0;
+        let tall = (s.row - 6.0).min(MAX_THUMBNAIL);
         let icon = match (v.wide.get(), s.lines) {
-            (true, _) => NSSize::new((tall * 16.0 / 9.0).min(64.0), tall),
+            (true, _) => NSSize::new((tall * 16.0 / 9.0).min(MAX_THUMBNAIL), tall),
             (false, 1) => NSSize::new(18.0, 18.0),
             (false, _) => NSSize::new(24.0, 30.0),
         };
         v.icon.setFrame(rect(10.0, centered(icon.height), icon.width, icon.height));
 
-        let x = 10.0 + icon.width + 10.0;
+        let x = 10.0 + icon.width + 8.0;
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
@@ -574,7 +579,7 @@ impl ClipCell {
         let below = if s.lines == 1 { 0.0 } else { s.detail };
         let bottom = centered(title + below);
         v.subtitle.setFrame(rect(x, bottom, room, s.detail));
-        v.title.setFrame(rect(x, bottom + if s.lines == 1 { 0.0 } else { s.detail + 1.0 }, room, title));
+        v.title.setFrame(rect(x, bottom + below, room, title));
         v.key.setFrame(rect(width - 42.0, centered(s.detail), 32.0, s.detail));
     }
 }
