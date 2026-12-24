@@ -74,19 +74,24 @@ pub fn scaled(data: &[u8], max: u32) -> Option<Scaled> {
     })
 }
 
-/// A PNG for the screen and its size there, as large as `limit` allows but never
-/// blown up. It has `scale` pixels per point: more would only take memory.
+/// The size of a picture on the screen, as large as `limit` allows but never blown up.
+pub fn fit((width, height): (u32, u32), limit: NSSize) -> NSSize {
+    let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let fit = (limit.width / width).min(limit.height / height).min(1.0);
+    NSSize::new((width * fit).round().max(1.0), (height * fit).round().max(1.0))
+}
+
+/// A PNG for the screen and its size there. It has `scale` pixels per point: more
+/// would only take memory.
 ///
 /// PNG matters. When an image holds plain pixels, Core Graphics caches a copy of
 /// them that stays in memory after the image is gone.
 pub fn shown(data: &[u8], limit: NSSize, scale: f64) -> Option<(Vec<u8>, NSSize)> {
     autoreleasepool(|_| {
         let source = source(data)?;
-        let (width, height) = size(&source)?;
-        let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
-        let fit = (limit.width / width).min(limit.height / height).min(1.0);
-        let png = shrink(&source, (width.max(height) * fit * scale).ceil() as u32)?;
-        Some((png, NSSize::new(width * fit, height * fit)))
+        let size = fit(size(&source)?, limit);
+        let png = shrink(&source, (size.width.max(size.height) * scale).ceil() as u32)?;
+        Some((png, size))
     })
 }
 

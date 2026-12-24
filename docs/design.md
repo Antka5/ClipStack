@@ -18,13 +18,15 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Previews go through PNG.** An image is decoded with just the pixels its preview has on the screen, then encoded as PNG and given to AppKit. The detour costs up to 40 ms on an M3 and is there for a reason: when an image holds plain pixels, Core Graphics caches a copy of them that outlives the image, about 3 MB for each preview.
 
+**A picture grows only under the mouse.** The preview follows the selection, and a large one next to every picture would cover what is behind it, also for someone who is only going down the list with the arrows. Pointing at a row, or at the small picture, makes it grow. After a key the mouse counts again only once it moves: the list may have scrolled under it. The picture is decoded once, at its final size, and the window takes a step every time the screen is redrawn, with the facts and the buttons attached to its edges. With Reduce Motion there are no steps.
+
 **A screenshot copied as a file is a picture.** Tools like CleanShot X copy a temporary file together with its contents. ClipStack lists that copy as an image and pastes both, or only the picture once the file is gone. Finder adds just the icon of a file, so images copied there are listed as files. ClipStack never opens the file to look inside: on the desktop and in other protected folders, macOS would ask the user for permission.
 
 **Windows are temporary.** Panel, preview and settings are created when they open and released when they close, then SQLite and `malloc` are asked to give memory back. Opening the panel takes about 30 ms.
 
 **The panel opens where it was left, on any screen.** AppKit does the dragging: the app only looks at the window once the mouse button is up. It keeps the top left corner as a fraction of the screen, because the panel opens on the screen in use and a longer list moves the bottom. Width and height are kept one by one, so a panel made wider still grows with the list. A click that slips by a few points does not count, and a panel left partly outside the screen comes back in.
 
-**Nothing is selected until the user chooses.** The panel opens with the list alone: a preview is large, and nobody has asked for it yet. Pointing at a clip, an arrow or a search selects one. Return and ⌘C do not wait for that and use the clip at the top, so the shortcut followed by Return still gives the last copy, or the first pinned clip. Whatever changes a clip does wait.
+**Nothing is selected until the user chooses.** The panel opens with the list alone, because nobody has asked for a preview yet. Pointing at a clip, an arrow or a search selects one. Return and ⌘C do not wait for that and use the clip at the top, so the shortcut followed by Return still gives the last copy, or the first pinned clip. Whatever changes a clip does wait.
 
 **The selected row is a colored layer, not a drawing.** macOS draws a view with the GPU when it has more than 384 × 384 pixels, and what that takes counts as memory of the app. With the panel half as wide as a laptop screen, drawing the selection meant 107 MB while it was open instead of 37. Texts count too, with the room macOS leaves around them, so in a very wide panel they stop before the end of the row.
 

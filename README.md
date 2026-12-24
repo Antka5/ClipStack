@@ -35,7 +35,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
 - **Search** that ignores case and accents.
-- **Images** open in a large preview when you point at them, and can be dragged into other apps or saved as files.
+- **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
 - **Limits by time and space**, different for text, images and files. Pinned clips never expire.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.

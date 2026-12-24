@@ -27,6 +27,7 @@ use objc2_foundation::{
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const WIDTH: f64 = 420.0;
 pub const MARGIN: f64 = 8.0;
@@ -92,6 +93,13 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
     out
 }
 
+/// Seconds that the selection rests on a clip before its preview comes.
+const REST: f64 = 0.12;
+/// Seconds that a picture stays large without the mouse, which may only be on its
+/// way from the list to the preview.
+const LINGER: f64 = 0.25;
+/// More seconds than the preview needs to grow.
+const GROWN_AFTER: f64 = 0.5;
 /// Seconds without changes after which the panel has been moved or resized.
 const SETTLE_AFTER: f64 = 0.15;
 /// A click may slip by this many points without moving or resizing the panel for good.
@@ -216,8 +224,12 @@ pub struct Ivars {
     entries: RefCell<Vec<Entry>>,
     filter: Cell<usize>,
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
-    preview: RefCell<Option<Preview>>,
+    preview: RefCell<Option<Rc<Preview>>>,
     preview_left: Cell<bool>,
+    /// The clip under the mouse, in the list or in the preview. Its picture is large.
+    pointed: Cell<Option<i64>>,
+    /// Where the mouse was when it stopped counting, for example at the last key.
+    resting: Cell<NSPoint>,
     /// What is being dragged besides the first file, until the drag begins.
     also_dragged: RefCell<Vec<Writer>>,
     opening: Opening,
@@ -248,6 +260,9 @@ define_class!(
         #[unsafe(method(tableView:draggingSession:willBeginAtPoint:forRowIndexes:))]
         fn drag_begins(&self, _: &NSTableView, session: &NSDraggingSession, _: NSPoint, _: &NSIndexSet) {
             self.drag_others(&session.draggingPasteboard());
+            // The clip leaves with the mouse, maybe for a place behind a large preview.
+            self.ignore_mouse();
+            self.resize_preview();
         }
     }
 
@@ -283,7 +298,7 @@ define_class!(
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
-        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(0.12) }
+        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(REST) }
     }
 
     unsafe impl NSWindowDelegate for Panel {
@@ -310,6 +325,10 @@ define_class!(
     unsafe impl NSMenuDelegate for Panel {
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) { self.fill_menu(menu) }
+
+        /// An open menu keeps the mouse for itself, so nobody tells that it has left.
+        #[unsafe(method(menuDidClose:))]
+        fn menu_closed(&self, _: &NSMenu) { self.ignore_mouse() }
     }
 
     impl Panel {
@@ -326,6 +345,29 @@ define_class!(
 
         #[unsafe(method(updatePreview:))]
         fn update_preview_action(&self, _: Option<&AnyObject>) { self.update_preview() }
+
+        #[unsafe(method(resizePreview:))]
+        fn resize_preview_action(&self, _: Option<&AnyObject>) { self.resize_preview() }
+
+        /// Called by the screen at every refresh, and once by a timer: a screen that
+        /// sleeps calls nobody.
+        #[unsafe(method(growPreview:))]
+        fn grow_preview(&self, screen: Option<&AnyObject>) {
+            let preview = self.ivars().preview.borrow().clone();
+            if let Some(p) = preview {
+                p.grow(screen.is_none());
+            }
+        }
+
+        // The mouse over the preview.
+        #[unsafe(method(mouseEntered:))]
+        fn entered_preview(&self, event: &NSEvent) { self.hover_preview(Some(event)) }
+
+        #[unsafe(method(mouseMoved:))]
+        fn moved_on_preview(&self, event: &NSEvent) { self.hover_preview(Some(event)) }
+
+        #[unsafe(method(mouseExited:))]
+        fn left_preview(&self, _: &NSEvent) { self.hover_preview(None) }
 
         #[unsafe(method(settle:))]
         fn settle_action(&self, _: Option<&AnyObject>) {
@@ -437,6 +479,8 @@ impl Panel {
             icons: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
+            pointed: Cell::new(None),
+            resting: Cell::default(),
             also_dragged: RefCell::default(),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
@@ -912,6 +956,7 @@ impl Panel {
         if !v.search.stringValue().is_empty() {
             return self.select_first();
         }
+        self.ignore_mouse();
         // SAFETY: a change of selection with no sender is allowed.
         unsafe { v.table.deselectAll(None) };
         v.table.scrollRowToVisible(0);
@@ -927,6 +972,7 @@ impl Panel {
     }
 
     pub fn select_first(&self) {
+        self.ignore_mouse();
         self.ivars().table.scrollRowToVisible(0);
         match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.is_clip(*r)) {
             // Row 0 is a title: keep it visible above the first clip.
@@ -946,6 +992,7 @@ impl Panel {
         if clips.is_empty() {
             return;
         }
+        self.ignore_mouse();
         let row = self.ivars().table.selectedRow();
         let len = clips.len() as isize;
         let outside = if step == -1 { len } else { -1 };
@@ -954,15 +1001,69 @@ impl Panel {
         if next == 0 { self.select_first() } else { self.select(clips[next as usize]) }
     }
 
+    /// From here on the mouse counts once it moves: a list that opens or scrolls
+    /// under it, or a preview that comes there, means nothing.
+    fn ignore_mouse(&self) {
+        self.ivars().resting.set(NSEvent::mouseLocation());
+        self.point_at(None);
+    }
+
+    fn mouse_counts(&self) -> bool {
+        // Whoever runs the tests may move it over the panel.
+        app().live() && NSEvent::mouseLocation() != self.ivars().resting.get()
+    }
+
+    /// The mouse is on a row, or on none.
     pub fn hover(&self, row: NSInteger) {
-        // The panel may open under the pointer, which counts once it moves.
-        if !app().live() || NSEvent::mouseLocation() == self.ivars().opening.mouse {
-            return;
+        if self.mouse_counts() {
+            self.point_at_row(row);
         }
-        if self.is_clip(row) && row != self.ivars().table.selectedRow() {
+    }
+
+    fn hover_preview(&self, event: Option<&NSEvent>) {
+        if self.mouse_counts() {
+            self.point_at_preview(event.map(|e| e.locationInWindow()));
+        }
+    }
+
+    pub fn point_at_row(&self, row: NSInteger) {
+        let clip = match self.entry(row) {
+            Some(Entry::Clip { id, .. }) => Some(id),
+            _ => None,
+        };
+        self.point_at(clip);
+        if clip.is_some() && row != self.ivars().table.selectedRow() {
             let set = NSIndexSet::indexSetWithIndex(row as usize);
             self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
         }
+    }
+
+    /// The same, on a point of the preview or outside it.
+    pub fn point_at_preview(&self, at: Option<NSPoint>) {
+        let preview = self.ivars().preview.borrow().clone();
+        match (at, preview) {
+            (Some(at), Some(p)) if p.is_on_picture(at) => self.point_at(self.selected()),
+            (Some(_), _) => {}
+            (None, _) => self.point_at(None),
+        }
+    }
+
+    /// The picture of a clip is large only while the mouse is on it.
+    pub fn point_at(&self, clip: Option<i64>) {
+        if self.ivars().pointed.replace(clip) != clip {
+            self.soon(sel!(resizePreview:), if clip.is_some() { REST } else { LINGER });
+        }
+    }
+
+    fn resize_preview(&self) {
+        let (id, preview) = (self.selected(), self.ivars().preview.borrow().clone());
+        if id.zip(preview).is_some_and(|(id, p)| p.differs(id, self.points_at(id))) {
+            self.update_preview();
+        }
+    }
+
+    fn points_at(&self, clip: i64) -> bool {
+        self.ivars().pointed.get() == Some(clip)
     }
 
     pub fn set_filter(&self, index: usize) {
@@ -1179,24 +1280,28 @@ impl Panel {
 
     fn close_preview(&self) {
         let v = self.ivars();
-        if let Some(p) = v.preview.borrow_mut().take() {
-            v.window.removeChildWindow(p.window());
-            p.close();
-        }
+        // Taken out first: the mouse may leave it just then, which calls us again.
+        let Some(p) = v.preview.take() else { return };
+        v.window.removeChildWindow(p.window());
+        p.close();
     }
 
     pub fn update_preview(&self) {
         let v = self.ivars();
         let clip = self.selected().and_then(|id| app().store().clip(id).ok().flatten());
         let Some(clip) = clip else { return self.close_preview() };
-        let mut slot = v.preview.borrow_mut();
-        let preview = slot.get_or_insert_with(|| {
-            let p = Preview::new(self.mtm());
+        // Not borrowed from here on: the mouse may be where its window comes.
+        let open = v.preview.borrow().clone();
+        let preview = open.unwrap_or_else(|| {
+            let p = Rc::new(Preview::new(self));
             // SAFETY: a plain child window, detached before either one goes away.
             unsafe { v.window.addChildWindow_ordered(p.window(), NSWindowOrderingMode::Above) };
+            v.preview.replace(Some(p.clone()));
             p
         });
-        preview.show(&clip, self, &v.window, v.preview_left.get());
+        if preview.show(&clip, self, &v.window, v.preview_left.get(), self.points_at(clip.id)) {
+            self.soon(sel!(growPreview:), GROWN_AFTER);
+        }
     }
 
     #[cfg(feature = "self-test")]
@@ -1205,6 +1310,11 @@ impl Panel {
         use objc2::Message;
         let main: &objc2_app_kit::NSWindow = &v.window;
         (main.retain(), v.preview.borrow().as_ref().map(|p| p.window().retain()))
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn preview(&self) -> Option<Rc<Preview>> {
+        self.ivars().preview.borrow().clone()
     }
 
     /// Nothing when there is nothing to undo.

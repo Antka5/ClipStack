@@ -9,20 +9,22 @@ use crate::views::{self, Flipped, Sizes, rect};
 use clipstack_core::{Clip, Kind, text};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont, NSImageScaling, NSImageView,
-    NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
-    NSWindowStyleMask,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
+    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView,
+    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSSize, NSString};
+use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
-/// For everything but large pictures.
+/// For everything but a picture under the mouse.
 pub const WIDTH: f64 = 272.0;
 const PAD: f64 = 12.0;
 const INNER: f64 = WIDTH - 2.0 * PAD;
 const MAX_CONTENT: f64 = 260.0;
-/// Pictures grow up to this size, where the screen has room.
+/// Under the mouse a picture grows up to this size, where the screen has room.
 const MAX_PICTURE: NSSize = NSSize::new(720.0, 600.0);
 /// Room that a preview may need next to the panel.
 pub const MAX_ROOM: f64 = MAX_PICTURE.width + 2.0 * (PAD + GAP);
@@ -32,14 +34,81 @@ const LINE: f64 = 20.0;
 const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
 const MAX_TEXT: u32 = 20_000;
+/// Seconds that a picture takes to grow, or to go back.
+const GROWTH: f64 = 0.25;
 
 pub struct Preview {
     window: Retained<NSPanel>,
     glass: Retained<NSVisualEffectView>,
+    shown: RefCell<Option<Shown>>,
+    growth: RefCell<Option<Growth>>,
+}
+
+/// The clip on show and the parts of its page.
+struct Shown {
+    id: i64,
+    /// Whether the mouse makes its picture larger, and whether it has.
+    grows: bool,
+    large: bool,
+    page: Retained<Flipped>,
+    content: Option<Retained<NSView>>,
+    /// Side by side.
+    columns: Vec<Retained<Flipped>>,
+    buttons: Retained<Flipped>,
+    /// Right now, also on its way to another one.
+    extent: Cell<Extent>,
+}
+
+/// How large everything is.
+#[derive(Clone, Copy, PartialEq)]
+struct Extent {
+    window: NSRect,
+    content: NSSize,
+    /// The width of a column of facts.
+    column: f64,
+}
+
+impl Extent {
+    /// This far on the way to another one.
+    fn towards(self, to: Extent, way: f64) -> Extent {
+        let mix = |a: f64, b: f64| a + (b - a) * way;
+        // Edge by edge, so that those which stay do not tremble.
+        let point = |a: NSPoint, b: NSPoint| (mix(a.x, b.x).round(), mix(a.y, b.y).round());
+        let (left, bottom) = point(self.window.min(), to.window.min());
+        let (right, top) = point(self.window.max(), to.window.max());
+        Extent {
+            window: rect(left, bottom, right - left, top - bottom),
+            content: NSSize::new(
+                mix(self.content.width, to.content.width),
+                mix(self.content.height, to.content.height),
+            ),
+            column: mix(self.column, to.column),
+        }
+    }
+}
+
+/// A window on its way to another size.
+struct Growth {
+    from: Extent,
+    to: Extent,
+    /// Only since the first step: getting a large picture ready takes a moment.
+    start: Cell<Option<Instant>>,
+    /// Asks for a step at every refresh of the screen.
+    link: Retained<NSObject>,
+}
+
+impl Drop for Growth {
+    fn drop(&mut self) {
+        // SAFETY: a method of CADisplayLink, which keeps its target alive until then.
+        let _: () = unsafe { msg_send![&*self.link, invalidate] };
+    }
 }
 
 impl Preview {
-    pub fn new(mtm: MainThreadMarker) -> Preview {
+    /// `target` does what the buttons say and hears about the mouse. It outlives
+    /// this window.
+    pub fn new(target: &Panel) -> Preview {
+        let mtm = target.mtm();
         let window = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             rect(0.0, 0.0, WIDTH, 200.0),
@@ -48,7 +117,8 @@ impl Preview {
             false,
         );
         let glass = glass(mtm, &window, NSSize::new(WIDTH, 200.0));
-        Preview { window, glass }
+        views::track(&glass, target);
+        Preview { window, glass, shown: RefCell::new(None), growth: RefCell::new(None) }
     }
 
     pub fn window(&self) -> &NSWindow {
@@ -56,93 +126,219 @@ impl Preview {
     }
 
     pub fn close(&self) {
+        self.growth.take();
         self.window.orderOut(None);
         self.window.setContentView(None);
         self.window.close();
     }
 
     /// Shows a clip next to the main window, on its left or right, within the screen.
-    pub fn show(&self, clip: &Clip, target: &Panel, main: &NSWindow, left: bool) {
-        let Some(screen) = main.screen().map(|s| s.visibleFrame()) else { return };
+    /// Pictures are small, or as large as they can be. True when the window is not
+    /// there yet, and `grow` has to take it.
+    pub fn show(&self, clip: &Clip, target: &Panel, main: &NSWindow, left: bool, large: bool) -> bool {
+        let Some(screen) = main.screen().map(|s| s.visibleFrame()) else { return false };
         let mtm = target.mtm();
-        let page = Flipped::new(mtm, rect(0.0, 0.0, WIDTH, 100.0));
         let panel = main.frame();
-        let facts = facts(clip);
-        let room = if left {
-            panel.origin.x - screen.origin.x
-        } else {
-            screen.origin.x + screen.size.width - panel.origin.x - panel.size.width
+        let (facts, buttons) = (facts(clip), buttons(clip, target));
+        // Under something this wide.
+        let rows = |width: f64| facts.len().div_ceil(columns(width));
+        let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
+        let room = if left { panel.origin.x - screen.origin.x } else { screen.max().x - panel.max().x };
+        let limits = [
+            NSSize::new(INNER, MAX_CONTENT),
+            NSSize::new(
+                (room - 2.0 * (GAP + PAD)).clamp(INNER, MAX_PICTURE.width),
+                (screen.size.height - 2.0 * GAP - PAD - below(INNER)).clamp(MAX_CONTENT, MAX_PICTURE.height),
+            ),
+        ];
+        let sizes = clip.size.map(|pixels| limits.map(|limit| images::fit(pixels, limit)));
+        let grows = sizes.is_some_and(|[small, large]| small != large);
+        let large = large && grows;
+
+        let content = content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor());
+        let (content, size) = content.map_or((None, NSSize::ZERO), |(view, size)| (Some(view), size));
+        let around = |content: NSSize| {
+            let inner = content.width.max(INNER);
+            let (width, columns) = (inner + 2.0 * PAD, columns(inner) as f64);
+            let height = if content.height > 0.0 { PAD + content.height } else { 0.0 } + below(inner);
+            let x = if left { panel.origin.x - width - GAP } else { panel.max().x + GAP };
+            // A very wide panel leaves no room: better over it than outside the screen.
+            let x = x.min(screen.max().x - width - GAP).max(screen.origin.x + GAP);
+            // Level with the panel, or higher when it would not fit.
+            let y = (panel.max().y - height).max(screen.origin.y + GAP);
+            Extent { window: rect(x, y, width, height), content, column: (inner + GUTTER) / columns - GUTTER }
         };
-        // Under the picture there are the facts and a line of buttons.
-        let below = facts.len() as f64 * LINE + 26.0 + 3.0 * PAD;
-        let limit = NSSize::new(
-            (room - 2.0 * (GAP + PAD)).clamp(INNER, MAX_PICTURE.width),
-            (screen.size.height - 2.0 * GAP - below).clamp(MAX_CONTENT, MAX_PICTURE.height),
-        );
-        let mut inner = INNER;
-        let mut y = PAD;
+        let to = around(size);
+        let from = match (self.shown.borrow().as_ref(), sizes) {
+            // From where it is, even halfway.
+            (Some(s), _) if s.large && large || s.id == clip.id && s.large != large => s.extent.get(),
+            // Or as it would be without the mouse.
+            (_, Some([small, _])) if large => around(small),
+            _ => to,
+        };
+        let moves = from != to && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
 
-        if let Some((view, size)) = content(mtm, clip, limit, main.backingScaleFactor()) {
-            view.setFrame(rect(PAD, y, size.width, size.height));
-            page.addSubview(&view);
-            inner = size.width;
-            y += size.height + PAD;
-        }
-        // Side by side under a wide picture.
-        let columns = if inner >= 2.0 * INNER + GUTTER { 2 } else { 1 };
-        let column = (inner + GUTTER) / columns as f64 - GUTTER;
-        for (i, (name, value)) in facts.iter().enumerate() {
-            let (x, y) = (PAD + (column + GUTTER) * (i % columns) as f64, y + LINE * (i / columns) as f64);
-            let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
-            // A date can need all the room its name leaves.
-            let named = l.intrinsicContentSize().width;
-            l.setFrame(rect(x - 2.0, y, named + 4.0, 16.0));
-            page.addSubview(&l);
-            let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
-            r.setAlignment(NSTextAlignment::Right);
-            r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-            r.setFrame(rect(x + named, y, column + 2.0 - named, 16.0));
-            r.setToolTip(Some(&NSString::from_str(value)));
-            page.addSubview(&r);
-        }
-        y += LINE * facts.len().div_ceil(columns) as f64 + 6.0;
-
-        let mut x = PAD;
-        for (title, action) in actions(clip) {
-            // SAFETY: the actions exist on Panel, which outlives this window.
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm)
-            };
-            b.setBezelStyle(NSBezelStyle::Push);
-            b.setControlSize(NSControlSize::Small);
-            b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-            b.sizeToFit();
-            let w = b.frame().size.width;
-            // In some languages three buttons are too many for one line.
-            if x > PAD && x + w > WIDTH - PAD {
-                x = PAD;
-                y += 24.0;
-            }
-            b.setFrame(rect(x, y, w, 20.0));
-            x += w + 4.0;
-            page.addSubview(&b);
-        }
-        let (width, height) = (inner + 2.0 * PAD, y + 20.0 + PAD);
-
-        page.setFrame(rect(0.0, 0.0, width, height));
+        self.growth.take();
         for old in self.glass.subviews().iter() {
             old.removeFromSuperview();
         }
-        let x = if left { panel.origin.x - width - GAP } else { panel.origin.x + panel.size.width + GAP };
-        // A very wide panel leaves no room: better over it than outside the screen.
-        let x = x.min(screen.max().x - width - GAP).max(screen.origin.x + GAP);
-        // Level with the panel, or higher when it would not fit.
-        let bottom = (panel.origin.y + panel.size.height - height).max(screen.origin.y + GAP);
-        self.window.setFrame_display(rect(x, bottom, width, height), false);
-        self.glass.addSubview(&page);
-        self.window.invalidateShadow();
+        let page = Flipped::new(mtm, rect(0.0, 0.0, WIDTH, 100.0));
+        if let Some(c) = &content {
+            page.addSubview(c);
+        }
+        let columns: Vec<_> = facts.chunks(rows(size.width)).map(|f| column(mtm, f)).collect();
+        columns.iter().for_each(|c| page.addSubview(c));
+        page.addSubview(&buttons);
+        let extent = Cell::new(from);
+        let shown = Shown { id: clip.id, grows, large, page, content, columns, buttons, extent };
+        self.arrange(&shown, if moves { from } else { to });
+        self.glass.addSubview(&shown.page);
+        self.shown.replace(Some(shown));
         crate::app::present(&self.window, false);
+        if moves {
+            // SAFETY: the panel has this method. The window and the run loop belong to
+            // this thread.
+            let link = unsafe {
+                let link = self.window.displayLinkWithTarget_selector(target, sel!(growPreview:));
+                link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes);
+                link
+            };
+            let link = Retained::into_super(link);
+            self.growth.replace(Some(Growth { from, to, start: Cell::new(None), link }));
+        }
+        moves
     }
+
+    /// Puts every part in its place.
+    fn arrange(&self, shown: &Shown, extent: Extent) {
+        let Extent { window, content, column } = extent;
+        shown.extent.set(extent);
+        self.window.setFrame_display(window, false);
+        let (width, height) = (window.size.width, window.size.height);
+        shown.page.setFrame(rect(0.0, 0.0, width, height));
+        let mut y = PAD;
+        if let Some(c) = &shown.content {
+            c.setFrame(rect((width - content.width) / 2.0, y, content.width, content.height));
+            y += content.height + PAD;
+        }
+        // The facts stay under the picture, and the buttons at the bottom.
+        let buttons = shown.buttons.frame().size.height;
+        shown.buttons.setFrameOrigin(NSPoint::new(0.0, height - buttons));
+        for (i, c) in shown.columns.iter().enumerate() {
+            let x = PAD + (column + GUTTER) * i as f64;
+            // On the way there may be less room for the second one.
+            let column = column.min((width - PAD - x).max(INNER));
+            // Labels keep two points free on each side.
+            c.setFrame(rect(x - 2.0, y, column + 4.0, height - buttons - y));
+        }
+        self.window.invalidateShadow();
+    }
+
+    /// The next step towards the size it should have, or all that are left.
+    pub fn grow(&self, at_once: bool) {
+        let arrived = {
+            let (growth, shown) = (self.growth.borrow(), self.shown.borrow());
+            let (Some(g), Some(shown)) = (growth.as_ref(), shown.as_ref()) else { return };
+            let start = g.start.get().unwrap_or_else(Instant::now);
+            g.start.set(Some(start));
+            let time = if at_once { 1.0 } else { (start.elapsed().as_secs_f64() / GROWTH).min(1.0) };
+            // Fast at first, and slower and slower.
+            self.arrange(shown, g.from.towards(g.to, 1.0 - (1.0 - time).powi(3)));
+            time == 1.0
+        };
+        if arrived {
+            self.growth.take();
+        }
+    }
+
+    /// Whether this clip is on show, with a picture that should not have that size.
+    pub fn differs(&self, id: i64, large: bool) -> bool {
+        self.shown.borrow().as_ref().is_some_and(|s| s.id == id && s.grows && s.large != large)
+    }
+
+    /// Whether the mouse, at a point of the window, is on the picture. A large one
+    /// takes the whole window, or its buttons would run away from the mouse.
+    pub fn is_on_picture(&self, at: NSPoint) -> bool {
+        self.shown.borrow().as_ref().is_some_and(|s| {
+            let on = |c: &Retained<NSView>| NSPointInRect(s.page.convertPoint_fromView(at, None), c.frame());
+            s.grows && (s.large || s.content.as_ref().is_some_and(on))
+        })
+    }
+
+    /// The clip on show.
+    #[cfg(feature = "self-test")]
+    pub fn clip(&self) -> Option<i64> {
+        self.shown.borrow().as_ref().map(|s| s.id)
+    }
+
+    /// Whether the picture is large. Nothing while it changes size.
+    #[cfg(feature = "self-test")]
+    pub fn is_large(&self) -> Option<bool> {
+        self.growth.borrow().is_none().then(|| self.shown.borrow().as_ref().is_some_and(|s| s.large))
+    }
+
+    /// Where the clip is, from the bottom left of the window.
+    #[cfg(feature = "self-test")]
+    pub fn content(&self) -> Option<NSRect> {
+        let shown = self.shown.borrow();
+        let s = shown.as_ref()?;
+        Some(s.page.convertRect_toView(s.content.as_ref()?.frame(), None))
+    }
+}
+
+/// Under a wide picture the facts go in two columns.
+fn columns(width: f64) -> usize {
+    if width >= 2.0 * INNER + GUTTER { 2 } else { 1 }
+}
+
+/// Facts about a clip, one per line. The values follow the right edge.
+fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<Flipped> {
+    let page = Flipped::new(mtm, rect(0.0, 0.0, INNER + 4.0, 0.0));
+    page.setClipsToBounds(true);
+    for (i, (name, value)) in facts.iter().enumerate() {
+        let y = LINE * i as f64;
+        let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
+        // A date can need all the room its name leaves.
+        let named = l.intrinsicContentSize().width;
+        l.setFrame(rect(0.0, y, named + 4.0, 16.0));
+        page.addSubview(&l);
+        let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
+        r.setAlignment(NSTextAlignment::Right);
+        r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        r.setFrame(rect(named + 2.0, y, INNER + 2.0 - named, 16.0));
+        r.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        r.setToolTip(Some(&NSString::from_str(value)));
+        page.addSubview(&r);
+    }
+    page
+}
+
+/// What can be done with a clip.
+fn buttons(clip: &Clip, target: &Panel) -> Retained<Flipped> {
+    let mtm = target.mtm();
+    let page = Flipped::new(mtm, NSRect::ZERO);
+    let (mut x, mut y) = (PAD, 6.0);
+    for (title, action) in actions(clip) {
+        // SAFETY: the actions exist on Panel, which outlives this window.
+        let b = unsafe {
+            NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm)
+        };
+        b.setBezelStyle(NSBezelStyle::Push);
+        b.setControlSize(NSControlSize::Small);
+        b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        b.sizeToFit();
+        let w = b.frame().size.width;
+        // In some languages three buttons are too many for one line.
+        if x > PAD && x + w > WIDTH - PAD {
+            x = PAD;
+            y += 24.0;
+        }
+        b.setFrame(rect(x, y, w, 20.0));
+        x += w + 4.0;
+        page.addSubview(&b);
+    }
+    page.setFrameSize(NSSize::new(WIDTH, y + 20.0 + PAD));
+    page
 }
 
 /// The clip itself, and the room it takes. Only pictures go beyond `INNER`.
@@ -151,11 +347,9 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
             let (png, size) = images::shown(&data, limit, scale)?;
-            let image = picture(&png)?;
-            image.setSize(size);
-            let view = NSImageView::imageViewWithImage(&image, mtm);
-            view.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-            let size = NSSize::new(size.width.max(INNER), size.height.max(24.0));
+            let view = NSImageView::imageViewWithImage(&*picture(&png)?, mtm);
+            // It has the size of the picture, also on its way to another.
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             Some((Retained::into_super(Retained::into_super(view)), size))
         }
         Kind::File => {
