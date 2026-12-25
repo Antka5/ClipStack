@@ -35,6 +35,8 @@ The warning is there to protect you, so go on only if you trust where the app co
 
 The first time, the panel opens under the icon in the menu bar. Copy something, press ⇧⌘C, choose it and paste it with ⌘V.
 
+**Coming from Maccy?** Import its history, with dates, pinned clips, names and images: the button is in the empty panel and in **Settings → History**. macOS may ask whether Copylatch can read the data of Maccy, which keeps its own history.
+
 Up to version 0.3.0 it was called ClipStack. To move from one of those, quit ClipStack, delete it from Applications and install Copylatch: your history and settings stay.
 
 ### Pasting without ⌘V

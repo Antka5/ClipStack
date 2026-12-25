@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+- Coming from Maccy? Import its history, with dates, pinned clips, names and images.
+
+### Details
+
+- The button is in the empty panel and in **Settings → History**, only if Maccy is on the Mac.
+- What Copylatch would not save stays out: passwords, keys and card numbers, ignored apps, and clips too old or too large. A message says how many.
+- Maccy keeps its own history, and importing twice adds nothing.
+
 ## 0.7.0
 
 - Copied keys, tokens and card numbers show as dots, are never written in the history, and go away after ten minutes.
