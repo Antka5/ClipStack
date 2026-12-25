@@ -47,10 +47,11 @@ use objc2::{
 };
 use objc2_app_kit::NSSearchFieldCell;
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationTerminateReply, NSBackgroundStyle, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace,
-    NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn,
+    NSAlertThirdButtonReturn, NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationTerminateReply, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace, NSDragOperation,
+    NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSFont, NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext,
     NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel, NSPasteboard, NSPasteboardItem,
@@ -124,6 +125,11 @@ thread_local! {
     /// How many of the next things put on the pasteboard are refused.
     static REFUSES: Cell<u32> = const { Cell::new(0) };
     static QUIT: Cell<bool> = const { Cell::new(false) };
+    /// The process in front, as far as pasting is concerned. The real one is up to whoever
+    /// is using this Mac.
+    static FRONT: Cell<Option<i32>> = const { Cell::new(Some(1)) };
+    /// How many times ⌘V would have been pressed.
+    static PRESSED: Cell<u32> = const { Cell::new(0) };
     /// It quit with ⌘V still to be pressed.
     static TOO_SOON: Cell<bool> = const { Cell::new(false) };
     /// The drag that began last, if nobody has looked at it yet.
@@ -178,6 +184,15 @@ pub fn alerted(title: &str) {
 
 pub fn settings_in_use() -> bool {
     IN_USE.get()
+}
+
+pub fn in_front() -> Option<i32> {
+    FRONT.get()
+}
+
+/// In place of pressing ⌘V.
+pub fn pressed_paste() {
+    PRESSED.set(PRESSED.get() + 1);
 }
 
 /// In place of quitting for good.
@@ -271,6 +286,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("undoing", &|| undoing(mtm, &board, &dir)),
             ("failing", &|| failing(mtm, &board, &dir)),
             ("leaving", &|| leaving(mtm, &board)),
+            ("aiming", &|| aiming(mtm, &board)),
             ("deleting", &|| deleting(mtm, &board)),
             ("steering", &|| steering(mtm, &board)),
             ("in_turn", &|| in_turn(mtm, &board, &dir)),
@@ -2533,7 +2549,9 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
     }
     let before = app().prefs().map(|p| p.window());
     let done = settings_file::read(&file).map(|p| settings_file::apply(&p));
-    let here = Settings { skipped_version: String::new(), ..there };
+    // Except the apps never to save from, which are added to those of this Mac.
+    let ignored_apps = [Settings::default().ignored_apps, there.ignored_apps.clone()].concat();
+    let here = Settings { skipped_version: String::new(), ignored_apps, ..there };
     check!("importing them changes everything", done == Ok(Ok(())) && app().settings() == here);
     check!("the language too", strings::language() == Language::Polish);
     let window = app().prefs().map(|p| p.window());
@@ -2558,11 +2576,60 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
     check!("nor do huge ones", refused(&format!(r#"{{"copylatch":"1.0.0","x":"{}"}}"#, "x".repeat(1_000_000))));
     check!("nor files that are gone", settings_file::read(&dir.join("nowhere.json")).is_err());
 
+    // Nobody shares a file to tell others to protect themselves less.
+    strings::speak(Some(language));
+    let file = |pairs: &[(&str, &str)]| -> settings_file::Pairs {
+        [&[("lines", "1"), ("ignored_apps", "")], pairs]
+            .concat()
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    };
+    let start = Settings { paste_directly: false, check_updates: true, ..here };
+    // What was asked, and the settings after an answer.
+    let import = |start: &Settings, pairs: &[(&str, &str)], answer: isize| {
+        app().apply(start.clone());
+        let question = RefCell::new(None);
+        let done = settings_file::import_pairs(&file(pairs), |alert| {
+            *question.borrow_mut() = Some((alert.informativeText().to_string(), keys_of(alert)));
+            answer
+        });
+        (question.into_inner(), done.is_ok(), app().settings())
+    };
+    let (rest, all, cancel) = (NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn);
+    let both = [("check_updates", "0"), ("paste_directly", "1")];
+    let (updates, paste) = ((tr().turns_off)(tr().daily_check), (tr().turns_on)(tr().paste_directly));
+    let looks = Settings { look: Look { lines: 1, ..start.look }, ..start.clone() };
+
+    let (asked, done, now) = import(&start, &both, rest);
+    let text = asked.as_ref().map(|(text, _)| text.clone());
+    check!("a file that turns off updates and turns on pasting asks", text == Some(format!("{updates}\n{paste}")));
+    let keys = asked.map(|(_, keys)| keys);
+    check!("return takes the rest and escape nothing", keys == Some(["\r", "", "\u{1b}"].map(String::from).to_vec()));
+    check!("the rest is all but those two", done && now == looks);
+    let (_, done, now) = import(&start, &both, all);
+    check!("all is all", done && now == Settings { check_updates: false, paste_directly: true, ..looks.clone() });
+    let (_, done, now) = import(&start, &both, cancel);
+    check!("and cancel changes nothing", done && now == start);
+    let asked = |start: &Settings, pairs: &[(&str, &str)]| import(start, pairs, rest).0.map(|(text, _)| text);
+    check!("only what the file changes is named", {
+        asked(&start, &both[..1]) == Some(updates) && asked(&start, &both[1..]) == Some(paste)
+    });
+    let open = Settings { check_updates: false, paste_directly: true, ..start.clone() };
+    check!("there is no question where nothing gets worse", {
+        asked(&open, &both).is_none() && asked(&open, &[("check_updates", "1"), ("paste_directly", "0")]).is_none()
+    });
+    check!("nor about a value that is wrong", asked(&start, &[("check_updates", "no")]).is_none());
+    let (_, done, now) = import(&start, &[], all);
+    check!("an empty list does not empty that of ignored apps", done && now == looks && !now.ignored_apps.is_empty());
+
     if let Some(w) = window {
         w.close();
     }
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
     app().apply(Settings::default());
-    strings::speak(Some(language));
     spin(mtm, 0.6);
 }
 
@@ -2641,6 +2708,132 @@ fn giving_back(mtm: MainThreadMarker) {
     let asked = crate::app::in_front_while(mtm, || wait(mtm, &|| front() == Some(ours) && active()));
     check!("a question comes to the front", behind && asked);
     check!("and then the app in use has the keyboard back", wait(mtm, &|| front() == before));
+}
+
+/// ⌘V comes a moment after a clip is chosen, and is only for the app it was chosen in.
+fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let read = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string()).unwrap_or_default();
+    app().clear();
+    ["uno", "due", "tre"].iter().for_each(|t| copy(mtm, board, "Notes", &[&[(uti::TEXT, t.as_bytes())]]));
+    let sounding = |name: &str| {
+        let sound_name = name.into();
+        app().apply(Settings { paste_directly: true, sound: true, sound_name, ..Settings::default() });
+    };
+    // The last one heard is not the one of a copy.
+    sounding("dot");
+    app().play_sound();
+    sounding("glass");
+    let choose = |flags| {
+        autoreleasepool(|_| app().open_panel(false));
+        app().with_panel(|p| p.select_first());
+        press(mtm, 125, "\u{F701}", none);
+        press(mtm, 36, "\r", flags);
+    };
+    // Whether ⌘V was pressed, with this app in front by then.
+    let pressed = |then: i32| {
+        PRESSED.set(0);
+        let waiting = app().is_pasting();
+        FRONT.set(Some(then).filter(|pid| *pid != 0));
+        assert!(waiting && wait(mtm, &|| !app().is_pasting()), "a clip was chosen");
+        PRESSED.get()
+    };
+
+    FRONT.set(Some(1));
+    choose(none);
+    check!("⌘V is pressed in the app that was in front", pressed(1) == 1 && read() == "due");
+    check!("which makes no sound", app().last_sound() == Some("dot"));
+    choose(none);
+    check!("not if another one has come in front since then", pressed(2) == 0);
+    check!(
+        "the clip is there to be pasted, and heard as a copy",
+        read() == "tre" && app().last_sound() == Some("glass")
+    );
+    choose(none);
+    check!("the next one is for the new app", pressed(2) == 1 && read() == "due");
+
+    FRONT.set(None);
+    choose(none);
+    check!("nor if nobody knows who is in front, not even both times", pressed(0) == 0 && read() == "tre");
+    FRONT.set(Some(2));
+
+    // Quicker than ⌘V. It is not lost: the panel stays, to choose it again.
+    let id = newest();
+    assert!(app().use_clip(id, false, true), "a clip to paste");
+    let (first, beeps) = (read(), app().beeps());
+    FRONT.set(Some(3));
+    let is_open = || app().with_panel(|_| ()).is_some();
+    // The loop does not turn here, so ⌘V waits however slow the Mac is.
+    let at_once = |code: u16, chars: &str, flags| {
+        let window = app().with_panel(|p| p.windows().0).expect("a panel");
+        let event = key_event(&window, code, chars, flags, false).expect("a key");
+        autoreleasepool(|_| window.sendEvent(&event));
+    };
+    // The second clip of the list, alone or with the third.
+    let refused = [none, NSEventModifierFlags::Command, NSEventModifierFlags::Option].into_iter().all(|flags| {
+        autoreleasepool(|_| app().open_panel(false));
+        app().with_panel(|p| p.select_first());
+        at_once(125, "\u{F701}", none);
+        if flags == NSEventModifierFlags::Option {
+            at_once(125, "\u{F701}", NSEventModifierFlags::Shift);
+        }
+        at_once(36, "\r", flags);
+        is_open() && read() == first && app().is_pasting()
+    });
+    check!("nothing takes the place of what is about to be pasted", refused && app().beeps() == beeps + 3);
+    check!("which is not pasted in the app of the second choice", pressed(3) == 0 && read() == first);
+    press(mtm, 36, "\r", none);
+    check!("then the second one can be chosen", !is_open() && pressed(3) == 1 && read() != first);
+
+    crate::voice::heard::listen(true);
+    let said = |then: i32| {
+        crate::voice::heard::take();
+        let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+        app().use_clips(&ids[..2], false, true);
+        let before = crate::voice::heard::take();
+        pressed(then);
+        (before.len(), crate::voice::heard::take())
+    };
+    let words = |done: &str| (0, vec![format!("{done}, {}", (tr().found)(2))]);
+    check!("pasting is said once, when it is done", said(3) == words(tr().did_paste));
+    check!("and so is copying, if nothing was pasted", said(2) == words(tr().did_copy));
+    crate::voice::heard::listen(false);
+
+    let edit = || {
+        autoreleasepool(|_| app().open_panel(false));
+        app().edit(newest());
+        app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change")
+    };
+    let use_text = |text: &str| {
+        let e = edit();
+        e.text().setString(&NSString::from_str(text));
+        e.text().didChangeText();
+        press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
+    };
+    use_text("cambiato");
+    check!("the same goes for a text that was changed", pressed(3) == 0 && read() == "cambiato");
+    use_text("cambiato ancora");
+    check!("which is pasted where it was written", pressed(3) == 1 && read() == "cambiato ancora");
+
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    app().use_clips(&ids[..2], false, true);
+    check!("for several clips together", pressed(4) == 0 && read() == "cambiato ancora\ncambiato");
+    app().use_in_turn(&ids[..2], false, true);
+    let held = pressed(5) == 0;
+    check!("and for those one by one, which all wait", held && app().queue().left() == 2);
+    app().queue().stop();
+
+    // Quitting waits for ⌘V, also when there is none.
+    use_text("prima di uscire");
+    QUIT.set(false);
+    PRESSED.set(0);
+    FRONT.set(Some(6));
+    NSApplication::sharedApplication(mtm).terminate(None);
+    check!("quitting does not wait for ever", PRESSED.get() == 0 && wait(mtm, &|| QUIT.take()));
+    FRONT.set(Some(1));
+    app().apply(Settings::default());
+    app().clear();
+    spin(mtm, 0.6);
 }
 
 /// Removes a made-up app, with the temporary history of these tests.
@@ -6920,6 +7113,8 @@ fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
     down(shift);
     down(none);
     check!("it also pastes, if asked to, with the formatting", rich() && app().times_pasted() == pastes + 1);
+    // Until then no other clip can be chosen.
+    wait(mtm, &|| !app().is_pasting());
     text("ancora dopo");
     shortcut(2);
     press(mtm, 36, "\r", both);
@@ -8944,8 +9139,7 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().apply(Settings { paste_directly: true, ..app().settings() });
     app().open_panel(false);
     press(mtm, 36, "\r", none);
-    spin(mtm, 0.05);
-    check!("and so is pasting", said(&[t.did_paste]));
+    check!("and so is pasting", wait(mtm, &|| !app().is_pasting()) && said(&[t.did_paste]));
     app().open_panel(false);
     press(mtm, 36, "\r", NSEventModifierFlags::Command);
     spin(mtm, 0.05);
@@ -10536,6 +10730,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         let alerts = [
             (question.alert.clone(), "uninstall"),
             (crate::app::clear_question(mtm), "clear"),
+            (settings_file::question(mtm, true, true), "import"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
             (
                 uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error", Keep::default())),

@@ -170,7 +170,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Ustawienia",
     export: "Eksportuj…",
     import: "Importuj…",
-    import_note: "Ustawienia z pliku zastąpią obecne. Nowe limity historii zaczną działać po kilku minutach.",
+    import_note: "Ustawienia z pliku zastąpią obecne, a aplikacje, z których nic nie jest zachowywane, zostaną dodane do Twoich. Nowe limity historii zaczną działać po kilku minutach.",
+    import_question: "Zaimportować wszystko z tego pliku?",
+    turns_off: |name| format!("Plik wyłącza „{name}”."),
+    turns_on: |name| format!("Plik włącza „{name}”."),
+    import_rest: "Importuj resztę",
+    import_all: "Importuj wszystko",
     not_settings: "Ten plik nie zawiera ustawień Copylatch",
     settings_not_exported: "Ustawienia nie zostały wyeksportowane",
     sounds: SoundNames {

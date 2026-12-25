@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Instellingen",
     export: "Exporteer…",
     import: "Importeer…",
-    import_note: "De instellingen uit het bestand vervangen de huidige. Nieuwe limieten voor de geschiedenis gelden na een paar minuten.",
+    import_note: "De instellingen uit het bestand vervangen de huidige en de apps waaruit nooit wordt bewaard komen bij die van jou. Nieuwe limieten voor de geschiedenis gelden na een paar minuten.",
+    import_question: "Alles uit dit bestand importeren?",
+    turns_off: |name| format!("Het bestand schakelt ‘{name}’ uit."),
+    turns_on: |name| format!("Het bestand schakelt ‘{name}’ in."),
+    import_rest: "Importeer de rest",
+    import_all: "Importeer alles",
     not_settings: "Dit bestand bevat geen instellingen van Copylatch",
     settings_not_exported: "De instellingen zijn niet geëxporteerd",
     sounds: SoundNames {

@@ -164,8 +164,10 @@ pub struct Ivars {
     /// macOS lets us paste, as far as we know.
     may_paste: Cell<bool>,
     leaving: Cell<Option<Leaving>>,
-    /// ⌘V is about to be pressed, in the app behind.
-    pasting: Cell<bool>,
+    /// ⌘V is about to be pressed, in the app behind, for this many clips.
+    pasting: Cell<Option<usize>>,
+    /// The process in front when a clip was last chosen.
+    chosen_in: Cell<Option<i32>>,
     /// A new version is in place and waits for this one to quit.
     restarting: Cell<bool>,
     beeps: Cell<u32>,
@@ -204,7 +206,7 @@ define_class!(
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let waiting = self.ivars().leaving.get() == Some(Leaving::Quitting);
             let mut settled = self.settle_texts(Leaving::Quitting);
-            if settled && self.ivars().pasting.get() {
+            if settled && self.is_pasting() {
                 // Pressing ⌘V goes on from here.
                 self.ivars().leaving.set(Some(Leaving::Quitting));
                 settled = false;
@@ -320,10 +322,17 @@ define_class!(
 
         #[unsafe(method(pressPaste:))]
         fn press_paste(&self, _: Option<&AnyObject>) {
-            self.ivars().pasting.set(false);
-            if self.ivars().live {
-                self.ivars().pressed.set(Some((1, Instant::now())));
-                system::press_paste();
+            let count = self.ivars().pasting.take().unwrap_or(1);
+            // Where it is not known who is in front, nobody can say that it is the same one.
+            let same = self.in_front().is_some_and(|front| self.ivars().chosen_in.get() == Some(front));
+            // Only now it is known which of the two it is.
+            self.say_used(same, count);
+            if same {
+                self.press_in_front();
+            } else if self.ivars().settings.borrow().sound {
+                // What was chosen is not for the app that came in front. It is on the
+                // pasteboard, so this is heard as the copy it is.
+                self.play_sound();
             }
             if self.ivars().leaving.get().is_some() && self.changed_texts().is_empty() {
                 self.leave();
@@ -552,6 +561,7 @@ impl App {
             erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
+            chosen_in: Cell::new(None),
             purged: Cell::new(0),
             asked: Cell::new(false),
             pastes: Cell::new(0),
@@ -1092,9 +1102,14 @@ impl App {
     }
 
     /// Puts the clip back on the pasteboard and, if asked, pastes it. False if it could
-    /// not: then the panel stays, and there is nothing to paste.
+    /// not: then the panel stays, and there is nothing to paste. Like the other ways to
+    /// choose, not while ⌘V is still to be pressed: it would paste this one instead.
     pub fn use_clip(&self, id: i64, plain: bool, paste: bool) -> bool {
         let v = self.ivars();
+        if self.is_pasting() {
+            return false;
+        }
+        v.chosen_in.set(self.in_front());
         let Some(reps) = check("cannot read a clip", v.store.borrow().representations(id)) else { return false };
         if reps.is_empty() {
             return false;
@@ -1111,6 +1126,10 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
+        if self.is_pasting() {
+            return false;
+        }
+        self.ivars().chosen_in.set(self.in_front());
         let Some(reps) = self.together(ids) else { return false };
         if !self.put(&reps, false, ids, paste) {
             return false;
@@ -1139,15 +1158,18 @@ impl App {
     fn finish_choice(&self, ids: &[i64], paste: bool) {
         self.look_at_permission();
         let pasted = paste && self.pastes();
-        // Before the panel closes, or there would be no window to say it from.
-        self.say_used(pasted, ids.len());
+        // Before the panel closes, or there would be no window to say it from. A paste is
+        // said once it is done.
+        if !pasted {
+            self.say_used(false, ids.len());
+        }
         self.close_panel();
         // Once for several clips.
         if let Some(id) = ids.first() {
             self.signal(*id, pasted);
         }
         if paste {
-            self.paste();
+            self.paste(ids.len());
         }
     }
 
@@ -1232,7 +1254,7 @@ impl App {
     /// Goes on with what was waiting for the changed texts.
     fn leave(&self) {
         // The app behind is still waiting for its ⌘V, which then comes back here.
-        if self.ivars().pasting.get() {
+        if self.is_pasting() {
             return;
         }
         // One of the others may have changed since they were looked at.
@@ -1294,6 +1316,10 @@ impl App {
     /// is a new clip: the other one stays as it was. False if macOS did not take it.
     pub fn use_text(&self, id: Option<i64>, text: &str) -> bool {
         let v = self.ivars();
+        if self.is_pasting() {
+            return false;
+        }
+        v.chosen_in.set(self.in_front());
         let Some((capture, kind)) = self.changed(id, text) else { return false };
         if !self.write(&capture.reps, false) {
             self.refused();
@@ -1301,11 +1327,13 @@ impl App {
         }
         self.look_at_permission();
         let pasted = self.pastes();
-        self.say_used(pasted, 1);
+        if !pasted {
+            self.say_used(false, 1);
+        }
         if !self.paused() {
             self.keep(&capture, kind, None, system::now(), v.seen.get(), pasted);
         }
-        self.paste();
+        self.paste(1);
         true
     }
 
@@ -1336,6 +1364,9 @@ impl App {
     /// image, which goes to the top, is found by it. False if it could not.
     pub fn copy_image_text(&self, id: i64) -> bool {
         let v = self.ivars();
+        if self.is_pasting() {
+            return false;
+        }
         let Some(text) = check("cannot read a clip", v.store.borrow().image_text(id)).flatten() else { return false };
         let text = Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() };
         if !self.write(&[text], true) {
@@ -1409,8 +1440,27 @@ impl App {
         text.or_else(|| pasteboard::unformatted(check("cannot read a clip", store.representations(id))?))
     }
 
+    /// The process that gets the keys. Not the window: an app may have a panel that takes
+    /// the keyboard without coming to the front.
+    fn in_front(&self) -> Option<i32> {
+        #[cfg(feature = "self-test")]
+        if !self.ivars().live {
+            return crate::selftest::in_front();
+        }
+        NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
+    }
+
+    fn press_in_front(&self) {
+        #[cfg(feature = "self-test")]
+        crate::selftest::pressed_paste();
+        if self.ivars().live {
+            self.ivars().pressed.set(Some((1, Instant::now())));
+            system::press_paste();
+        }
+    }
+
     /// Pastes what was just copied, for those who want so.
-    fn paste(&self) {
+    fn paste(&self, count: usize) {
         let v = self.ivars();
         if !v.settings.borrow().paste_directly {
             return;
@@ -1426,7 +1476,7 @@ impl App {
         v.pastes.set(v.pastes.get() + 1);
         // The paste comes first.
         v.erase_after.set(v.erase_after.get().max(Instant::now() + Duration::from_secs_f64(PASTED_AFTER)));
-        v.pasting.set(true);
+        v.pasting.set(Some(count));
         // The app behind needs a moment to get the keyboard back. Also while macOS waits to
         // quit.
         // SAFETY: the selector exists and takes one object argument.
@@ -1750,6 +1800,10 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
+        if self.is_pasting() {
+            return false;
+        }
+        v.chosen_in.set(self.in_front());
         if !v.queue.start(ids, plain) {
             self.refused();
             return false;
@@ -2259,7 +2313,7 @@ impl App {
 
     /// Whether ⌘V is still to be pressed. Until then the pasteboard must stay as it is.
     pub fn is_pasting(&self) -> bool {
-        self.ivars().pasting.get()
+        self.ivars().pasting.get().is_some()
     }
 
     #[cfg(feature = "self-test")]
