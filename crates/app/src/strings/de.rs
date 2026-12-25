@@ -266,7 +266,7 @@ pub const STRINGS: Strings = Strings {
     maccy_unknown_detail: "Aktualisiere Maccy oder Copylatch und versuche es dann erneut.",
     import_stopped: "Der Import wurde vorzeitig beendet",
     import_again: "Du kannst noch einmal importieren: Was schon da ist, wird nicht doppelt hinzugefügt.",
-    disk_full: "Auf der Festplatte ist nicht genug Platz.",
+    disk_full: "Auf dem Volume ist nicht genug Platz.",
 
     ignored_apps: "Nie sichern aus",
     add: "Hinzufügen\u{a0}…",
