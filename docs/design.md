@@ -142,7 +142,15 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Some things keep the old name.** The app was called ClipStack up to 0.3.0. The bundle identifier and the certificate stay the same, because installed copies only accept updates that match both, and macOS ties the permission to paste and the preferences to the identifier. Copies up to 0.3.0 do not update by themselves any more: they only take files from the old address of the repository. The folder of the history takes the new name the first time Copylatch opens.
 
-**Sounds are generated, not recorded.** `scripts/make-sounds.py` builds them from scratch, so there are no licenses to track and anyone can change them. They are short files inside the binary, about 280 KB in all, and only the last one played stays in memory.
+**Sounds are generated, not recorded.** `scripts/make-sounds.py` builds them from scratch, so there are no licenses to track and anyone can change them. They are short files inside the binary, about 160 KB in all, and only the last one played stays in memory. All are as loud as Pop, which is in the same menu, because the louder of two always seems the better one.
+
+- **Eight, besides Pop.** There were sixteen, and measured by their shape half of them were small changes of the others: more to listen to, and not more to choose from. Whoever had chosen one that is gone hears the nearest.
+- **They play on the device for sound effects**, which in System Settings may not be the one for music. The system sound services of macOS would do it by themselves, but nothing in their documentation says that they follow the alert volume, and they only take files. So it is `NSSound`, told which device to use each time it plays, at the volume of that device.
+- **The last clip pasted one by one has its own sound**, two notes that fall. Eyes are on a form and not on the number next to the icon, and one more ⌘V would paste the same clip twice. The ones before make no sound.
+
+**A notification does not stay.** It shows the beginning of what was copied, and Notification Center would keep it for anybody to read, even after the clip is deleted. So it goes after five seconds, or at once with its clip, with the history and when Copylatch quits. If macOS does not allow notifications, the box in the settings goes off and says why: ticked, it would promise what never comes. Once they are allowed it goes back on.
+
+**One haptic tap, and only one.** The finger feels when a pinned clip that is being dragged finds a new place, because the line that shows it is partly under the pointer. Not where it cannot land or already is, nor when it comes back over the list. Nothing else taps: after a copy the finger is on the keyboard.
 
 **Languages are part of the code, and macOS keeps the choice.** Each language is a constant with the same fields, so a missing text is a compile error and no file is read at launch. The choice is saved as `AppleLanguages` in the preferences of the app, where System Settings puts the language of a single app: the two always agree, and from the next launch dates and the system's own dialogs follow too. The texts of Copylatch change right away, because its windows are built every time they open.
 
