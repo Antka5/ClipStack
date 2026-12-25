@@ -5,7 +5,7 @@
 //! our memory for as long as it is on the pasteboard. So the contents are asked to the
 //! Pasteboard Manager, which is older and lies under it: what it gives is only ours.
 
-use crate::pasteboard::{MAX_ADDRESS, MAX_BYTES, Origin, marked};
+use crate::pasteboard::{MAX_BYTES, Origin, marked};
 use crate::{images, system};
 use copylatch_core::classify::{is_image, keeps_passwords};
 use copylatch_core::store::Thumbnail;
@@ -225,7 +225,7 @@ pub fn paged_now(board: &NSPasteboard, count: isize) -> Option<Vec<usize>> {
     board.is_the_same().then(|| paged(&items))
 }
 
-fn free(data: Vec<u8>) {
+pub fn free(data: Vec<u8>) {
     let size = data.len();
     drop(data);
     if size >= LARGE {
@@ -234,7 +234,7 @@ fn free(data: Vec<u8>) {
 }
 
 /// Converts to PNG when needed and makes the thumbnail.
-fn prepare(mut capture: Capture, paged: Vec<usize>) -> Copy {
+pub fn prepare(mut capture: Capture, paged: Vec<usize>) -> Copy {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             r.uti = uti::PNG.into();
@@ -385,7 +385,7 @@ impl Board {
     fn page(&self, items: &[Item]) -> Option<Vec<u8>> {
         let mut first = Vec::new();
         for item in items.iter().filter(|i| i.offers(uti::CHROMIUM_SOURCE)) {
-            let Data::Bytes(page) = self.data(item, uti::CHROMIUM_SOURCE, MAX_ADDRESS) else { return None };
+            let Data::Bytes(page) = self.data(item, uti::CHROMIUM_SOURCE, uti::MAX_ADDRESS) else { return None };
             if keeps_passwords(&page) {
                 return None;
             }

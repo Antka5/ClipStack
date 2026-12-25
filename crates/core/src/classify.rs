@@ -19,6 +19,9 @@ pub mod uti {
     /// Chromium browsers write the address of the page here.
     pub const CHROMIUM_SOURCE: &str = "org.chromium.source-url";
 
+    /// Chromium has no longer address. One that is may hide the page of a password manager.
+    pub const MAX_ADDRESS: usize = 2 * 1024 * 1024;
+
     /// Compressed formats first: TIFF is only kept when nothing else is there.
     pub const IMAGES: [&str; 5] = [PNG, JPEG, HEIC, GIF, TIFF];
     /// Everything that is written back when a clip is pasted.
@@ -54,10 +57,12 @@ const PASSWORD_EXTENSIONS: [&[u8]; 8] = [
     b"kmcfomidfpdkfieipokbalgegidffkal", // Enpass
 ];
 
-/// Whether a page, as in `CHROMIUM_SOURCE`, belongs to one of those extensions.
+/// Whether a page, as in `CHROMIUM_SOURCE`, belongs to one of those extensions. It may, if it
+/// is not even a text.
 pub fn keeps_passwords(page: &[u8]) -> bool {
-    let id = page.strip_prefix(b"chrome-extension://").and_then(|rest| rest.split(|b| *b == b'/').next());
-    id.is_some_and(|id| PASSWORD_EXTENSIONS.contains(&id))
+    let Ok(page) = std::str::from_utf8(page) else { return true };
+    let id = page.trim().strip_prefix("chrome-extension://").and_then(|rest| rest.split('/').next());
+    id.is_some_and(|id| PASSWORD_EXTENSIONS.contains(&id.as_bytes()))
 }
 
 /// One format of one pasteboard item.

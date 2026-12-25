@@ -37,6 +37,8 @@ La prima volta il pannello si apre sotto l'icona nella barra dei menu. Copia qua
 
 La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Quando la ricerca è vuota, ⌫ elimina gli elementi selezionati, e ⌘Z li riporta indietro finché il pannello è aperto. Le altre sono nel [README inglese](README.md#shortcuts).
 
+**Vieni da Maccy?** Importa la sua cronologia, con date, elementi fissati, nomi e immagini: il pulsante è nel pannello vuoto e in **Impostazioni → Cronologia**. macOS può chiederti se Copylatch può leggere i dati di Maccy, che conserva la sua cronologia.
+
 Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, esci da ClipStack, eliminala da Applicazioni e installa Copylatch: cronologia e impostazioni restano.
 
 ### Incollare senza ⌘V

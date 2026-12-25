@@ -19,6 +19,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// What an error says when there is no room left on the disk.
+pub const FULL: rusqlite::ErrorCode = rusqlite::ErrorCode::DiskFull;
 pub(crate) const DAY_MS: i64 = 86_400_000;
 /// More than this between two checks of the limits, and the clock may be wrong.
 const LONGEST_GAP_MS: i64 = 30 * DAY_MS;
@@ -386,7 +388,7 @@ impl Store {
                 }
                 id
             }
-            None => add(&tx, c, kind, thumb, &print, bytes, now)?,
+            None => add(&tx, c, kind, &Words::of(c, kind), thumb, &print, bytes, now)?,
         };
         fill(&tx, id, c)?;
         hidden::drop_twin(&tx, &print)?;
@@ -416,7 +418,7 @@ impl Store {
         let id = match old {
             Some(id) => id,
             None => {
-                let id = add(&tx, c, kind, None, &print, bytes, now)?;
+                let id = add(&tx, c, kind, &Words::of(c, kind), None, &print, bytes, now)?;
                 fill(&tx, id, c)?;
                 id
             }
@@ -1005,11 +1007,25 @@ pub(crate) fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result
     db.execute(sql, params![print, last]).map(drop)
 }
 
+/// What a clip says of itself in the list and to the search.
+pub(crate) struct Words {
+    title: String,
+    search: String,
+}
+
+impl Words {
+    pub(crate) fn of(c: &Capture, kind: Kind) -> Words {
+        Words { title: c.title(kind), search: c.search_text(kind) }
+    }
+}
+
 /// Adds a clip, without its contents, and returns it.
-fn add(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add(
     db: &Connection,
     c: &Capture,
     kind: Kind,
+    words: &Words,
     thumb: Option<&Thumbnail>,
     print: &[u8],
     bytes: usize,
@@ -1020,7 +1036,7 @@ fn add(
          first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
         params![
             kind as i64,
-            c.title(kind),
+            words.title,
             print,
             c.app_id,
             c.app_name,
@@ -1033,7 +1049,7 @@ fn add(
         ],
     )?;
     let id = db.last_insert_rowid();
-    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
+    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, words.search])?;
     if let Some(t) = thumb {
         db.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
     }
@@ -1041,13 +1057,13 @@ fn add(
 }
 
 /// Pins a clip after the others, if it is `there`. One that is pinned already stays in its place.
-fn pin(db: &Connection, id: i64, there: &str) -> Result<()> {
+pub(crate) fn pin(db: &Connection, id: i64, there: &str) -> Result<()> {
     let sql = "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL";
     db.execute(&format!("{sql} AND {there}"), [id]).map(drop)
 }
 
 /// Gives a name to a clip that is `there`, or takes it away with an empty one.
-fn call(db: &Connection, id: i64, name: &str, there: &str) -> Result<()> {
+pub(crate) fn call(db: &Connection, id: i64, name: &str, there: &str) -> Result<()> {
     let name = Some(text::title(name)).filter(|n| !n.is_empty());
     let folded = name.as_deref().map(text::fold);
     let sql = format!("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1 AND {there}");

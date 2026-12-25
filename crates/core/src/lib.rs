@@ -4,6 +4,7 @@
 pub mod classify;
 mod erasing;
 pub mod hidden;
+pub mod maccy;
 pub mod query;
 pub mod reading;
 mod rescue;
@@ -15,6 +16,7 @@ pub mod text;
 pub mod version;
 
 pub use classify::{Capture, Representation, uti};
+pub use erasing::room;
 pub use hidden::Hidden;
 pub use query::Query;
 pub use secrets::{Secret, Sort};
