@@ -149,13 +149,20 @@ struct Steps {
 /// changed places either one may have moved: `clip` if it is one of them, or else a clip
 /// and not a title.
 fn steps(before: &[Entry], after: &[Entry], clip: Option<i64>) -> Option<Steps> {
-    let anywhere = |list: &[Entry]| list.iter().map(|e| e.anywhere()).collect::<Vec<_>>();
+    // Nearly always only a few rows are not the same. With a hundred thousand clips, looking at
+    // all of them for each copy would leave 13 MB behind.
+    let same = |(a, b): &(&Entry, &Entry)| a.anywhere() == b.anywhere();
+    let above = before.iter().zip(after).take_while(same).count();
+    let (before, after) = (&before[above..], &after[above..]);
+    let below = before.iter().rev().zip(after.iter().rev()).take_while(same).count();
+    let anywhere = |list: &[Entry]| list[..list.len() - below].iter().map(|e| e.anywhere()).collect::<Vec<_>>();
     let (before, after) = (anywhere(before), anywhere(after));
     let missing = |from: &[Entry], list: &[Entry]| {
         let from: HashSet<Entry> = from.iter().copied().collect();
         list.iter().enumerate().filter(|(_, e)| !from.contains(e)).map(|(row, _)| row).collect::<Vec<_>>()
     };
     let (gone, new) = (missing(&after, &before), missing(&before, &after));
+    let rows = |rows: Vec<usize>| rows.into_iter().map(|row| row + above).collect::<Vec<_>>();
     let without = |list: &[Entry], rows: &[usize]| {
         let mut rows = rows.iter().peekable();
         let stays = |(row, _): &(usize, &Entry)| rows.next_if(|r| *r == row).is_none();
@@ -164,7 +171,7 @@ fn steps(before: &[Entry], after: &[Entry], clip: Option<i64>) -> Option<Steps> 
     let (old, now) = (without(&before, &gone), without(&after, &new));
     let differ = |row: &usize| old[*row] != now[*row];
     let Some((first, last)) = (0..old.len()).find(differ).zip((0..old.len()).rev().find(differ)) else {
-        return Some(Steps { gone, moved: None, new });
+        return Some(Steps { gone: rows(gone), moved: None, new: rows(new) });
     };
     let down = (old[first + 1..=last] == now[first..last]).then_some((first, last));
     let up = (old[first..last] == now[first + 1..=last]).then_some((last, first));
@@ -172,8 +179,8 @@ fn steps(before: &[Entry], after: &[Entry], clip: Option<i64>) -> Option<Steps> 
         let moved = old[*from].clip();
         (moved.is_some() && moved == clip, moved.is_some())
     };
-    let moved = down.into_iter().chain(up).max_by_key(better)?;
-    Some(Steps { gone, moved: Some(moved), new })
+    let (from, to) = down.into_iter().chain(up).max_by_key(better)?;
+    Some(Steps { gone: rows(gone), moved: Some((from + above, to + above)), new: rows(new) })
 }
 
 /// Why the list is not the same any more. It decides how the rows get to their places.

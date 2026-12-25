@@ -57,6 +57,8 @@ const SHOW_COPIED: f64 = 0.45;
 const SHOW_NOTIFICATION: f64 = 5.0;
 /// Seconds. By then the app behind has got what we pasted.
 const PASTED_AFTER: f64 = 0.5;
+/// Bytes. After a copy over this, the app gives back at once the memory it took.
+const LARGE: usize = 4 * 1024 * 1024;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -659,7 +661,14 @@ impl App {
         let Some((capture, kind)) = read.ok().and_then(Capture::normalize) else { return };
         let at = system::now();
         if kind != Kind::Image {
-            return self.keep(&capture, kind, None, at, count, false);
+            self.keep(&capture, kind, None, at, count, false);
+            if capture.reps.iter().map(|r| r.data.len()).sum::<usize>() > LARGE {
+                // Once what macOS lent for this copy has gone too. Otherwise three times the
+                // text would stay in memory until something else happens.
+                // SAFETY: the selector exists and takes one object argument.
+                unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+            }
+            return;
         }
         // Compressing a large screenshot takes a while: not on the main thread.
         v.pending.set(v.pending.get() + 1);

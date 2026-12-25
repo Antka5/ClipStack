@@ -53,7 +53,7 @@ target/release/copylatch --self-test --share-menu  # the real share menu, choose
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
-- `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time.
+- `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
 - `--keys` and `--share-menu` always need the screen and the keyboard, the first for a few seconds and the second for less than a minute. CI does not run them.
 
