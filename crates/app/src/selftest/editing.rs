@@ -10,6 +10,7 @@ use crate::app::{Leaving, app};
 use crate::editor::Editor;
 use crate::strings::{Language, tr};
 use crate::update::Place;
+use crate::voice::heard;
 use crate::{strings, system, update, views};
 use copylatch_core::{Capture, Kind, Look, PanelPosition, Query, Representation, Settings, Store, uti};
 use objc2::rc::Retained;
@@ -17,8 +18,8 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityMenuButtonRole, NSApplication, NSApplicationTerminateReply, NSBitmapImageFileType,
-    NSButton, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSScrollView, NSSearchField,
-    NSSearchFieldCell, NSTextField, NSTextView, NSView, NSWindow,
+    NSButton, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSProgressIndicator,
+    NSScrollView, NSSearchField, NSSearchFieldCell, NSTextField, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSNotFound, NSNotification, NSObjectNSDelayedPerforming, NSPoint, NSRange, NSRect, NSRunLoopCommonModes,
@@ -646,10 +647,32 @@ pub(super) fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     write(&e, "scritto intanto");
     keep_soon(&e);
     u.left_behind.take();
+    let w = u.window().expect("the new version");
+    w.set_busy(true);
+    w.set_replacing();
+    let page = w.window().contentView().expect("contents");
+    let shows = |text: &str, works: bool| {
+        let all = find::<NSProgressIndicator>(&page);
+        says(&page, text) && !all.is_empty() && all.iter().all(|s| s.isHiddenOrHasHiddenAncestor() != works)
+    };
+    check!("the window says that the update is on its way", shows(tr().installing, true));
+    heard::listen(true);
     u.relaunch(&nowhere);
     spin(mtm, 0.1);
     check!("nothing waits for Copylatch to quit while one is writing", !quit() && u.left_behind.get() == 0);
+    let nothing_to_cancel = || w.cancel_button().isHiddenOrHasHiddenAncestor();
+    check!("the window says that it waits for the text", shows(tr().restart_waits, false) && nothing_to_cancel());
+    check!("and so does VoiceOver", heard::take().iter().any(|s| s == tr().restart_waits));
+    heard::listen(false);
+    // Another text does not end the wait.
+    let other = edit(1);
+    other.window().close();
+    spin(mtm, 0.1);
+    check!("and goes on saying it as long as it is true", shows(tr().restart_waits, false) && !quit());
+    drop(other);
     e.window().close();
+    check!("then that the app will restart", shows(tr().installing, true) && !nothing_to_cancel());
+    drop((page, w));
     let leave = || {
         // SAFETY: the method takes a notification, with no object, and returns nothing.
         unsafe {

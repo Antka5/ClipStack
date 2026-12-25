@@ -7,7 +7,7 @@
 //! All the pairs are also in a file next to the history, for the day it is damaged: the
 //! list of the apps that are never saved must not start over.
 
-use crate::app::{add_answers, app};
+use crate::app::{add_answers, alert, app};
 use crate::login;
 use crate::strings::{self, Language, tr};
 use copylatch_core::{Settings, store::SETTINGS_COPY};
@@ -69,10 +69,7 @@ pub fn import() {
 }
 
 fn tell(title: &str, detail: &str) {
-    let alert = NSAlert::new(app().main_thread());
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(detail));
-    alert.runModal();
+    alert(app().main_thread(), title, detail, None).runModal();
 }
 
 // MARK: The change
@@ -121,9 +118,7 @@ pub fn question(mtm: MainThreadMarker, updates_off: bool, paste_on: bool, secret
         paste_on.then(|| (t.turns_on)(t.paste_directly)),
         secrets_shown.then(|| (t.turns_off)(t.hide_secrets)),
     ];
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(t.import_question));
-    alert.setInformativeText(&NSString::from_str(&changes.into_iter().flatten().collect::<Vec<_>>().join("\n")));
+    let alert = alert(mtm, t.import_question, &changes.into_iter().flatten().collect::<Vec<_>>().join("\n"), None);
     alert.addButtonWithTitle(&NSString::from_str(t.import_rest));
     add_answers(&alert, t.import_all, t.cancel, false);
     alert

@@ -4,7 +4,7 @@
 //! app is in the Trash, so that comes before. Data goes only once the app is in the
 //! Trash: until then something can still fail, and nothing must be lost for that.
 
-use crate::app::{Leaving, add_answers, app, come_forward, in_front_while};
+use crate::app::{self, Leaving, add_answers, app, come_forward, in_front_while};
 use crate::strings::tr;
 use crate::{login, system, update};
 use copylatch_core::Keep;
@@ -86,9 +86,7 @@ impl Question {
         let size = choices.fittingSize();
         choices.setFrameSize(NSSize::new(size.width.max(228.0), size.height));
 
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(tr().uninstall_question));
-        alert.setInformativeText(&NSString::from_str(tr().uninstall_detail));
+        let alert = app::alert(mtm, tr().uninstall_question, tr().uninstall_detail, None);
         alert.setAccessoryView(Some(&choices));
         add_answers(&alert, tr().uninstall_now, tr().cancel, true);
         Question { alert, history, settings }
@@ -138,9 +136,7 @@ pub fn show_folder() {
 }
 
 pub fn by_hand(mtm: MainThreadMarker, title: &str, detail: &str) -> Retained<NSAlert> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(detail));
+    let alert = app::alert(mtm, title, detail, None);
     add_answers(&alert, tr().show_folder, tr().close, false);
     alert
 }

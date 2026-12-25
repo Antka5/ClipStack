@@ -336,7 +336,10 @@ pub const STRINGS: Strings = Strings {
     maccy_refused: "macOS did not let Copylatch read Maccy’s history",
     maccy_refused_detail: "Quit Copylatch, open it again and try once more.",
     maccy_unknown: "This version of Maccy is not supported",
+    maccy_unknown_detail: "Update Maccy or Copylatch, then try again.",
     import_stopped: "The import stopped before the end",
+    // Under it, after the reason, if it is known, and the numbers above.
+    import_again: "You can import again: what is already here is not added twice.",
     disk_full: "There is not enough space on the disk.",
 
     // Settings, Privacy.
@@ -375,6 +378,8 @@ pub const STRINGS: Strings = Strings {
     skip: "Skip This Version",
     download_page: "Open Download Page",
     installing: "Downloading and installing. Copylatch will restart by itself.",
+    // In place of it, once the new version is there and only a text that was changed is in the way.
+    restart_waits: "Copylatch will restart when you close the text you are writing.",
     up_to_date: "Copylatch is up to date",
     latest_version: |version| format!("Version {version} is the latest one."),
     close: "Close",
@@ -402,8 +407,9 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved: "The settings were not saved",
     // Under "The settings were not saved", in a window. "They" are the settings.
     settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
-    // A window, with the reason that macOS gives under it.
+    // A window, with what to do and the reason that macOS gives under it.
     not_cleared: "Not all of the history was cleared",
+    not_cleared_detail: "Some clips are still on the disk. Make sure it is not full, then try again.",
     // For a moment, at the bottom of the panel or over the buttons of "Edit Text". The second
     // also over that of "New Text".
     copy_refused: "macOS did not accept this copy",

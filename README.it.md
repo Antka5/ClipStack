@@ -21,7 +21,7 @@ Premi ⇧⌘C, trova quello che hai copiato, incollalo.
 > [!NOTE]
 > **La prima volta che la apri, macOS blocca Copylatch**, perché non è autenticata da Apple. Serve un abbonamento a pagamento, che questo progetto gratuito non ha. [Come aprirla](#installazione).
 
-[Tutte le funzioni](docs/features.it.md) · In inglese: [scorciatoie](README.md#shortcuts), [roadmap](docs/roadmap.md), [com'è fatta](docs/design.md)
+[Tutte le funzioni](docs/features.it.md) · [Scorciatoie](#scorciatoie) · In inglese: [roadmap](docs/roadmap.md), [com'è fatta](docs/design.md)
 
 ## Installazione
 
@@ -34,8 +34,6 @@ Serve macOS 14 o successivo, con Apple Silicon o Intel.
 L'avviso serve a proteggerti, quindi vai avanti solo se ti fidi di chi ha fatto l'app. Puoi leggere il codice, o [compilarla da te](README.md#build). Dalla versione 0.6.0 puoi anche controllare che il file scaricato sia stato creato da GitHub a partire da questo codice, con la [CLI di GitHub](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
 
 La prima volta il pannello si apre sotto l'icona nella barra dei menu. Copia qualcosa, premi ⇧⌘C, sceglilo e incollalo con ⌘V.
-
-La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Quando la ricerca è vuota, ⌫ elimina gli elementi selezionati, e ⌘Z li riporta indietro finché il pannello è aperto. Le altre sono nel [README inglese](README.md#shortcuts).
 
 **Vieni da Maccy?** Importa la sua cronologia, con date, elementi fissati, nomi e immagini: il pulsante è nel pannello vuoto e in **Impostazioni → Cronologia**. macOS può chiederti se Copylatch può leggere i dati di Maccy, che conserva la sua cronologia.
 
@@ -52,6 +50,21 @@ Il pulsante apre la pagina giusta di Impostazioni di Sistema: **Ignora protezion
 Apri le impostazioni, vai su **Informazioni** e premi **Disinstalla Copylatch…**. L'app va nel Cestino, non si apre più all'avvio del Mac e rinuncia al permesso di incollare. Scegli tu se eliminare anche la cronologia e le impostazioni: quello che tieni lo ritrovi se la installi di nuovo.
 
 Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Application Support/Copylatch`.
+
+## Scorciatoie
+
+| Tasti | Che cosa fanno |
+| --- | --- |
+| ⇧⌘C | Apre o chiude Copylatch. Si cambia nelle impostazioni |
+| ↑ ↓ | Spostarsi |
+| ↩ | Copia, o incolla se lo hai attivato |
+| ⇧↩ | Lo stesso, come testo semplice |
+| ⌘1 … ⌘9 | Sceglie uno dei primi nove elementi |
+| ⌘N | Scrive un nuovo testo |
+| ⌘P | Fissa o non fissa più |
+| ⌘⌫ | Elimina. ⌘Z riporta indietro finché il pannello è aperto |
+
+[Tutte le scorciatoie](docs/features.it.md#scorciatoie)
 
 ## Privacy
 

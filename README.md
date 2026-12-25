@@ -56,33 +56,15 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | Keys | Action |
 | --- | --- |
 | ⇧⌘C | Open or close Copylatch. You can change it in the settings |
-| ⇧⌘C, C, C… | As with ⌘Tab: keep ⇧⌘ down and press C again to go back one copy at a time, then let go to choose. ⎋ closes without choosing |
 | ↑ ↓ | Move |
-| ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
+| ↩ | Copy, or paste if you turned that on |
 | ⇧↩ | The same, as plain text |
-| ⌘-click | Choose one more clip, or take it back |
-| ⇧-click | With some chosen, add all those up to there. With none, the same as ⇧↩ |
-| ⇧↑ ⇧↓ | Choose one more clip above or below, or go back |
-| ⌥↩ | Paste the chosen clips one by one: each ⌘V gives the next. With ⇧ too, as plain text |
-| ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
-| ⇥ | Next filter |
-| ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
-| ⌘N | Write a new text. In its window, ⌘↩ or ⌘S saves and pins it |
-| ⌘P | Pin or unpin, also several clips |
-| ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
-| ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
-| ← | On a pinned clip, fold the pinned ones under their title. → or ↩ there shows them again |
-| ⌘S | Save the image |
-| ⌘O | Open the link or the source page |
-| ⌫ or ⌘⌫ | Delete the selected clip or clips. With text in the search, ⌫ always deletes the text, and so does ⌘⌫ while you type |
-| ⌘Z | Undo the last deletion, also several times, until the panel closes |
-| ⌃↩ | Open the menu of the clip, as a right click does |
-| ⌘, | Settings |
+| ⌘N | Write a new text |
+| ⌘P | Pin or unpin |
+| ⌘⌫ | Delete. ⌘Z brings it back until the panel closes |
 
-The bottom of the panel shows the most useful ones at each moment, and the right-click menu of a clip shows the keys of its actions.
-
-The gear in the panel opens a menu to write a new text, check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+[All the shortcuts](docs/features.md#shortcuts)
 
 ## Privacy
 
