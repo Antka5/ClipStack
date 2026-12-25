@@ -1,0 +1,33 @@
+name: Pictures for the README
+
+# Films docs/images/demo.gif and takes the pictures of the panel, so that nobody has to
+# give up their screen for it. It starts by hand, or when a branch whose name begins with
+# "demo/" is pushed.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["demo/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    name: Film the demo, take the pictures
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: brew install ffmpeg
+      - run: |
+          clang -fobjc-arc -framework AppKit scripts/retina-screen.m -o "$RUNNER_TEMP/retina-screen"
+          "$RUNNER_TEMP/retina-screen" ./scripts/make-demo.sh
+          "$RUNNER_TEMP/retina-screen" target/release/copylatch --self-test --visible -AppleAccentColor 4 \
+            --only screenshots pictures
+          cp docs/images/demo.gif pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures
+          path: pictures
