@@ -19,7 +19,9 @@ use objc2_app_kit::{
     NSStringDrawing, NSTextAlignment, NSTextField, NSTextView, NSTitlePosition, NSView, NSWindow, NSWindowButton,
     NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSData, NSDictionary, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSData, NSDate, NSDateFormatter, NSDictionary, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+};
 use std::path::Path;
 use std::process::Command;
 
@@ -252,7 +254,11 @@ fn menu_bar(mtm: MainThreadMarker, on: &NSView) {
     for menu in ["File", "Edit", "Format", "View", "Window", "Help"] {
         x = write(mtm, on, menu, x, y, 13.0, 0.0) + 18.0;
     }
-    write(mtm, on, "Thu 24 Dec  9:41", STAGE.width - 122.0, y, 13.0, 0.0);
+    // The preview shows when a clip was copied, so the clock has to be right.
+    let clock = NSDateFormatter::new();
+    clock.setDateFormat(Some(ns_string!("EEE d MMM  H:mm")));
+    let now = clock.stringFromDate(&NSDate::now()).to_string();
+    write(mtm, on, &now, STAGE.width - 122.0, y, 13.0, 0.0);
     let icons = [
         views::symbol("battery.100percent", "").map(|i| (i, 24.0)),
         views::symbol("wifi", "").map(|i| (i, 18.0)),
