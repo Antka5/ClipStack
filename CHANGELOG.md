@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.6.0
+
+- Choose several clips with the mouse, and bring back deleted ones with ⌘Z.
+- The panel shows the useful keys, and where clips go when they move.
+- Copylatch tells you when a copy, a deletion or a setting could not be saved.
+- Texts, colors and settings are easier to read, also with Increase Contrast.
+- The history is safer in a power cut and with a wrong clock.
+
+### Details
+
+**Choosing and deleting**
+
+- ⌘Z brings back the clips you just deleted, while the panel is open, and so does a button at the bottom. **Never Save from** an app can be undone in the same way.
+- ⌫ alone deletes the selected clips when the search is empty. In a search, ⌘⌫ deletes what you wrote. Keeping it down no longer deletes one clip after another.
+- After choosing several clips, click one of them to use them all, or press **Copy** or **Paste** in the preview. ⇧-click chooses all the clips up to the one you click, once you have chosen one with ⌘-click.
+- A small bump of the mouse no longer changes the selected clip, and neither does going to the buttons of the preview. With the wheel, the clip that comes under the pointer is selected.
+- An arrow held down stops at the end of the list, and the preview follows the arrows at once.
+
+**The panel**
+
+- The first time you open it, Copylatch shows its panel under the menu bar icon, and says which shortcut opens it again.
+- The bottom of the panel shows the keys that are useful at that moment. The first clip shows ↩ when Return would use it.
+- The right-click menu shows keys and, since macOS 26, symbols. **Copy as Plain Text** has the same name everywhere, and is there only when a text has a format to remove.
+- Clips that you delete, bring back, pin or move show where they go. With **Reduce Motion** they are there at once.
+- A new copy no longer moves the list under your pointer.
+- To search by day there is a calendar button at the end of the search.
+- The list says when you copied something before where, so a narrow panel no longer cuts it. This year's dates have no year.
+- The search, the filters and the buttons are in line with the list, and the titles of the sections stand out. Chosen clips that touch are one block.
+- The selected clip and the small texts are easier to read with every accent color, and with **Increase Contrast**. The filter **All** is gray, so the color shows what is selected or filtered.
+- The preview shows the whole text: the last line of some was hidden. Its pictures have round corners and a thin edge.
+- Clearer words in every language, closer to those of macOS.
+
+**Menu bar, sounds and notifications**
+
+- The menu bar icon is easier to notice after a copy: the carabiner opens and fills for a moment. While Copylatch is paused it has two bars, and pasting one by one no longer moves the icons next to it.
+- Nine sounds instead of seventeen, all different and as loud as Pop, played on the device you chose for sound effects. If yours is gone, you hear the nearest one. The last clip pasted one by one has a sound of its own.
+- Notifications go away after five seconds instead of keeping what you copied in Notification Center, and the settings tell you when macOS does not allow them.
+- With a trackpad, you feel a light tap when a pinned clip you are dragging finds a new place.
+- You can stop pasting one by one from the gear in the panel too.
+
+**When something goes wrong**
+
+- The icon, its menu and the panel say when a copy, a deletion or a setting could not be saved, until it works again.
+- A damaged history, a shortcut used by another app and a missing permission to paste are explained instead of failing in silence.
+- The text editor stays open if your text could not be saved, and quitting asks before losing your changes. When you close a text with changes, Return and Escape go back to it.
+- Return no longer clears the history, and Escape leaves every question in every language. After a question, the app you were using has the keyboard back.
+
+**Safety and privacy**
+
+- Copies are skipped when Chrome or a similar browser says that they come from a supported password manager extension.
+- Files that only pretend to be images are no longer opened, and huge TIFF images no longer fill the memory.
+- A Mac with the wrong date no longer deletes the history at once: limits by age wait for a day.
+- The history is safer in a power cut and with two copies of the app open, and only you can read its files. **Clear History** also deletes damaged histories that were set aside.
+- You can check that a download really comes from this project, with `gh attestation verify`. The licenses of the open source code Copylatch is made with are inside the app.
+
+**Settings and updates**
+
+- Names and controls line up on every page, in groups, with clearer names. The settings open on the page you left, and **Privacy** shows the names of password managers instead of codes.
+- The shortcut looks like a field, and says what is missing when it cannot use a key.
+- An update that stalls stops by itself after about half a minute, and you can cancel it while it downloads. Its window no longer stays above the others, and quitting Copylatch is safe at any moment.
+- Without a connection, Copylatch says so in your language.
+
+**VoiceOver**
+
+- It says how often a clip was copied, its ⌘ number, and when a pause ends. It also reads the empty panel, and each thing that could not be saved.
+
 ## 0.5.2
 
 - The list is easier to read: icons, pictures and colors are now all as large and in the same place, so the texts start one under the other. Pictures are cut to a square in the list, and the preview still shows them whole.
