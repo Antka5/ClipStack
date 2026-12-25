@@ -8273,6 +8273,35 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     open();
     check!("and by the empty panel", then_said(t.paused));
 
+    // Something else in the moment before it is read. The time starts before the opening:
+    // on a slow Mac that moment may be over, and then it is tried again.
+    let before_it = |act: &dyn Fn()| {
+        (0..5).any(|_| {
+            app().close_panel();
+            app().pause_until(0);
+            app().store().clear().expect("cleared");
+            spin(mtm, 0.05);
+            heard::take();
+            let start = std::time::Instant::now();
+            app().open_panel(false);
+            act();
+            start.elapsed().as_secs_f64() < voice::PAUSE
+        })
+    };
+    let quick = before_it(&|| app().pause_menu().performActionForItemAtIndex(4));
+    check!("a pause that begins right after the panel opens is said once", quick && then_said(t.paused));
+    let quick = before_it(&|| text("subito"));
+    spin(mtm, voice::PAUSE + 0.3);
+    check!("a first copy says nothing", quick && said(&[]));
+    let quick = before_it(&|| _ = app().with_panel(|p| p.type_text("zzz")));
+    check!("a search says only what it finds", quick && then_said(t.no_results));
+    app().close_panel();
+    app().store().clear().expect("cleared");
+    spin(mtm, 0.05);
+    app().open_panel(false);
+    pause(true);
+    heard::take();
+
     // The end of a pause.
     app().icon_menu().performActionForItemAtIndex(1);
     check!("and when somebody ends it", !app().paused() && said(&[t.did_resume]));
@@ -8337,6 +8366,10 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     press(mtm, 53, "\u{1b}", none);
     spin(mtm, 0.1);
     check!("not when it is not kept", said(&[]));
+    press(mtm, 15, "r", command);
+    write("Quarto");
+    app().with_panel(|p| p.click(1, none));
+    check!("a click on another clip says it too", then_said(&read("Quarto")) && name_field().is_none());
 
     // The actions of a row that is one of several.
     let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
@@ -8367,6 +8400,25 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("also to delete", run(three[1], t.delete) && wait(mtm, &|| !gone().is_empty()) && gone().len() == 1);
     check!("which is not what the keys do", heard::take()[0].starts_with(&format!("{}. ", t.did_delete)));
     press(mtm, 6, "z", command);
+    for (target, which) in [(ids[1], "the clip"), (ids[2], "another clip")] {
+        open();
+        down();
+        down();
+        press(mtm, 15, "r", command);
+        write("Quinto");
+        heard::take();
+        let done = run(target, t.delete) && wait(mtm, &|| gone().contains(&target));
+        spin(mtm, 0.1);
+        let (heard, title) = (heard::take(), voice::describe(target).expect("not erased yet"));
+        let listed =
+            clips(&page()).iter().any(|c| c.accessibilityLabel().is_some_and(|l| l.to_string().contains(&title)));
+        check!(format!("while a name is written, deleting {which} ends that and takes it away"), {
+            done && gone().len() == 1 && !listed && name_field().is_none()
+        });
+        let once = heard.len() == 1 && heard[0].starts_with(&format!("{}. ", t.did_delete));
+        check!(format!("and says what comes next: {heard:?}"), once && !heard[0].contains(&title));
+        press(mtm, 6, "z", command);
+    }
     let three = choose_three();
     press(mtm, 8, "c", command);
     spin(mtm, 0.05);

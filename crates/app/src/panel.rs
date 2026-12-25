@@ -716,6 +716,14 @@ define_class!(
         #[unsafe(method(sayResults:))]
         fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.all_results()) }
 
+        /// A first copy may have come in the meantime.
+        #[unsafe(method(sayEmpty:))]
+        fn say_empty(&self, _: Option<&AnyObject>) {
+            if self.count() == 0 {
+                voice::say(|| self.all_results());
+            }
+        }
+
         #[unsafe(method(resizePreview:))]
         fn resize_preview_action(&self, _: Option<&AnyObject>) { self.resize_preview() }
 
@@ -1247,7 +1255,7 @@ impl Panel {
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
         // The keyboard is in the search, and nothing would read the middle of the list.
         if voice::on() && self.count() == 0 {
-            self.soon(sel!(sayResults:), voice::PAUSE);
+            self.soon(sel!(sayEmpty:), voice::PAUSE);
         }
     }
 
@@ -1351,6 +1359,7 @@ impl Panel {
         let v = self.ivars();
         v.found.set(!v.search.stringValue().is_empty());
         if voice::on() {
+            self.forget_opening();
             self.soon(sel!(sayResults:), voice::PAUSE);
         }
     }
@@ -2293,7 +2302,7 @@ impl Panel {
     }
 
     /// Keeps the name, and says the clip with it, also if a search does not find it any more.
-    fn finish_naming(&self) -> bool {
+    pub fn finish_naming(&self) -> bool {
         let named = self.ivars().naming.borrow().as_ref().map(|n| n.clip);
         let done = self.stop_naming(true);
         if let Some(id) = named {
@@ -2843,8 +2852,17 @@ impl Panel {
         });
     }
 
+    /// The empty panel is still to be read, and something else has been said.
+    pub fn forget_opening(&self) {
+        // SAFETY: cancels only a request made by this object.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayEmpty:), None);
+        }
+    }
+
     /// The results of the last search are still to be read, and no longer matter.
     pub fn forget_results(&self) {
+        self.forget_opening();
         // SAFETY: cancels only a request made by this object.
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayResults:), None);
@@ -2887,6 +2905,9 @@ impl Panel {
     /// Selects a clip and does something with it, but only after VoiceOver has got
     /// its answer: it would wait for as long as a window stays open.
     fn run(&self, id: i64, action: Sel) -> bool {
+        // Until then the list stands still. It may also bring clips that were waiting, and
+        // move the row.
+        self.stop_naming(true);
         let Some(row) = self.row_of(id) else { return false };
         self.select(row);
         self.soon(action, 0.0);

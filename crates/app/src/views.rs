@@ -1770,7 +1770,7 @@ define_class!(
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
             // The click that ends the writing of a name does nothing else.
-            if clip && app().with_panel(|p| p.stop_naming(true)) == Some(true) {
+            if clip && app().with_panel(|p| p.finish_naming()) == Some(true) {
                 return;
             }
             if clip && app().with_panel(|p| p.pick(row, event.modifierFlags())) == Some(true) {

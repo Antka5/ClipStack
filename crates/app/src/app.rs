@@ -1866,6 +1866,7 @@ impl App {
             // First: that it could not be saved matters more, and would be cut short.
             voice::say(|| pause_text(until).unwrap_or_else(|| tr().did_resume.into()));
         }
+        self.with_panel(Panel::forget_opening);
         self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
