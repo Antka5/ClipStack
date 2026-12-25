@@ -5947,14 +5947,15 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         // On the same way, but only as far as two rows above.
         let near = part(from, button, (on_row(6, x).y - from.y) / (button.y - from.y));
         check!("over two other clips", glide(from, near) == ["nota 8"]);
+        // Before it is selected: on a slow Mac it would be told too late.
+        let landing = clock();
         check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
         press(mtm, 51, "\u{7f}", none);
         press(mtm, 51, "\u{7f}", command);
         check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
-        let landed = clock();
         pause();
         for (flags, late) in [(none, 0.1), (command, -0.3)] {
-            keyboard_at(mtm, landed + late, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
+            keyboard_at(mtm, landing + late, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
         }
         check!("not even with a key pressed then and heard later", titles("").len() == 30 && is("nota 6"));
         press(mtm, 51, "\u{7f}", none);
