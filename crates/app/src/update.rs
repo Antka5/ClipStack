@@ -56,7 +56,8 @@ pub struct Place {
     requirement: String,
 }
 
-/// The version that was installed, in the folder of the download.
+/// The version that was installed, in the folder of the download, when the disk cannot swap
+/// it with the new one. Otherwise it is where the new one was.
 const OLD: &str = "old.app";
 
 enum Event {
@@ -83,7 +84,7 @@ enum Step {
     #[default]
     Preparing,
     Cancelled,
-    /// There may be no app in its place.
+    /// On some disks there may be no app in its place.
     Replacing,
     /// The new one is there, or the old one again.
     Settled,
@@ -335,8 +336,8 @@ impl Updates {
         workers.push((its_own, worker));
     }
 
-    /// The app is quitting, and its threads end with it. The two moves that replace it are
-    /// waited for however long they take, or there would be no app left. All the rest is
+    /// The app is quitting, and its threads end with it. Replacing it is waited for
+    /// however long it takes: on some disks there would be no app left. All the rest is
     /// cancelled, and has a few seconds in all to clean up: the Mac may be turning off.
     pub fn leave(&self) {
         const CLEANING: Duration = Duration::from_secs(5);
@@ -599,26 +600,93 @@ pub fn replace(
         return Err(fake("wrong version".into()));
     }
 
+    let refused = |e: std::io::Error| {
+        let why = tr().cannot_replace;
+        format!("{why} ({e})")
+    };
+    // While it can still be cancelled: a slow disk takes a while.
+    settle(&unpacked).map_err(refused)?;
     #[cfg(feature = "self-test")]
     crate::selftest::pause_update();
     if !begin() {
         return Err("cancelled".into());
     }
+    match swap(&new, &place.bundle) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) => {
+            move_in(&new, &place.bundle, work, &refused)?;
+        }
+        done => done.map_err(refused)?,
+    }
+    // Before anybody deletes the old version. The new one is in place whatever this says.
+    if let Err(e) = place.bundle.parent().map_or(Ok(()), flush) {
+        eprintln!("copylatch: cannot wait for the disk: {e}");
+    }
+    Ok(())
+}
+
+/// Each takes the place of the other in one step. Whatever happens, also a power cut, one of
+/// the two is installed, and whole.
+fn swap(new: &Path, installed: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    #[cfg(feature = "self-test")]
+    if crate::selftest::NO_SWAP.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
+    let new = std::ffi::CString::new(new.as_os_str().as_bytes())?;
+    let installed = std::ffi::CString::new(installed.as_os_str().as_bytes())?;
+    // SAFETY: valid C strings.
+    match unsafe { libc::renamex_np(new.as_ptr(), installed.as_ptr(), libc::RENAME_SWAP) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// For the disks that cannot swap. For a moment there is no app in its place.
+fn move_in(
+    new: &Path,
+    installed: &Path,
+    work: &Path,
+    refused: &dyn Fn(std::io::Error) -> String,
+) -> Result<(), String> {
     let old = work.join(OLD);
-    let refused = |e: std::io::Error| {
-        let why = tr().cannot_replace;
-        format!("{why} ({e})")
-    };
-    std::fs::rename(&place.bundle, &old).map_err(refused)?;
+    std::fs::rename(installed, &old).map_err(refused)?;
     #[cfg(feature = "self-test")]
     crate::selftest::pause_update();
-    std::fs::rename(&new, &place.bundle).map_err(|e| {
-        if let Err(e) = std::fs::rename(&old, &place.bundle) {
+    std::fs::rename(new, installed).map_err(|e| {
+        if let Err(e) = std::fs::rename(&old, installed) {
             // The app may be quitting, with no window left to say it.
             eprintln!("copylatch: cannot put the old version back: {e}. It is in {}", work.display());
             return (tr().old_version_kept)(&work.to_string_lossy());
         }
         refused(e)
+    })
+}
+
+/// Waits until a folder and all that is in it are on the disk, and not only in memory:
+/// after a power cut the new version would be in its place, but with empty files.
+fn settle(folder: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            settle(&entry.path())?;
+        } else if kind.is_file() {
+            flush(&entry.path())?;
+        }
+    }
+    flush(folder)
+}
+
+/// `sync_all` also empties the memory of the disk itself. Not all of them can be asked to.
+fn flush(path: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path)?;
+    file.sync_all().or_else(|_| {
+        // SAFETY: the descriptor of an open file.
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
     })
 }
 
