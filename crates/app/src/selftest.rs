@@ -4,7 +4,8 @@
 //! `--self-test DIR` checks behaviour and saves screenshots in DIR.
 //! `--self-test --languages DIR` looks for texts that do not fit, in every
 //! language, and saves every window in DIR.
-//! `--self-test --memory` measures memory with a thousand clips.
+//! `--self-test --memory` measures memory with a thousand clips. `--import` measures only an
+//! import.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
 //! `--self-test --keys` presses real keys: the global shortcut, also held down,
@@ -22,6 +23,7 @@ use crate::app::{App, Leaving, app, damage_alert};
 use crate::editor::Editor;
 use crate::images::CgImage;
 use crate::login;
+use crate::maccy::{self, End};
 use crate::pasteboard::Origin;
 use crate::prefs::Prefs;
 use crate::settings_file;
@@ -35,6 +37,7 @@ use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, ClipRow, Flipped, FoldTitle, HoverTable, IconButton, MenuIcon, Tile, rect};
 use crate::voice::{self, heard};
 use block2::{RcBlock, StackBlock};
+use copylatch_core::maccy::{Closed, Left};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Recovered, Representation, Settings, Store,
     Theme, Tint, Version, settings::modifier, text, uti,
@@ -96,6 +99,9 @@ const MAX_LARGE_MB: f64 = 25.0;
 const MAX_LARGE_COPY_MB: f64 = 10.0;
 /// Reading in the app itself would take more than 100.
 const MAX_READING_MB: f64 = 10.0;
+
+/// Three steps of 8 MB, and a picture being drawn small.
+const MAX_IMPORT_MB: f64 = 50.0;
 
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
@@ -163,6 +169,8 @@ thread_local! {
     static TOO_SOON: Cell<bool> = const { Cell::new(false) };
     /// What another app does while a copy is being stored.
     static STORING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// Where the history of a made-up Maccy is. Without it, this Mac has no Maccy.
+    static MACCY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
@@ -221,10 +229,26 @@ pub fn hold_back(count: isize) {
     }
 }
 
+/// How many steps of an import may go on, or it would be over before anyone looks.
+static STEPS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn hold_import() {
+    while STEPS.load(Relaxed) == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if STEPS.load(Relaxed) != u32::MAX {
+        STEPS.fetch_sub(1, Relaxed);
+    }
+}
+
 pub fn storing() {
     if let Some(happens) = STORING.take() {
         happens();
     }
+}
+
+pub fn maccy_history() -> Option<PathBuf> {
+    MACCY.with_borrow(Clone::clone)
 }
 
 pub fn patience() -> f64 {
@@ -304,11 +328,16 @@ pub fn run(mtm: MainThreadMarker) {
         std::fs::create_dir_all(shots).expect("screenshot folder");
     }
     if memory {
-        if !has("--large") {
+        if has("--import") {
+            measure_import(mtm, &board, &dir);
+        } else if !has("--large") {
             measure(mtm, &board);
             measure_reading(mtm, &board);
+            measure_import(mtm, &board, &dir);
         }
-        measure_large(mtm, &board);
+        if !has("--import") {
+            measure_large(mtm, &board);
+        }
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
@@ -321,6 +350,7 @@ pub fn run(mtm: MainThreadMarker) {
         let steps: &[(&str, &dyn Fn())] = &[
             ("behaviour", &|| behaviour(mtm, &board, &dir)),
             ("welcoming", &|| welcoming(mtm, &board)),
+            ("importing", &|| importing(mtm, &board, &dir, shots.as_deref())),
             ("confirming", &|| confirming(mtm, &board)),
             ("notifying", &|| notifying(mtm, &board)),
             ("menu_bar", &|| menu_bar(mtm, &board, shots.as_deref())),
@@ -1478,6 +1508,220 @@ fn welcoming(mtm: MainThreadMarker, board: &NSPasteboard) {
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"prima")]]);
     check!("with a clip there is nothing more to say", said().is_empty());
     app().close_panel();
+    app().apply(Settings::default());
+    spin(mtm, 0.05);
+}
+
+/// Makes up a history of Maccy, with these commands after those that make its tables.
+fn make_maccy(dir: &Path, sql: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let folder = dir.join("maccy");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let file = folder.join("Storage.sqlite");
+    let mut tool = Command::new("/usr/bin/sqlite3")
+        .arg("-bail")
+        .arg(&file)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("sqlite3");
+    let all = format!("{}BEGIN;\n{sql}\nCOMMIT;\n", include_str!("../../core/tests/maccy.sql"));
+    tool.stdin.take().expect("its input").write_all(all.as_bytes()).expect("written");
+    assert!(tool.wait().is_ok_and(|s| s.success()), "a history of Maccy is made");
+    MACCY.set(Some(file));
+}
+
+/// One of its clips, so many minutes ago. The value is a text, or what SQLite reads from a file.
+fn in_maccy(id: usize, minutes: usize, app: &str, pin: &str, title: &str, uti: &str, value: &str) -> String {
+    let at = system::now() / 1000 - 978_307_200 - minutes as i64 * 60;
+    let value = if value.starts_with("readfile(") { value.into() } else { format!("CAST('{value}' AS BLOB)") };
+    format!(
+        "INSERT INTO ZHISTORYITEM VALUES({id}, 1, 1, 3, {at} - 60, {at}, '{app}', NULLIF('{pin}', ''), '{title}');
+        INSERT INTO ZHISTORYITEMCONTENT VALUES({id}, 2, 1, {id}, '{uti}', {value});\n"
+    )
+}
+
+/// Those who come from Maccy begin with its history.
+fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Option<&Path>) {
+    unpin_all();
+    delete_all();
+    app().finish_deleting();
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    app().close_panel();
+    ALERTS.take();
+    let t = tr();
+    let none = NSEventModifierFlags::empty();
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let button = || {
+        let all = find::<NSButton>(&page()).into_iter();
+        let mut named = all.filter(|b| b.title().to_string() == t.import_from_maccy);
+        named.find(|b| !b.isHiddenOrHasHiddenAncestor())
+    };
+    let over = |titles: &[&str]| {
+        let over = wait_long(mtm, &|| !app().imports().is_running() && ALERTS.with_borrow(|a| !a.is_empty()));
+        let said = ALERTS.take();
+        if said != titles {
+            println!("     told {said:?}, not {titles:?}");
+        }
+        over && said == titles
+    };
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+
+    MACCY.set(None);
+    app().open_panel(false);
+    spin(mtm, 0.05);
+    check!("without Maccy the empty panel has no button", button().is_none() && !footer().contains(t.key_import));
+    press(mtm, 36, "\r", none);
+    check!("and Return does nothing", !app().imports().is_running());
+    app().close_panel();
+
+    let png = painting(900, 600, 7, NSBitmapImageFileType::PNG);
+    std::fs::write(dir.join("one.png"), &png).expect("written");
+    let notes = "com.apple.Notes";
+    let mut sql = in_maccy(1, 5, notes, "", "ultimo", uti::TEXT, "ultimo");
+    sql += &in_maccy(2, 60, notes, "", "", uti::PNG, "readfile('one.png')");
+    sql += &in_maccy(3, 90, notes, "b", "La mia firma", uti::TEXT, "Cordiali saluti");
+    sql += &in_maccy(4, 100, "com.bitwarden.desktop", "", "segreto", uti::TEXT, "segreto");
+    sql += &(5..=250)
+        .map(|i| in_maccy(i, 100 + i, notes, "", &format!("riga {i}"), uti::TEXT, &format!("riga {i}")))
+        .collect::<String>();
+    make_maccy(dir, &sql);
+    let whole = (t.imported)(249);
+
+    heard::listen(true);
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let b = button();
+    check!("with Maccy there is a button", b.is_some() && footer().contains(t.key_import));
+    let list = find::<NSScrollView>(&page())[0].frame();
+    let inside = b.as_ref().is_some_and(|b| {
+        let at = b.convertRect_toView(b.bounds(), Some(&page()));
+        at.origin.y > list.origin.y && at.max().y < list.max().y && (at.mid().x - page().bounds().mid().x).abs() < 1.0
+    });
+    check!("in the middle, and it is not a filter", inside && filters(&page()).len() == 5);
+    app().with_panel(|p| p.type_text("zzz"));
+    check!("not during a search", button().is_none());
+    app().with_panel(|p| p.type_text(""));
+    pause(true);
+    check!("nor while paused", button().is_none() && !footer().contains(t.key_import));
+    pause(false);
+    check!("then it is back", button().is_some());
+    if let Some(dir) = shots {
+        for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+            let look = NSAppearance::appearanceNamed(&NSString::from_str(look));
+            NSApplication::sharedApplication(mtm).setAppearance(look.as_deref());
+            spin(mtm, 0.4);
+            let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+            check!(format!("screenshot: import, {name}"), shoot(&[window], &dir.join(format!("import-{name}.png"))));
+        }
+        NSApplication::sharedApplication(mtm).setAppearance(None);
+    }
+    heard::take();
+    STEPS.store(0, Relaxed);
+    press(mtm, 36, "\r", none);
+    let busy = app().imports().is_running() && says(&page(), t.importing) && button().is_none();
+    check!("Return begins, and the panel says so", busy && heard::take().contains(&t.importing.to_string()));
+    app().imports().start(true);
+    app().close_panel();
+    STEPS.store(u32::MAX, Relaxed);
+    check!("it is told once, when it is over", over(&[&whole]));
+    heard::listen(false);
+    check!("the panel is open again", app().with_panel(|p| p.count()) == Some(249));
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    let clip = |i: usize| app().store().clip(rows[i].id).expect("read").expect("a clip");
+    let signature = clip(0);
+    check!(
+        "the pinned one is first, with its name",
+        signature.pinned && signature.name.as_deref() == Some("La mia firma")
+    );
+    let last = clip(1);
+    let ago = (system::now() - last.last_at) / 60_000;
+    check!(format!("dates and copies are those of Maccy ({ago} minutes)"), ago == 5 && last.copies == 3);
+    check!("the app has its name", last.app_name.is_some_and(|n| !n.is_empty() && !n.contains('.')));
+    let picture = clip(2);
+    let drawn = app().store().thumbnail(picture.id).expect("read").is_some();
+    check!("a picture has its size and its thumbnail", picture.size == Some((900, 600)) && drawn);
+    check!("what an ignored app copied is not there", titles("segreto").is_empty());
+    app().close_panel();
+
+    // From the settings, a second time.
+    app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.select_tab(2);
+        spin(mtm, 0.4);
+        let page = p.window().contentView().expect("contents");
+        let row = |title: &str| {
+            find::<NSButton>(&page)
+                .into_iter()
+                .rfind(|b| b.title().to_string() == title && !b.isHiddenOrHasHiddenAncestor())
+        };
+        let button = row(t.import).expect("the button in the settings");
+        STEPS.store(0, Relaxed);
+        // SAFETY: a click with no sender is allowed.
+        unsafe { button.performClick(None) };
+        check!("the settings say that it goes on", row(t.importing).is_some_and(|b| !b.isEnabled()));
+        STEPS.store(u32::MAX, Relaxed);
+        check!("a second time brings nothing", over(&[t.nothing_new]) && titles("").len() == 249);
+        check!("and the button can be used again", row(t.import).is_some_and(|b| b.isEnabled()));
+        p.window().close();
+    }
+    check!("the panel stays closed", app().with_panel(|_| ()).is_none());
+
+    // What is copied meanwhile, and who clears the history.
+    unpin_all();
+    delete_all();
+    app().finish_deleting();
+    STEPS.store(1, Relaxed);
+    app().imports().start(false);
+    let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nel frattempo")]]);
+    let some = some && app().imports().is_running();
+    STEPS.store(u32::MAX, Relaxed);
+    check!("one can copy during an import", some && over(&[&whole]) && titles("nel frattempo").len() == 1);
+    check!("and that is the last copy", titles("").get(1).is_some_and(|t| t == "nel frattempo"));
+    unpin_all();
+    delete_all();
+    app().finish_deleting();
+    STEPS.store(1, Relaxed);
+    app().imports().start(false);
+    let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+    let some = some && app().imports().is_running();
+    app().clear();
+    let stopped = !app().imports().is_running();
+    STEPS.store(u32::MAX, Relaxed);
+    spin(mtm, 0.5);
+    unpin_all();
+    app().clear();
+    check!("clearing the history ends an import", some && stopped && titles("").is_empty());
+    check!("without a word", ALERTS.take().is_empty());
+
+    // What goes wrong.
+    let file = maccy_history().expect("its place");
+    let fails = |what: &str, title: &str| {
+        app().imports().start(true);
+        check!(format!("{what} is said"), over(&[title]) && titles("").is_empty());
+        check!("and the panel stays closed", app().with_panel(|_| ()).is_none());
+    };
+    let allow = |mode: u32| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&file, mode).expect("permissions");
+    };
+    allow(0o000);
+    fails("a refusal", t.maccy_refused);
+    allow(0o600);
+    std::fs::write(&file, b"altro").expect("written");
+    fails("a history made in another way", t.maccy_unknown);
+    std::fs::remove_file(&file).expect("removed");
+    fails("a history that is not there", t.maccy_empty);
+    make_maccy(dir, &in_maccy(1, 5, notes, "", "uno", uti::TEXT, "uno"));
+    meddle(dir, "CREATE TRIGGER refuse BEFORE INSERT ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
+    fails("a history that cannot be written", t.import_stopped);
+    meddle(dir, "DROP TRIGGER refuse");
+
+    MACCY.set(None);
     app().apply(Settings::default());
     spin(mtm, 0.05);
 }
@@ -11556,6 +11800,79 @@ fn measure_reading(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 8 readings"), growth < MAX_GROWTH_MB);
 }
 
+/// The history of Maccy: a thousand clips, a hundred of them Retina screenshots. Twice, and
+/// what the second time adds would be there after every other.
+fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let mut sql = String::new();
+    for i in 1..=1000usize {
+        sql += &if i % 10 == 0 {
+            // Unlike those of `measure`.
+            let name = format!("{i}.png");
+            let mut png = painting(2560, 1440, i as u32 / 10, NSBitmapImageFileType::PNG);
+            // As large as a real one: noise after its end changes nothing of the picture.
+            let mut noise = i as u64;
+            png.extend((0..1_000_000).map(|_| {
+                noise = noise.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (noise >> 56) as u8
+            }));
+            std::fs::write(dir.join(&name), &png).expect("written");
+            in_maccy(i, i, "com.apple.Safari", "", "", uti::PNG, &format!("readfile('{name}')"))
+        } else {
+            let text = format!("Appunto numero {i}. {}", "Testo di prova abbastanza lungo. ".repeat(20));
+            in_maccy(i, i, "com.apple.Notes", "", "Appunto", uti::TEXT, &text)
+        };
+    }
+    make_maccy(dir, &sql);
+    let megabytes = std::fs::metadata(maccy_history().expect("its place")).map_or(0, |m| m.len()) / 1_000_000;
+    let (most, longest) = (Cell::new(0.0f64), Cell::new(0.0f64));
+    let import = || {
+        app().store().clear().expect("cleared");
+        app().store().release_memory();
+        ALERTS.take();
+        let start = std::time::Instant::now();
+        app().imports().start(false);
+        while app().imports().is_running() && start.elapsed().as_secs() < 120 {
+            let turn = std::time::Instant::now();
+            autoreleasepool(|_| {
+                let until = NSDate::dateWithTimeIntervalSinceNow(0.001);
+                // SAFETY: a constant of Foundation.
+                NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &until);
+            });
+            longest.set(longest.get().max(turn.elapsed().as_secs_f64() * 1000.0));
+            most.set(most.get().max(footprint()));
+        }
+        let took = start.elapsed().as_secs_f64();
+        spin(mtm, 0.5);
+        let said = ALERTS.take();
+        if said != [(tr().imported)(1000)] {
+            println!("     told {said:?}");
+        }
+        (said == [(tr().imported)(1000)], took)
+    };
+    app().close_panel();
+    // What macOS keeps for itself after the first pictures is there with any copy.
+    for i in 0..5u32 {
+        let mut png = painting(2560, 1440, i, NSBitmapImageFileType::PNG);
+        png.extend(i.to_le_bytes());
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+    }
+    let quiet = settled(mtm);
+    let (first, took) = import();
+    let (held, after_one) = (in_use(), settled(mtm));
+    let (second, _) = import();
+    let (growth, after) = (in_use() - held, settled(mtm));
+    println!("     before an import: {quiet:.1} MB, during it: {:.1} MB at most", most.get());
+    println!("     then: {after_one:.1} MB, and after another: {after:.1} MB, {growth:.2} MB more in use");
+    println!("     1000 clips, {megabytes} MB, in {took:.1} s, {:.0} ms at most at a time", longest.get());
+    check!("a thousand clips are imported, twice", first && second);
+    check!(format!("an import adds no more than {MAX_IMPORT_MB} MB"), most.get() - quiet < MAX_IMPORT_MB);
+    // The first one also leaves what macOS keeps for itself, once.
+    check!(format!("then the app is under {MAX_USED_MB} MB"), after_one < MAX_USED_MB && after < MAX_USED_MB);
+    check!(format!("the second leaves less than {MAX_LEFT_MB} MB"), after - after_one < MAX_LEFT_MB);
+    check!(format!("nor does what is in use grow over {MAX_GROWTH_MB} MB"), growth < MAX_GROWTH_MB);
+    MACCY.set(None);
+}
+
 /// A thousand clips, a hundred of them Retina screenshots, then forty openings
 /// and a large one.
 fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
@@ -12138,6 +12455,18 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             check!(format!("{} says how to begin", l.name()), says(&page, &(tr().then_press)("⌃⌥⇧⌘F12")));
             look(&[main], "empty");
         }
+        MACCY.set(Some(data.join("no-maccy")));
+        app().with_panel(|p| p.reload());
+        spin(mtm, 0.05);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            check!(
+                format!("{} offers the history of Maccy", l.name()),
+                find::<NSButton>(&main.contentView().expect("contents"))
+                    .iter()
+                    .any(|b| b.title().to_string() == tr().import_from_maccy && !b.isHidden())
+            );
+            look(&[main], "empty-import");
+        }
         app().undo();
         // The window of a text is never narrower than its buttons, and may be asking.
         app().apply(Settings { paste_directly: true, ..Settings::default() });
@@ -12193,6 +12522,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         if let Some(p) = app().prefs() {
             p.window().close();
         }
+        MACCY.set(None);
         app().set_shortcut_refused(false);
         app().told_to_notify(true);
         app().apply(Settings::default());
@@ -12213,6 +12543,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             let settings = kept.is_none();
             damage_alert(mtm, &Recovered { clips, kept, settings }, AUGUST_30)
         };
+        let imported =
+            |end| maccy::alert(mtm, &maccy::Outcome { new: 993, left: Left { private: 12, unwanted: 30 }, end });
         let question = Question::new(mtm);
         let alerts = [
             (question.alert.clone(), "uninstall"),
@@ -12231,6 +12563,11 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             (crate::app::cannot_open(mtm, "disk I/O error"), "cannot-open"),
             (crate::app::settings_alert(mtm), "settings-not-saved"),
             (crate::app::not_cleared(mtm, "disk I/O error"), "not-cleared"),
+            (imported(End::Whole), "maccy"),
+            (imported(End::NoRoom), "maccy-no-room"),
+            (imported(End::Closed(Closed::Refused)), "maccy-refused"),
+            (imported(End::Closed(Closed::Unknown)), "maccy-unknown"),
+            (imported(End::Closed(Closed::Missing)), "maccy-empty"),
         ] {
             let window = shown(mtm, &alert);
             spin(mtm, 0.1);

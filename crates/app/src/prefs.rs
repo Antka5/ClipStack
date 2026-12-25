@@ -2,6 +2,7 @@
 
 use crate::app::app;
 use crate::login;
+use crate::maccy;
 use crate::panel::{MARGIN, RADIUS, WIDTH};
 use crate::settings_file;
 use crate::sounds;
@@ -357,6 +358,8 @@ pub struct Ivars {
     sample: Retained<NSVisualEffectView>,
     sample_height: Retained<NSLayoutConstraint>,
     apps: RefCell<Vec<String>>,
+    /// Only for those who have Maccy.
+    maccy: OnceCell<Retained<NSButton>>,
     /// Enabled only when an app is chosen.
     remove: OnceCell<Retained<NSButton>>,
     _tabs: OnceCell<Retained<Tabs>>,
@@ -452,6 +455,9 @@ define_class!(
         #[unsafe(method(importSettings:))]
         fn import_settings(&self, _: Option<&AnyObject>) { settings_file::import() }
 
+        #[unsafe(method(importFromMaccy:))]
+        fn import_from_maccy(&self, _: Option<&AnyObject>) { app().imports().start(false) }
+
         #[unsafe(method(clear:))]
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
 
@@ -518,6 +524,7 @@ impl Prefs {
             notify: OnceCell::new(),
             not_notified: OnceCell::new(),
             apps: RefCell::default(),
+            maccy: OnceCell::new(),
             remove: OnceCell::new(),
             _tabs: OnceCell::new(),
         });
@@ -594,6 +601,11 @@ impl Prefs {
             let refused = app().refuses_to_notify();
             notify.setState(if s.notify && !refused { NSControlStateValueOn } else { NSControlStateValueOff });
             note.setHidden(!(s.notify && refused));
+        }
+        if let Some(b) = v.maccy.get() {
+            let busy = app().imports().is_running();
+            b.setEnabled(!busy);
+            b.setTitle(&NSString::from_str(if busy { tr().importing } else { tr().import }));
         }
         self.show_sample();
         self.show_refusal();
@@ -858,7 +870,10 @@ impl Prefs {
         let note = self.note(tr().limits_note);
         let text = days(Field::TextDays, s.text_days);
         let (pictures, others) = (days(Field::ImageDays, s.image_days), days(Field::FileDays, s.file_days));
-        let page = self.page(&[
+        let import = self.button(tr().import, sel!(importFromMaccy:));
+        import.setAccessibilityLabel(Some(&NSString::from_str(tr().import_from_maccy)));
+        let maccy: [Row; 1] = [("Maccy", &import)];
+        let groups: [&[Row]; 4] = [
             &[(tr().also_save, &images), ("", &files), (tr().text_in_images, &read)],
             &[
                 (tr().keep_text, &text),
@@ -868,7 +883,10 @@ impl Prefs {
                 ("", &note),
             ],
             &[(tr().in_use, &self.ivars().usage), ("", &clear)],
-        ]);
+            &maccy,
+        ];
+        let page = self.page(&groups[..if maccy::is_there() { 4 } else { 3 }]);
+        let _ = self.ivars().maccy.set(import.clone());
         same_width(&[&text, &pictures, &others, &space]);
         page
     }

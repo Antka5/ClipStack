@@ -2,6 +2,7 @@
 //! thrown away when it closes, so it costs no memory while hidden.
 
 use crate::app::app;
+use crate::maccy;
 use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
@@ -19,9 +20,9 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSDragOperation,
-    NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
-    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlTextEditingDelegate,
+    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
     NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
     NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
     NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
@@ -550,6 +551,8 @@ pub struct Ivars {
     readable: Cell<bool>,
     /// How to come back here.
     then: Retained<NSTextField>,
+    /// For those who have Maccy.
+    import: OnceCell<Retained<FilterButton>>,
     hint: Retained<NSTextField>,
     about: Cell<About>,
     /// There until the user does something else. No timer: some need longer to read it.
@@ -937,6 +940,9 @@ define_class!(
         #[unsafe(method(endPassing:))]
         fn end_passing_action(&self, _: Option<&AnyObject>) { self.end_passing() }
 
+        #[unsafe(method(importFromMaccy:))]
+        fn import_from_maccy(&self, _: Option<&AnyObject>) { app().imports().start(true) }
+
         #[unsafe(method(undoLast:))]
         fn undo_last(&self, _: Option<&AnyObject>) { self.take_back() }
     }
@@ -959,6 +965,8 @@ fn is_about_search(news: &NSNotification) -> bool {
 enum About {
     /// There are no clips, and nothing to teach.
     Nothing,
+    /// There are none, but Maccy has some.
+    Import,
     /// None is selected yet.
     List,
     /// The title that hides the pinned clips.
@@ -974,8 +982,9 @@ enum About {
 }
 
 impl About {
-    const ALL: [About; 9] = [
+    const ALL: [About; 10] = [
         About::Nothing,
+        About::Import,
         About::List,
         About::Title,
         About::Clip(false),
@@ -994,6 +1003,7 @@ impl About {
         let pin = |pinned| ("⌘P", if pinned { t.key_unpin } else { t.key_pin });
         let keys = match self {
             About::Nothing => vec![],
+            About::Import => vec![("↩", t.key_import)],
             About::List => vec![choose, ("↑↓", t.key_choose)],
             About::Title => vec![("↩", t.key_open), ("↑↓", t.key_choose)],
             About::Clip(pinned) => vec![choose, ("⇧↩", t.key_plain), pin(pinned)],
@@ -1079,6 +1089,7 @@ impl Panel {
             empty: views::label(mtm, "", 13.0, &soft),
             readable: Cell::new(true),
             then: views::label(mtm, "", 11.0, &soft),
+            import: OnceCell::new(),
             hint: views::label(mtm, "", 11.0, &soft),
             about: Cell::new(About::Nothing),
             notice: RefCell::default(),
@@ -1249,7 +1260,15 @@ impl Panel {
             line.setAutoresizingMask(Follow::ViewWidthSizable);
             v.column.addSubview(line);
         }
-        v.column.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 20.0, WIDTH - 40.0, 40.0));
+        let import = FilterButton::new(mtm, tr().import_from_maccy, false, self, sel!(importFromMaccy:));
+        // It chooses nothing, and does not stay down.
+        import.setButtonType(NSButtonType::MomentaryPushIn);
+        import.setRefusesFirstResponder(true);
+        import.sizeToFit();
+        import.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin);
+        v.column.addSubview(&import);
+        let _ = v.import.set(import);
+        v.column.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 40.0, WIDTH - 40.0, 80.0));
         v.column.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
         page.addSubview(&v.column);
 
@@ -1307,8 +1326,8 @@ impl Panel {
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.section(true) + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
-        self.update_footer();
         self.update_empty();
+        self.update_footer();
         self.arrange();
     }
 
@@ -1794,6 +1813,8 @@ impl Panel {
             // While paused, a copy would not get here.
             paused.as_deref().unwrap_or(tr().nothing_yet)
         };
+        let importing = !searching && v.readable.get() && app().imports().is_running();
+        let text = if importing { tr().importing } else { text };
         v.empty.setStringValue(&NSString::from_str(text));
         // Another app has the shortcut when macOS refused it.
         let begins = text == tr().nothing_yet && !app().shortcut_refused();
@@ -1802,7 +1823,22 @@ impl Panel {
             let keys = system::describe(app().settings().hotkey);
             v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
         }
+        if let Some(import) = v.import.get() {
+            import.setHidden(!self.offers_import());
+        }
         self.lay_empty();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ivars().entries.borrow().is_empty()
+    }
+
+    /// The history is empty, and there is one to begin with.
+    fn offers_import(&self) -> bool {
+        let v = self.ivars();
+        let begins = self.is_empty() && v.readable.get() && v.filter.get() == 0;
+        let free = v.search.stringValue().is_empty() && !app().paused() && !app().imports().is_running();
+        begins && free && maccy::is_there()
     }
 
     /// Puts what is shown of the column in the middle of it.
@@ -1810,13 +1846,19 @@ impl Panel {
         let column = &self.ivars().column;
         let room = column.bounds().size;
         let shown: Vec<_> = column.subviews().iter().filter(|line| !line.isHidden()).collect();
-        let high = |line: &NSView| line.intrinsicContentSize().height;
-        let all = shown.iter().map(|line| high(line) + EMPTY_GAP).sum::<f64>() - EMPTY_GAP;
-        let mut top = ((room.height + all) / 2.0).round();
+        // A button has its own size, and more room above it.
+        let button = |line: &NSView| line.downcast_ref::<FilterButton>().map(|b| b.frame().size.width);
+        let high = |line: &NSView| match button(line) {
+            Some(_) => Sizes::FILTER_HEIGHT,
+            None => line.intrinsicContentSize().height,
+        };
+        let gap = |line: &NSView| if button(line).is_some() { 2.0 * EMPTY_GAP } else { EMPTY_GAP };
+        let all = shown.iter().map(|line| high(line) + gap(line)).sum::<f64>() - EMPTY_GAP;
+        let mut top = ((room.height + all) / 2.0).round() + EMPTY_GAP;
         for line in shown {
-            top -= high(&line);
-            line.setFrame(rect(0.0, top, room.width, high(&line)));
-            top -= EMPTY_GAP;
+            top -= gap(&line) + high(&line);
+            let wide = button(&line).unwrap_or(room.width);
+            line.setFrame(rect(((room.width - wide) / 2.0).round(), top, wide, high(&line)));
         }
     }
 
@@ -1863,6 +1905,7 @@ impl Panel {
         }
         match self.chosen()[..] {
             [] if self.would_unfold() => About::Title,
+            [] if self.offers_import() => About::Import,
             [] if self.first().is_none() => About::Nothing,
             [] => About::List,
             [id] => {
@@ -3075,6 +3118,7 @@ impl Panel {
             // Still down after it has opened a title, it would use a clip nobody has seen.
             36 | 76 if event.isARepeat() => {}
             36 | 76 if self.would_unfold() => self.unfold(),
+            36 | 76 if self.offers_import() => app().imports().start(true),
             124 if sideways && self.would_unfold() => self.unfold(),
             123 if sideways && self.about() == About::Clip(true) => self.fold(),
             36 | 76 if option => self.choose(|ids| app().use_in_turn(ids, shift, !command)),
@@ -3429,9 +3473,9 @@ impl Panel {
     /// The same, with all that an empty panel shows.
     fn all_results(&self) -> String {
         let then = &self.ivars().then;
-        let more =
-            (self.ivars().entries.borrow().is_empty() && !then.isHidden()).then(|| then.stringValue().to_string());
-        [Some(self.results()), more].into_iter().flatten().collect::<Vec<_>>().join(". ")
+        let more = (self.is_empty() && !then.isHidden()).then(|| then.stringValue().to_string());
+        let import = self.offers_import().then(|| tr().import_from_maccy.to_string());
+        [Some(self.results()), more, import].into_iter().flatten().collect::<Vec<_>>().join(". ")
     }
 
     /// After a key has moved the selection. What the mouse points at says nothing.

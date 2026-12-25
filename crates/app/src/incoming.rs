@@ -225,7 +225,7 @@ pub fn paged_now(board: &NSPasteboard, count: isize) -> Option<Vec<usize>> {
     board.is_the_same().then(|| paged(&items))
 }
 
-fn free(data: Vec<u8>) {
+pub fn free(data: Vec<u8>) {
     let size = data.len();
     drop(data);
     if size >= LARGE {
@@ -234,7 +234,7 @@ fn free(data: Vec<u8>) {
 }
 
 /// Converts to PNG when needed and makes the thumbnail.
-fn prepare(mut capture: Capture, paged: Vec<usize>) -> Copy {
+pub fn prepare(mut capture: Capture, paged: Vec<usize>) -> Copy {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             r.uti = uti::PNG.into();

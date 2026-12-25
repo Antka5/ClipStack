@@ -17,6 +17,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// What an error says when there is no room left on the disk.
+pub const FULL: rusqlite::ErrorCode = rusqlite::ErrorCode::DiskFull;
 pub(crate) const DAY_MS: i64 = 86_400_000;
 /// More than this between two checks of the limits, and the clock may be wrong.
 const LONGEST_GAP_MS: i64 = 30 * DAY_MS;
@@ -975,13 +977,13 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
 }
 
 /// For whoever has cleared the history, what is still there is not.
-fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
+pub(crate) fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
     let sql = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
     db.execute(sql, params![print, last]).map(drop)
 }
 
 /// Adds a clip, without its contents, and returns it.
-fn add(
+pub(crate) fn add(
     db: &Connection,
     c: &Capture,
     kind: Kind,
@@ -1016,13 +1018,13 @@ fn add(
 }
 
 /// Pins a clip after the others, if it is `there`. One that is pinned already stays in its place.
-fn pin(db: &Connection, id: i64, there: &str) -> Result<()> {
+pub(crate) fn pin(db: &Connection, id: i64, there: &str) -> Result<()> {
     let sql = "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL";
     db.execute(&format!("{sql} AND {there}"), [id]).map(drop)
 }
 
 /// Gives a name to a clip that is `there`, or takes it away with an empty one.
-fn call(db: &Connection, id: i64, name: &str, there: &str) -> Result<()> {
+pub(crate) fn call(db: &Connection, id: i64, name: &str, there: &str) -> Result<()> {
     let name = Some(text::title(name)).filter(|n| !n.is_empty());
     let folded = name.as_deref().map(text::fold);
     let sql = format!("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1 AND {there}");

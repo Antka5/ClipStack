@@ -473,7 +473,7 @@ pub(crate) fn give_reserve(history: &Path, e: &rusqlite::Error) -> bool {
 }
 
 /// Bytes left for the user on the disk of the history.
-fn room(history: &Path) -> Option<u64> {
+pub fn room(history: &Path) -> Option<u64> {
     let dir = std::ffi::CString::new(history.parent()?.as_os_str().as_bytes()).ok()?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: a path that ends with zero, and a place for the answer, which is read only

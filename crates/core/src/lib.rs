@@ -3,6 +3,7 @@
 
 pub mod classify;
 mod erasing;
+pub mod maccy;
 pub mod query;
 pub mod reading;
 mod rescue;
@@ -13,6 +14,7 @@ pub mod text;
 pub mod version;
 
 pub use classify::{Capture, Representation, uti};
+pub use erasing::room;
 pub use query::Query;
 pub use settings::{Arrangement, Hotkey, Look, PanelPosition, Settings, Theme, Tint};
 pub use several::{Sum, Together};

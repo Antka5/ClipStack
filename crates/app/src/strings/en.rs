@@ -60,6 +60,8 @@ pub const STRINGS: Strings = Strings {
     // While a clip gets a name: ↩ save ⎋ cancel.
     key_save: "save",
     key_cancel: "cancel",
+    // With no clips, for those who have Maccy: ↩ import.
+    key_import: "import",
     // The button after "Deleted" or "No longer saved: Safari", which take the place of the
     // keys. The word of the Edit menu.
     undo: "Undo",
@@ -299,6 +301,24 @@ pub const STRINGS: Strings = Strings {
     one_year: "1 year",
     forever: "Forever",
     no_limit: "No limit",
+
+    // For those who have Maccy, another clipboard manager: a button in the empty panel, and one
+    // in Settings, History, where after "Maccy:" it says only "Import…". Then what they become,
+    // and an alert: how many clips came in, how many did not and why. Maccy's
+    // history stays as it was. The rest is for when something goes wrong.
+    import_from_maccy: "Import from Maccy…",
+    importing: "Importing…",
+    imported: |n| if n == 1 { "1 clip imported".into() } else { format!("{n} clips imported") },
+    nothing_new: "No new clips to import",
+    left_private: |n| format!("Passwords, keys and card numbers left out: {n}"),
+    left_unwanted: |n| format!("Left out for their app, age, size or kind: {n}"),
+    maccy_keeps: "Maccy still has its own history.",
+    maccy_empty: "Maccy has no history to import",
+    maccy_refused: "macOS did not let Copylatch read Maccy’s history",
+    maccy_refused_detail: "Quit Copylatch, open it again and try once more.",
+    maccy_unknown: "This version of Maccy is not supported",
+    import_stopped: "The import stopped before the end",
+    disk_full: "There is not enough space on the disk.",
 
     // Settings, Privacy.
     ignored_apps: "Never save from",
