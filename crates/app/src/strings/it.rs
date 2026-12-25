@@ -112,6 +112,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Non più fissato",
     did_delete: "Eliminato",
     did_restore: "Ripristinato",
+    did_resume: "Le copie vengono di nuovo salvate",
     undo_hint: "⌘Z per annullare",
 
     general: "Generali",

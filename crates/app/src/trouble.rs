@@ -31,7 +31,7 @@ impl Trouble {
     }
 
     /// Something is broken, and more may be lost.
-    fn is_fault(self) -> bool {
+    pub fn is_fault(self) -> bool {
         self != Trouble::TooLarge
     }
 }

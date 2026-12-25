@@ -112,6 +112,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "已取消置顶",
     did_delete: "已删除",
     did_restore: "已恢复",
+    did_resume: "已恢复存储拷贝的内容",
     undo_hint: "按 ⌘Z 撤销",
 
     general: "通用",

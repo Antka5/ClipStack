@@ -95,6 +95,9 @@ pub fn clip(c: &Clip, now: i64) -> String {
     let yesterday =
         (system::day_start(now, 1)..system::day_start(now, 0)).contains(&c.last_at) && now - c.last_at >= 3_600_000;
     parts.push(if yesterday { format!("{} {when}", tr().yesterday) } else { when });
+    if c.copies > 1 {
+        parts.push((tr().copied_times)(c.copies));
+    }
     if c.pinned {
         parts.push(tr().is_pinned.into());
     }

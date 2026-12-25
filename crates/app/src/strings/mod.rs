@@ -133,6 +133,7 @@ pub struct Strings {
     pub did_unpin: &'static str,
     pub did_delete: &'static str,
     pub did_restore: &'static str,
+    pub did_resume: &'static str,
     pub undo_hint: &'static str,
 
     pub general: &'static str,
