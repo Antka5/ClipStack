@@ -10321,6 +10321,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().apply(Settings { paste_directly, ..app().settings() });
             pause(paused);
             app().with_panel(|p| p.update_footer());
+            // Drawn before the picture is taken.
+            spin(mtm, 0.05);
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
                 look(&windows, if paused { "paused" } else { "panel" });
