@@ -321,11 +321,32 @@ impl Store {
     /// to the top, counts the copy and keeps the pin, the name and the text read in an
     /// image.
     pub fn insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
-        let r = self.try_insert(c, kind, thumb, now);
+        self.insert_late(c, kind, thumb, now, &[])
+    }
+
+    /// The same for a copy that took a while to read. `newer` are the clips that were
+    /// copied or used after it: if it is one of those it is only counted, because what they
+    /// say is more recent.
+    pub fn insert_late(
+        &mut self,
+        c: &Capture,
+        kind: Kind,
+        thumb: Option<&Thumbnail>,
+        now: i64,
+        newer: &[i64],
+    ) -> Result<Inserted> {
+        let r = self.try_insert(c, kind, thumb, now, newer);
         self.noting(r)
     }
 
-    fn try_insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
+    fn try_insert(
+        &mut self,
+        c: &Capture,
+        kind: Kind,
+        thumb: Option<&Thumbnail>,
+        now: i64,
+        newer: &[i64],
+    ) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
         if self.is_full() {
@@ -336,17 +357,12 @@ impl Store {
         let old: Option<i64> =
             tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
         let id = match old {
+            Some(id) if newer.contains(&id) => {
+                tx.execute("UPDATE clips SET copies = copies + 1 WHERE id = ?1", [id])?;
+                tx.commit()?;
+                return Ok(Inserted { id, new: false });
+            }
             Some(id) => {
-                // Not every copy takes as long to read, so one made later may be there first.
-                // What it says of the clip is newer. More than a minute is a clock put right.
-                let older = tx.execute(
-                    "UPDATE clips SET copies = copies + 1 WHERE id = ?1 AND ?2 >= last_at - 60000 AND ?2 < last_at",
-                    [id, now],
-                )?;
-                if older > 0 {
-                    tx.commit()?;
-                    return Ok(Inserted { id, new: false });
-                }
                 tx.execute(
                     "UPDATE clips SET last_at = ?2, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
                      app_folded = ?6, source_url = COALESCE(?7, source_url) WHERE id = ?1",

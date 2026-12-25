@@ -38,8 +38,18 @@ const LEAVING: &[u8] = &[];
 /// Unpinned clips up to the number that this gives are being erased, and do not exist any
 /// more for anybody. It is a number that SQLite leaves to the app at the very beginning of
 /// the file: without that page nothing can be read, so what was cleared never comes back.
+///
+/// Nothing would notice another number there, and it would erase what nobody has cleared.
+/// So the settings have it too, under `CLEARING`, and only both together are believed.
 pub(crate) fn cleared(db: &Connection) -> Result<i64> {
     db.query_row("PRAGMA application_id", [], |r| r.get(0))
+}
+pub(crate) const CLEARING: &str = "clearing";
+
+/// A step that changed nothing, and that would be tried again for ever.
+fn stuck() -> rusqlite::Error {
+    let error = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR);
+    rusqlite::Error::SqliteFailure(error, Some("nothing was erased".into()))
 }
 
 /// What the limits leave out: found once, erased in many steps.
@@ -53,7 +63,15 @@ pub(crate) struct Expired {
 impl Store {
     /// Goes on from where the last run was stopped. Called while opening.
     pub(crate) fn resume_erasing(&self) -> Result<()> {
-        self.clearing.set(cleared(&self.db)?);
+        let sql = "SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1";
+        let (last, again) = (cleared(&self.db)?, self.db.query_row(sql, [CLEARING], |r| r.get(0)).optional()?);
+        if last == again.unwrap_or(0) {
+            self.clearing.set(last);
+        } else {
+            // One of them is wrong, and nobody can tell which. Better a clip that comes back
+            // than one that is lost. With a full disk they stay as they are.
+            let _ = self.set_clearing(0);
+        }
         let sql = "SELECT id FROM clips WHERE fingerprint = ?1";
         self.leaving.set(self.db.query_row(sql, [LEAVING], |r| r.get(0)).optional()?.unwrap_or(0));
         Ok(())
@@ -61,7 +79,14 @@ impl Store {
 
     fn set_clearing(&self, last: i64) -> Result<()> {
         let last = i32::try_from(last).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, last))?;
-        self.db.pragma_update(None, "application_id", last)?;
+        let tx = self.db.unchecked_transaction()?;
+        tx.pragma_update(None, "application_id", last)?;
+        if last == 0 {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [CLEARING])?;
+        } else {
+            tx.execute("INSERT OR REPLACE INTO settings VALUES(?1, ?2)", params![CLEARING, last.to_string()])?;
+        }
+        tx.commit()?;
         self.clearing.set(last.into());
         Ok(())
     }
@@ -85,21 +110,21 @@ impl Store {
         if self.leaving.get() != 0 {
             return self.leave_some().map(|_| 0);
         }
-        if self.free_pages()? > PAGES {
-            // Left by a large clip.
-            self.reclaim_some()?;
+        if self.make_room()? {
             return Ok(0);
         }
         let (mut count, mut bytes) = (0, 0);
         for id in ids.iter().take(CLIPS) {
             let sql = "SELECT bytes FROM clips WHERE id = ?1";
-            bytes += self.db.prepare_cached(sql)?.query_row([id], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0);
-            if count > 0 && bytes > BYTES {
+            let size = self.db.prepare_cached(sql)?.query_row([id], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0);
+            // Those before it are a step of their own, also when they are gone already.
+            if count > 0 && bytes + size > BYTES {
                 break;
             }
+            bytes += size;
             count += 1;
         }
-        if bytes > BYTES && count == 1 {
+        if bytes > BYTES {
             self.start_leaving(*first)?;
             return self.leave_some().map(|_| 0);
         }
@@ -114,12 +139,15 @@ impl Store {
         for table in ["search", "texts", "thumbs"] {
             tx.execute(&format!("DELETE FROM {table} WHERE clip = ?1"), [id])?;
         }
-        tx.execute(
+        let there = tx.execute(
             "UPDATE clips SET fingerprint = ?2, title = '', app_id = NULL, app_name = NULL, app_folded = NULL,
              source_url = NULL, first_at = 0, last_at = 0, pin = NULL, bytes = 0, name = NULL, name_folded = NULL
              WHERE id = ?1",
             params![id, LEAVING],
         )?;
+        if there == 0 {
+            return Err(stuck());
+        }
         tx.commit()?;
         self.leaving.set(id);
         self.wiped.set(None);
@@ -129,8 +157,7 @@ impl Store {
     /// One more step for the clip that is leaving. True when it is gone.
     fn leave_some(&self) -> Result<bool> {
         let id = self.leaving.get();
-        if self.free_pages()? > PAGES {
-            self.reclaim_some()?;
+        if self.make_room()? {
             return Ok(false);
         }
         // Its next contents, as many as fit.
@@ -152,11 +179,20 @@ impl Store {
             self.wipe_some(reps[0], bytes)?;
             return Ok(false);
         }
+        let mut gone = 0;
         if all {
-            self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
-            self.leaving.set(0);
+            gone = self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
         } else {
-            self.each(reps, |rep| self.db.execute("DELETE FROM reps WHERE rowid = ?1", [rep]).map(drop))?;
+            self.each(reps, |rep| {
+                gone += self.db.execute("DELETE FROM reps WHERE rowid = ?1", [rep])?;
+                Ok(())
+            })?;
+        }
+        if gone == 0 {
+            return Err(stuck());
+        }
+        if all {
+            self.leaving.set(0);
         }
         self.reclaim_some()?;
         Ok(all)
@@ -179,7 +215,9 @@ impl Store {
             self.db.execute_batch("PRAGMA secure_delete = FAST")?;
             let gone = self.db.execute("DELETE FROM reps WHERE rowid = ?1", [rep]);
             self.db.execute_batch("PRAGMA secure_delete = ON")?;
-            gone?;
+            if gone? == 0 {
+                return Err(stuck());
+            }
             self.wiped.set(None);
         }
         self.log_left.set(true);
@@ -229,7 +267,9 @@ impl Store {
             .query_map(params![self.clearing.get(), CLIPS as i64], |r| r.get(0))?
             .collect::<Result<_>>()?;
         if !ids.is_empty() {
-            return self.erase_some(&ids).map(|_| true);
+            let before = self.db.total_changes();
+            let gone = self.erase_some(&ids)?;
+            return if gone > 0 && self.db.total_changes() == before { Err(stuck()) } else { Ok(true) };
         }
         if self.with_reserve(|| self.reclaim_some())? {
             return Ok(true);
@@ -360,8 +400,20 @@ impl Store {
         self.db.query_row("PRAGMA freelist_count", [], |r| r.get(0))
     }
 
-    /// Gives freed space back to the disk, a step of it. Returns whether there is more.
+    /// Before erasing more, gives back the space of a large clip. False when there is none.
+    fn make_room(&self) -> Result<bool> {
+        let free = self.free_pages()?;
+        if free <= PAGES {
+            return Ok(false);
+        }
+        self.reclaim_some()?;
+        Ok(self.free_pages()? < free)
+    }
+
+    /// Gives freed space back to the disk, a step of it. Returns whether there is more, and
+    /// that it can be given back.
     fn reclaim_some(&self) -> Result<bool> {
+        let free = self.free_pages()?;
         // incremental_vacuum frees one page each time it is asked, so it must be run to the end.
         let mut st = self.db.prepare_cached(&format!("PRAGMA incremental_vacuum({PAGES})"))?;
         let mut rows = st.query([])?;
@@ -369,7 +421,8 @@ impl Store {
         drop(rows);
         self.log_left.set(true);
         self.empty_log_left()?;
-        Ok(self.free_pages()? > 0)
+        let left = self.free_pages()?;
+        Ok(left > 0 && left < free)
     }
 
     /// All of it.

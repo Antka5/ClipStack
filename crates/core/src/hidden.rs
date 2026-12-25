@@ -69,7 +69,7 @@ impl Store {
     /// Stores a copy without writing it: only that there was one, from which app and when.
     /// What is already in the history as an ordinary clip stays one, or "Keep" would last
     /// until the next copy. `clock` is the time in milliseconds of a clock that nobody can
-    /// put back, the same for all these methods.
+    /// put back, the same for all these methods. `newer` is as in `insert_late`.
     pub fn insert_hidden(
         &mut self,
         c: &Capture,
@@ -77,8 +77,9 @@ impl Store {
         secret: &Secret,
         now: i64,
         clock: i64,
+        newer: &[i64],
     ) -> Result<Inserted> {
-        let r = self.try_insert_hidden(c, kind, secret, now, clock);
+        let r = self.try_insert_hidden(c, kind, secret, now, clock, newer);
         self.noting(r)
     }
 
@@ -89,11 +90,12 @@ impl Store {
         secret: &Secret,
         now: i64,
         clock: i64,
+        newer: &[i64],
     ) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let ordinary = format!("SELECT EXISTS(SELECT 1 FROM clips WHERE fingerprint = ?1 AND {})", self.there("clips"));
         if self.db.query_row(&ordinary, [&print[..]], |r| r.get(0))? {
-            return self.insert(c, kind, None, now);
+            return self.insert_late(c, kind, None, now, newer);
         }
         if self.is_full() {
             return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
@@ -104,12 +106,13 @@ impl Store {
         let old: Option<i64> = tx.query_row(old, [&print[..]], |r| r.get(0)).optional()?;
         let folded = c.app_name.as_deref().map(text::fold);
         if let Some(id) = old {
-            // The older of two may be ready later.
-            tx.execute(
-                "UPDATE clips SET copies = copies + 1, last_at = ?2, app_id = ?3, app_name = ?4, app_folded = ?5
-                 WHERE id = ?1 AND last_at <= ?2",
-                params![id, now, c.app_id, c.app_name, folded],
-            )?;
+            tx.execute("UPDATE clips SET copies = copies + 1 WHERE id = ?1", [id])?;
+            if !newer.contains(&id) {
+                tx.execute(
+                    "UPDATE clips SET last_at = ?2, app_id = ?3, app_name = ?4, app_folded = ?5 WHERE id = ?1",
+                    params![id, now, c.app_id, c.app_name, folded],
+                )?;
+            }
             tx.execute("UPDATE held SET until = ?2 WHERE clip = ?1", [id, clock + HELD_MS])?;
             tx.commit()?;
             return Ok(Inserted { id, new: false });

@@ -49,7 +49,7 @@ fn copied(text: &str) -> (Capture, Kind, Secret) {
 
 fn hide(s: &mut Store, text: &str, at: i64) -> i64 {
     let (c, kind, secret) = copied(text);
-    s.insert_hidden(&c, kind, &secret, at, CLOCK + at).unwrap().id
+    s.insert_hidden(&c, kind, &secret, at, CLOCK + at, &[]).unwrap().id
 }
 
 fn ordinary(s: &mut Store, text: &str, at: i64) -> i64 {
@@ -134,7 +134,7 @@ fn only_the_last_ones_stay() {
     // Large formats are not worth the memory.
     let (mut c, kind, secret) = copied(&key(200));
     c.reps[1].data.resize(100_000, b' ');
-    let id = s.insert_hidden(&c, kind, &secret, 1, CLOCK).unwrap().id;
+    let id = s.insert_hidden(&c, kind, &secret, 1, CLOCK, &[]).unwrap().id;
     let kinds: Vec<String> = s.representations(id).unwrap().into_iter().map(|r| r.uti).collect();
     assert_eq!(kinds, [uti::TEXT]);
 }
@@ -240,4 +240,17 @@ fn it_is_known_by_its_app() {
     assert!(s.hidden_from("com.example.other").unwrap().is_empty());
     // The limits do not touch what is there for a moment.
     assert_eq!(s.enforce(&Retention { text_days: Some(1), ..Default::default() }, 3).unwrap(), 0);
+}
+
+#[test]
+fn an_older_copy_does_not_take_a_hidden_clip_back() {
+    let mut s = Store::in_memory().unwrap();
+    let id = hide(&mut s, &key(1), 5);
+    let (mut c, kind, secret) = copied(&key(1));
+    c.app_name = Some("Mail".into());
+    let of = |s: &Store| s.clip(id).unwrap().map(|c| (c.app_name.unwrap(), c.last_at, c.copies));
+    s.insert_hidden(&c, kind, &secret, 9, CLOCK, &[id]).unwrap();
+    assert_eq!(of(&s), Some(("Terminal".into(), 5, 2)));
+    s.insert_hidden(&c, kind, &secret, 4, CLOCK, &[]).unwrap();
+    assert_eq!(of(&s), Some(("Mail".into(), 4, 3)));
 }

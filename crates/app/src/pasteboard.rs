@@ -123,12 +123,17 @@ pub fn texts(reps: &[Representation]) -> Vec<(u32, String)> {
     reps.chunk_by(|a, b| a.item == b.item).filter_map(text).collect()
 }
 
-/// What is used of a clip. With `plain` only its texts, if there are any.
+/// What is used of a clip. With `plain` only its texts, if there are any. A file or a
+/// picture without one would be lost, so then everything stays.
 fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
     if !plain {
         return Cow::Borrowed(reps);
     }
     let texts = texts(reps);
+    let mut others = reps.iter().filter(|r| r.uti == uti::FILE_URL || is_image(&r.uti));
+    if others.any(|r| texts.iter().all(|(item, _)| *item != r.item)) {
+        return Cow::Borrowed(reps);
+    }
     if texts.iter().all(|(_, text)| text.is_empty()) {
         return Cow::Borrowed(reps);
     }
@@ -226,5 +231,12 @@ mod tests {
         let picture = [html, rep(0, uti::PNG, b"png")];
         assert_eq!(*wanted(&picture, true), picture);
         assert_eq!(wanted(&all, false).len(), 4);
+        // Nor is a file lost for the text next to it, unless it has one of its own.
+        let file = [rep(0, uti::FILE_URL, b"file:///uno.txt"), rep(1, uti::HTML, b"<b>due</b>")];
+        assert_eq!(*wanted(&file, true), file);
+        let image = [rep(0, uti::PNG, b"png"), rep(1, uti::TEXT, b"due")];
+        assert_eq!(*wanted(&image, true), image);
+        let named = [&[file[0].clone(), rep(0, uti::TEXT, b"uno.txt")][..], &file[1..]].concat();
+        assert_eq!(plain(&named), [text(0, "uno.txt"), text(1, "due")]);
     }
 }

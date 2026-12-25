@@ -74,6 +74,9 @@ const ERASE_PAUSE: f64 = 0.02;
 const ERASE_LAST: Duration = Duration::from_secs(5);
 /// Bytes of formatted text without a plain one in which keys are looked for.
 const MOST_FORMATTED: usize = 1_000_000;
+/// The same for clips that were deleted, which would come back. Far more than they take:
+/// quitting must end also when something that nobody thought of goes wrong.
+const DELETE_LAST: Duration = Duration::from_secs(30);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// The most apps that may keep us waiting for a copy at the same time.
 const MOST_WAITING: usize = 4;
@@ -99,6 +102,9 @@ struct Reading {
     /// When it was copied, by the clock, and where.
     at: i64,
     origin: Origin,
+    /// What was to be saved then.
+    pictures: bool,
+    files: bool,
     since: Instant,
     progress: Progress,
     /// It is not to be stored: the question is whether it is the copy to leave out.
@@ -142,6 +148,9 @@ pub struct Ivars {
     seen: Cell<isize>,
     /// The last clip that was on the pasteboard, and the change count of that moment.
     current: Cell<Option<(isize, i64)>>,
+    /// The clips that came or were used after a copy that is still being read, with the
+    /// change count of that moment.
+    latest: RefCell<Vec<(isize, i64)>>,
     /// The change count when our own files were put on the pasteboard, if ever.
     lent: Cell<Option<isize>>,
     front: RefCell<Origin>,
@@ -621,6 +630,7 @@ impl App {
             live,
             seen: Cell::new(seen),
             current: Cell::new(None),
+            latest: RefCell::default(),
             lent: Cell::new(None),
             front: RefCell::default(),
             status: RefCell::default(),
@@ -804,7 +814,17 @@ impl App {
     }
 
     fn start_reading(&self, count: isize, mut origin: Origin, at: i64, types: &[String], asks: bool) {
+        if pasteboard::is_remote(types) {
+            origin = Origin { id: None, name: Some(tr().another_device.into()) };
+        }
+        let Settings { save_images: pictures, save_files: files, .. } = *self.ivars().settings.borrow();
+        let (since, progress) = (Instant::now(), Progress::default());
+        self.start_thread(Reading { count, at, origin, pictures, files, since, progress, asks, wanted: true });
+    }
+
+    fn start_thread(&self, reading: Reading) {
         let v = self.ivars();
+        let (count, asks) = (reading.count, reading.asks);
         if v.readings.borrow().iter().filter(|r| r.progress.waits()).count() >= MOST_WAITING {
             // Without an answer the pause goes on.
             if !asks {
@@ -812,28 +832,15 @@ impl App {
             }
             return;
         }
-        if pasteboard::is_remote(types) {
-            origin = Origin { id: None, name: Some(tr().another_device.into()) };
-        }
-        let progress = Progress::default();
-        let settings = v.settings.borrow();
         let request = Request {
             board: v.board.name().to_string(),
             count,
-            origin: origin.clone(),
-            pictures: settings.save_images,
-            files: settings.save_files,
-            progress: progress.clone(),
+            origin: reading.origin.clone(),
+            pictures: reading.pictures,
+            files: reading.files,
+            progress: reading.progress.clone(),
         };
-        v.readings.borrow_mut().push(Reading {
-            count,
-            at,
-            origin,
-            since: Instant::now(),
-            progress,
-            asks,
-            wanted: true,
-        });
+        v.readings.borrow_mut().push(reading);
         let send = v.answers.0.clone();
         std::thread::spawn(move || {
             let answer = if asks { incoming::ask(&request) } else { incoming::read(&request) };
@@ -899,15 +906,18 @@ impl App {
                 // The marker may have come after the last look of the thread.
                 let types = if is_last { pasteboard::types(&v.board) } else { Vec::new() };
                 let private = pasteboard::marked(&types);
-                // So may the address of the page, which only a thread can read.
-                let new_page = !copy.has_page && pasteboard::has_page(&types);
+                // So may the address of a page, which only a thread can read.
+                let new_page = pasteboard::has_page(&types)
+                    && incoming::paged_now(&v.board, count)
+                        .is_none_or(|now| now.iter().any(|item| !copy.paged.contains(item)));
                 if reading.wanted && !private && !new_page {
                     let Copy { capture, kind, thumb, .. } = &*copy;
                     self.keep(capture, *kind, thumb.as_ref(), reading.at, count, false);
                 }
                 copy.free();
                 if reading.wanted && !private && new_page {
-                    self.start_reading(count, reading.origin, reading.at, &types, false);
+                    // With the settings of then: this is still the same copy.
+                    self.start_thread(Reading { since: Instant::now(), progress: Progress::default(), ..reading });
                 }
             }
             Answer::TooLarge if reading.wanted && is_last => self.left_out(Trouble::TooLarge, count),
@@ -922,6 +932,16 @@ impl App {
         }
     }
 
+    /// The clip was copied or used at this change count. A copy made before it may still
+    /// be read, and must not take the clip back. The clock does not say it: an app may take
+    /// minutes, and somebody may set it.
+    fn is_latest(&self, id: i64, count: isize) {
+        let v = self.ivars();
+        let mut latest = v.latest.borrow_mut();
+        latest.push((count, id));
+        latest.retain(|(n, _)| v.readings.borrow().iter().any(|r| r.count < *n));
+    }
+
     /// `pasted` is for a text that we are also pasting.
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize, pasted: bool) {
         #[cfg(feature = "self-test")]
@@ -931,16 +951,19 @@ impl App {
         if secret.is_some() && capture.app_id.as_ref().is_some_and(|id| self.ignores(id)) {
             return;
         }
+        let newer =
+            self.ivars().latest.borrow().iter().filter(|(n, _)| *n > count).map(|(_, id)| *id).collect::<Vec<_>>();
         let stored = match secret {
             Some(secret) => {
                 let clock = system::steady();
-                self.ivars().store.borrow_mut().insert_hidden(capture, kind, &secret, at, clock)
+                self.ivars().store.borrow_mut().insert_hidden(capture, kind, &secret, at, clock, &newer)
             }
-            None => self.ivars().store.borrow_mut().insert(capture, kind, thumb, at),
+            None => self.ivars().store.borrow_mut().insert_late(capture, kind, thumb, at, &newer),
         };
         let stored = check("cannot store a clip", stored);
         self.set_trouble(Trouble::Copy, stored.is_none());
         let Some(stored) = stored else { return };
+        self.is_latest(stored.id, count);
         if self.ivars().troubles.has(Trouble::Settings) {
             // The disk takes things again.
             self.save_settings();
@@ -1483,6 +1506,7 @@ impl App {
         }
         check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
         self.hold_longer(ids);
+        ids.iter().for_each(|id| self.is_latest(*id, v.seen.get()));
         self.finish_choice(ids, paste);
         true
     }
@@ -1711,6 +1735,7 @@ impl App {
             return false;
         }
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
+        self.is_latest(id, v.seen.get());
         self.say_used(false, 1);
         self.close_panel();
         self.signal(id, false);
@@ -1883,14 +1908,18 @@ impl App {
         }
     }
 
-    /// Nobody will be there later. What is deleted would come back, so it is waited for.
-    fn finish_erasing(&self) {
+    /// Nobody will be there later. What is deleted would come back, so it is waited for, but
+    /// not when a step fails or erases nothing.
+    pub fn finish_erasing(&self) {
         // The limits can wait.
         self.ivars().purging.set(false);
         let start = Instant::now();
-        while self.erase_for(Duration::ZERO)
-            && (!self.ivars().to_erase.borrow().is_empty() || start.elapsed() < ERASE_LAST)
-        {}
+        while self.erase_for(Duration::ZERO) {
+            let deleted = !self.ivars().to_erase.borrow().is_empty();
+            if start.elapsed() >= if deleted { DELETE_LAST } else { ERASE_LAST } {
+                break;
+            }
+        }
     }
 
     /// One step at least. Returns whether there is more. What cannot be erased stays out of
@@ -2322,6 +2351,7 @@ impl App {
         check("cannot update a clip", self.store().touch(id, system::now()));
         // Whoever is filling a form goes on with the others.
         self.hold_longer(&[&[id], &self.ivars().queue.waiting()[..]].concat());
+        self.is_latest(id, self.ivars().seen.get());
         self.with_panel(|p| p.change(Change::Arrived(id)));
     }
 
