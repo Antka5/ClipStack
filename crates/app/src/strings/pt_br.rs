@@ -250,7 +250,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "O que você copiou foi movido, renomeado ou apagado.",
     update_not_installed: "A atualização não foi instalada",
     cannot_look: "O Copylatch não conseguiu buscar atualizações",
+    check_connection: "Verifique sua conexão com a internet e tente novamente.",
     bad_answer: "A resposta do GitHub não é válida.",
     not_genuine: "O arquivo baixado não é uma atualização autêntica do Copylatch, por isso foi apagado.",
     cannot_replace: "O macOS não permitiu que o Copylatch substituísse a si mesmo.",
+    old_version_kept: |folder| {
+        format!(
+            "Não foi possível colocar o Copylatch de volta no lugar. A versão que você tinha está nesta pasta:\n{folder}"
+        )
+    },
 };

@@ -250,7 +250,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "コピーした項目は、移動、名称変更、または削除されています。",
     update_not_installed: "アップデートをインストールできませんでした",
     cannot_look: "アップデートを確認できませんでした",
+    check_connection: "インターネット接続を確認して、もう一度お試しください。",
     bad_answer: "GitHubからの応答が正しくありません。",
     not_genuine: "ダウンロードしたファイルは正規のCopylatchアップデートではないため、削除しました。",
     cannot_replace: "macOSがCopylatchの置き換えを許可しませんでした。",
+    old_version_kept: |folder| {
+        format!("Copylatchを元の場所に戻せませんでした。以前のバージョンは次のフォルダにあります：\n{folder}")
+    },
 };

@@ -260,7 +260,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Skopiowane elementy zostały przeniesione, usunięte lub mają inną nazwę.",
     update_not_installed: "Uaktualnienie nie zostało zainstalowane",
     cannot_look: "Copylatch nie mógł wyszukać uaktualnień",
+    check_connection: "Sprawdź połączenie z Internetem i spróbuj ponownie.",
     bad_answer: "Odpowiedź GitHuba jest nieprawidłowa.",
     not_genuine: "Pobrany plik nie jest prawdziwym uaktualnieniem Copylatch, dlatego został usunięty.",
     cannot_replace: "macOS nie pozwolił Copylatch zastąpić samego siebie.",
+    old_version_kept: |folder| {
+        format!("Nie udało się przywrócić Copylatch na miejsce. Poprzednia wersja jest w tym folderze:\n{folder}")
+    },
 };

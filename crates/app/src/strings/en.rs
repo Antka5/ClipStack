@@ -303,7 +303,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "What you copied was moved, renamed or deleted.",
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
+    check_connection: "Check your internet connection and try again.",
     bad_answer: "The answer from GitHub is not valid.",
     not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
     cannot_replace: "macOS did not let Copylatch replace itself.",
+    old_version_kept: |folder| {
+        format!("Copylatch could not be put back in its place. The version you had is in this folder:\n{folder}")
+    },
 };

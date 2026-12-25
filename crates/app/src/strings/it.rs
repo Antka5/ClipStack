@@ -250,7 +250,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Quello che hai copiato è stato spostato, rinominato o eliminato.",
     update_not_installed: "L'aggiornamento non è stato installato",
     cannot_look: "Copylatch non è riuscita a cercare aggiornamenti",
+    check_connection: "Controlla la connessione a internet e riprova.",
     bad_answer: "La risposta di GitHub non è valida.",
     not_genuine: "Il file scaricato non è un aggiornamento autentico di Copylatch, quindi è stato eliminato.",
     cannot_replace: "macOS non ha permesso a Copylatch di sostituirsi.",
+    old_version_kept: |folder| {
+        format!(
+            "Non è stato possibile rimettere Copylatch al suo posto. La versione che avevi è in questa cartella:\n{folder}"
+        )
+    },
 };

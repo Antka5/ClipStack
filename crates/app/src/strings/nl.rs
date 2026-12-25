@@ -250,7 +250,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Wat je hebt gekopieerd, is verplaatst, hernoemd of verwijderd.",
     update_not_installed: "De update is niet geïnstalleerd",
     cannot_look: "Copylatch kon niet naar updates zoeken",
+    check_connection: "Controleer je internetverbinding en probeer het opnieuw.",
     bad_answer: "Het antwoord van GitHub is niet geldig.",
     not_genuine: "Het gedownloade bestand is geen echte update van Copylatch en is daarom verwijderd.",
     cannot_replace: "macOS stond niet toe dat Copylatch zichzelf verving.",
+    old_version_kept: |folder| {
+        format!("Copylatch kon niet worden teruggezet. De versie die je had, staat in deze map:\n{folder}")
+    },
 };
