@@ -3,13 +3,13 @@
 
 use crate::app::app;
 use crate::images;
-use crate::panel::{Panel, glass, picture};
+use crate::panel::{Panel, glass, keys_of, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
@@ -175,6 +175,17 @@ impl Preview {
 
     pub fn window(&self) -> &NSWindow {
         &self.window
+    }
+
+    /// Lets the window be seen, a little at a time.
+    pub fn appear(&self, seconds: f64) {
+        views::animate(seconds, || {
+            // SAFETY: the animator answers for the window, which has this method.
+            unsafe {
+                let animator: Retained<AnyObject> = msg_send![&*self.window, animator];
+                let _: () = msg_send![&*animator, setAlphaValue: 1.0];
+            }
+        });
     }
 
     pub fn close(&self) {
@@ -399,6 +410,7 @@ fn buttons(actions: Vec<(String, Sel)>, top: f64, target: &Panel) -> Retained<Fl
         b.setBezelStyle(NSBezelStyle::Push);
         b.setControlSize(NSControlSize::Small);
         b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        b.setToolTip(Some(&NSString::from_str(keys_of(action))));
         b.sizeToFit();
         let w = b.frame().size.width;
         // In some languages three buttons are too many for one line.
@@ -539,8 +551,11 @@ fn actions(c: &Clip) -> Vec<(String, Sel)> {
             }
         }
         _ if app().has_format(c) => {
-            let plain = if app().settings().paste_directly { tr().paste_plain } else { tr().copy_plain };
-            out.push((plain, sel!(pastePlain:)));
+            out.push(if app().pastes() {
+                (tr().paste_plain, sel!(pastePlain:))
+            } else {
+                (tr().copy_plain, sel!(copyPlain:))
+            });
         }
         _ => {}
     }
@@ -602,8 +617,9 @@ impl Several {
     fn actions(&self) -> Vec<(String, Sel)> {
         let mut out = Vec::new();
         if self.note().is_none() {
-            let use_all = if app().settings().paste_directly { tr().paste } else { tr().copy };
-            out.push((use_all.into(), sel!(pasteClip:)));
+            let (name, action) =
+                if app().pastes() { (tr().paste, sel!(pasteClip:)) } else { (tr().copy, sel!(copyClip:)) };
+            out.push((name.into(), action));
         }
         out.push((tr().one_by_one.into(), sel!(pasteOneByOne:)));
         out.push((if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:)));

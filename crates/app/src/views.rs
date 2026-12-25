@@ -7,23 +7,25 @@ use crate::voice;
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
-use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
+use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver, ProtocolObject, Sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, available, class, define_class, msg_send, sel,
+};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl, NSDraggingInfo};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
     NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSColorSpace,
-    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageInterpolation,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
-    NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell, NSTableCellView,
-    NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
+    NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
+    NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode,
+    NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell,
+    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
-    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSCalendar, NSCalendarUnit, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect,
+    NSInteger, NSLocale, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -206,12 +208,23 @@ fn mac_accent(dark: bool) -> [u8; 3] {
 
 /// The color of what is selected: the hue the user chose, made readable.
 pub fn color(tint: Tint) -> Retained<NSColor> {
-    dynamic(move |dark| srgb(selection(tint, dark)))
+    dynamic((1, tint_key(tint)), move |dark| srgb(selection(tint, dark)))
 }
 
 /// The color of the text over it: white, unless black is needed to read it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
-    dynamic(move |dark| if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() })
+    dynamic(
+        (2, tint_key(tint)),
+        move |dark| {
+            if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() }
+        },
+    )
+}
+
+/// The accent color of the Mac may change while the app runs, and is another color then.
+fn tint_key(tint: Tint) -> [u64; 2] {
+    let pack = |[r, g, b]: [u8; 3]| u64::from_be_bytes([1, 0, 0, 0, 0, r, g, b]);
+    if tint == Tint::Mac { [false, true].map(|dark| pack(mac_accent(dark))) } else { [tint as u64, 0] }
 }
 
 fn has_black(tint: Tint, dark: bool) -> bool {
@@ -471,6 +484,53 @@ pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
     )
 }
 
+/// Menus have icons since macOS 26. Before, they would look out of place. Choices of the
+/// same kind have none.
+pub fn set_symbol(item: &NSMenuItem, name: &str) {
+    if !name.is_empty() && available!(macos = 26.0) {
+        item.setImage(symbol(name, &item.title().to_string()).as_deref());
+    }
+}
+
+/// Shows at the right of an item the keys that do the same, written as in "⇧⌘C". They work
+/// also while its menu is open.
+pub fn set_keys(item: &NSMenuItem, keys: &str) {
+    let key = keys.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+    let flags = [
+        ('⌃', NSEventModifierFlags::Control),
+        ('⌥', NSEventModifierFlags::Option),
+        ('⇧', NSEventModifierFlags::Shift),
+        ('⌘', NSEventModifierFlags::Command),
+    ];
+    let flags: NSEventModifierFlags = flags.iter().filter(|(c, _)| keys.contains(*c)).map(|(_, f)| *f).collect();
+    let function = key.strip_prefix('F').and_then(|n| n.parse::<u32>().ok());
+    let key = match (key, function) {
+        // Only the sign. In an open menu macOS looks for the item of a key before the one
+        // that is highlighted, so with the real Return one could go to Delete, press it and
+        // paste instead.
+        ("↩", _) if flags.is_empty() => key.to_string(),
+        ("↩", _) => "\r".into(),
+        ("⇥", _) => "\t".into(),
+        ("␣", _) => " ".into(),
+        ("⌫", _) => "\u{8}".into(),
+        ("⌦", _) => "\u{7f}".into(),
+        ("⎋", _) => "\u{1b}".into(),
+        ("↑", _) => "\u{F700}".into(),
+        ("↓", _) => "\u{F701}".into(),
+        ("←", _) => "\u{F702}".into(),
+        ("→", _) => "\u{F703}".into(),
+        (_, Some(n)) => char::from_u32(0xF703 + n).into_iter().collect(),
+        _ => key.to_lowercase(),
+    };
+    // A key with no name is written with its number, which is no key.
+    if key.chars().count() == 1 {
+        // They already are the ones of this keyboard.
+        item.setAllowsAutomaticKeyEquivalentLocalization(false);
+        item.setKeyEquivalent(&NSString::from_str(&key));
+        item.setKeyEquivalentModifierMask(flags);
+    }
+}
+
 /// A symbol in the middle of a square, about half as large.
 fn small_symbol(name: &str, side: f64, color: &NSColor) -> Option<Retained<NSImage>> {
     // SAFETY: AppKit font weight constant.
@@ -494,8 +554,8 @@ pub fn soft_text() -> Retained<NSColor> {
     ink_or(0.65, 0.65, 0.85)
 }
 
-/// The small texts of the list and of the preview: the titles of the sections, the second
-/// line of a clip and its keys. The least that can be read on the glass, so that the titles
+/// The small texts of the panel and of the preview: the titles of the sections, the second
+/// line of a clip and the keys. The least that can be read on the glass, so that the titles
 /// come first.
 pub fn small_text() -> Retained<NSColor> {
     ink_or(0.55, 0.55, 0.85)
@@ -511,7 +571,7 @@ pub fn title_text() -> Retained<NSColor> {
 fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
     let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
     // On dark glass macOS lightens the black of the name, so white has to be nearly full.
-    if more_contrast() { (ink(0.55, 0.85), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
+    if more_contrast() { (ink(0.55, 0.85), dynamic((3, [0, 0]), over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
 
 fn is_dark(look: &NSAppearance) -> bool {
@@ -522,11 +582,9 @@ fn is_dark(look: &NSAppearance) -> bool {
 
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
-    dynamic(
-        move |is_dark| {
-            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
-        },
-    )
+    dynamic((0, [light.to_bits(), dark.to_bits()]), move |is_dark| {
+        if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
+    })
 }
 
 /// The same, but `more` on both with Increase Contrast.
@@ -534,15 +592,30 @@ fn ink_or(light: f64, dark: f64, more: f64) -> Retained<NSColor> {
     if more_contrast() { ink(more, more) } else { ink(light, dark) }
 }
 
+/// Which color it is: its kind, and what sets it apart from the others of that kind.
+type Shade = (u8, [u64; 2]);
+
+thread_local! {
+    /// The few colors in use, each made once. AppKit keeps the size of every text it has
+    /// measured, with its color. A new color for each opening, even an equal one, would be
+    /// another text to keep: about 20 KB every time.
+    static SHADES: RefCell<Vec<(Shade, Retained<NSColor>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A color that is chosen when it is drawn, knowing if that is on dark.
-fn dynamic(color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
-    let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
-        // SAFETY: AppKit passes a valid appearance.
-        let color = color(is_dark(unsafe { look.as_ref() }));
-        NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
-    });
-    // SAFETY: the block returns an autoreleased color, as documented.
-    unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
+fn dynamic(shade: Shade, color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
+    let made = SHADES.with_borrow(|all| all.iter().find(|(s, _)| *s == shade).map(|(_, c)| c.clone()));
+    made.unwrap_or_else(|| {
+        let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
+            // SAFETY: AppKit passes a valid appearance.
+            let color = color(is_dark(unsafe { look.as_ref() }));
+            NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
+        });
+        // SAFETY: the block returns an autoreleased color, as documented.
+        let new = unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) };
+        SHADES.with_borrow_mut(|all| all.push((shade, new.clone())));
+        new
+    })
 }
 
 pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Retained<NSTextField> {
@@ -592,6 +665,23 @@ fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) 
     f.stringFromDate(&d).to_string()
 }
 
+/// The day alone, without the year if it is the one of `now`. macOS puts day and month
+/// in the order of the language and the region.
+fn format_day(at: i64, now: i64) -> String {
+    let [day, today] = [at, now].map(|t| NSDate::dateWithTimeIntervalSince1970(t as f64 / 1000.0));
+    let same_year =
+        NSCalendar::currentCalendar().isDate_equalToDate_toUnitGranularity(&day, &today, NSCalendarUnit::Year);
+    if !same_year {
+        return format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle);
+    }
+    let f = NSDateFormatter::new();
+    if let Some(locale) = strings::other_locale() {
+        f.setLocale(Some(&locale));
+    }
+    f.setLocalizedDateFormatFromTemplate(ns_string!("dMMM"));
+    f.stringFromDate(&day).to_string()
+}
+
 /// Short and relative, for the list.
 pub fn when(at: i64, now: i64) -> String {
     let minutes = (now - at) / 60_000;
@@ -602,7 +692,7 @@ pub fn when(at: i64, now: i64) -> String {
     } else if at >= system::day_start(now, 1) {
         time(at)
     } else {
-        format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle)
+        format_day(at, now)
     }
 }
 
@@ -653,9 +743,12 @@ pub fn own_title(c: &Clip) -> String {
     }
 }
 
+/// The line under the title. A narrow row cuts its end, so what helps least to
+/// recognize a copy comes last.
 pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(c.app_name.clone());
+    parts.push(when(c.last_at, now));
     // For a link the site is already in the title.
     if c.kind != Kind::Link {
         parts.extend(c.source_url.as_deref().and_then(text::host).map(String::from));
@@ -663,7 +756,6 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     if c.copies > 1 {
         parts.push((tr().copied_times)(c.copies));
     }
-    parts.push(when(c.last_at, now));
     parts.join(" · ")
 }
 
@@ -818,10 +910,40 @@ impl IconButton {
     }
 }
 
+/// Seconds that a row takes to leave, to arrive or to move within sight, and that something
+/// nobody asked for takes to appear. All that a key does besides is there at once.
+pub const MOVE: f64 = 0.16;
+pub const APPEAR: f64 = 0.10;
+
+/// None with Reduce Motion.
+pub fn allowed(seconds: f64) -> f64 {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    if still { 0.0 } else { seconds }
+}
+
+/// Whatever AppKit animates in here takes this long, fast at first, like the picture that
+/// grows in the preview.
+pub fn animate(seconds: f64, change: impl FnOnce()) {
+    NSAnimationContext::beginGrouping();
+    let context = NSAnimationContext::currentContext();
+    context.setDuration(seconds);
+    // SAFETY: this method takes four floats and gives an object of its class, and the
+    // context takes one.
+    unsafe {
+        let curve: Option<&AnyObject> = MessageReceiver::send_message(
+            class!(CAMediaTimingFunction),
+            sel!(functionWithControlPoints::::),
+            (0.215_f32, 0.61_f32, 0.355_f32, 1.0_f32),
+        );
+        let _: () = msg_send![&*context, setTimingFunction: curve];
+    }
+    change();
+    NSAnimationContext::endGrouping();
+}
+
 /// Changes how a view looks, a little at a time. At once with Reduce Motion.
 fn fade(view: &NSView, seconds: f64, change: impl FnOnce()) {
-    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-    let seconds = if still { 0.0 } else { seconds };
+    let seconds = allowed(seconds);
     if let Some(layer) = view.layer().filter(|_| seconds == 0.0) {
         // SAFETY: stops the fades under way, or they would go on over the new look.
         let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
@@ -1185,6 +1307,8 @@ pub struct CellIvars {
     id: Cell<i64>,
     /// Its place in the list, for the first nine.
     nth: Cell<Option<usize>>,
+    /// Return would use it, and says so in place of the number.
+    next: Cell<bool>,
     /// Its place among the chosen clips, which takes the room of the other one.
     order: Cell<Option<usize>>,
     /// Of an app or of a file. Without one there is the tile.
@@ -1252,7 +1376,7 @@ define_class!(
         // asks only then, so nothing is prepared for the others.
         #[unsafe(method_id(accessibilityLabel))]
         fn spoken(&self) -> Option<Retained<NSString>> {
-            voice::describe(self.ivars().id.get()).map(|s| NSString::from_str(&s))
+            self.words().map(|s| NSString::from_str(&s))
         }
 
         /// The label has it all: no stop at the icon and at each text.
@@ -1297,6 +1421,7 @@ impl ClipCell {
             sizes,
             id: Cell::new(0),
             nth: Cell::new(None),
+            next: Cell::new(false),
             order: Cell::new(None),
             icon,
             tile: Tile::new(mtm, CORNERS * sizes.tile),
@@ -1315,6 +1440,15 @@ impl ClipCell {
             this.addSubview(part);
         }
         this
+    }
+
+    /// What the arrows read, and the keys that use the clip.
+    fn words(&self) -> Option<String> {
+        let clip = voice::describe(self.ivars().id.get())?;
+        Some(match self.ivars().nth.get() {
+            Some(nth) => format!("{clip}, ⌘{nth}"),
+            None => clip,
+        })
     }
 
     /// After a change of the colors, or of how strong they have to be.
@@ -1347,6 +1481,7 @@ impl ClipCell {
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
         v.nth.set(nth);
+        v.next.set(false);
         v.order.set(None);
         self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
@@ -1389,6 +1524,13 @@ impl ClipCell {
         self.ivars().title.frame()
     }
 
+    /// The clip has another place in the list, now that something else has changed there.
+    pub fn set_nth(&self, nth: Option<usize>) {
+        if self.ivars().nth.replace(nth) != nth {
+            self.write_key();
+        }
+    }
+
     /// Shows the place of the clip among the chosen ones, if it is one of them.
     pub fn set_order(&self, order: Option<usize>) {
         if self.ivars().order.replace(order) != order {
@@ -1397,10 +1539,18 @@ impl ClipCell {
         }
     }
 
+    /// Whether this is the clip that Return would use without being selected.
+    pub fn set_next(&self, next: bool) {
+        if self.ivars().next.replace(next) != next {
+            self.write_key();
+        }
+    }
+
     fn write_key(&self) {
         let v = self.ivars();
         let text = match (v.order.get(), v.nth.get()) {
             (Some(order), _) => order.to_string(),
+            (None, _) if v.next.get() => "↩".into(),
             (None, Some(nth)) => format!("⌘{nth}"),
             (None, None) => String::new(),
         };
@@ -1761,7 +1911,7 @@ define_class!(
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             let clip = app().with_panel(|p| p.is_clip(row)) == Some(true);
             // The click that ends the writing of a name does nothing else.
-            if clip && app().with_panel(|p| p.stop_naming(true)) == Some(true) {
+            if clip && app().with_panel(|p| p.finish_naming()) == Some(true) {
                 return;
             }
             if clip && app().with_panel(|p| p.pick(row, event.modifierFlags())) == Some(true) {
@@ -1772,6 +1922,14 @@ define_class!(
                 // SAFETY: same signature as the overridden method.
                 None => unsafe { msg_send![super(self), mouseDown: event] },
             }
+        }
+
+        /// What is dragged goes away.
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), draggingExited: info] };
+            app().with_panel(|p| p.drag_left());
         }
 
         /// Never take the keyboard from the search field.

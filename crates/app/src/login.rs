@@ -6,6 +6,7 @@
 //! again, macOS 27 takes it for another one and refuses for good: turning it off too.
 //! Then a launch agent, a file in the library of the user, does the same.
 
+use crate::system;
 use objc2_foundation::{NSBundle, NSString, NSURL};
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 use std::os::unix::process::CommandExt;
@@ -35,6 +36,25 @@ pub fn show_if_blocked() {
         // SAFETY: only opens a page of System Settings.
         unsafe { SMAppService::openSystemSettingsLoginItems() };
     }
+}
+
+/// Whether the user has just logged in, so that who opened Copylatch may well be macOS.
+pub fn just_now() -> bool {
+    const A_WHILE: i64 = 3 * 60;
+    let mut last = 0;
+    // SAFETY: only the main thread reads this list, and each entry is copied before the
+    // next one takes its place.
+    unsafe {
+        libc::setutxent();
+        while let Some(entry) = libc::getutxent().as_ref() {
+            let console = entry.ut_line.iter().zip(c"console".to_bytes()).all(|(a, b)| *a as u8 == *b);
+            if entry.ut_type == libc::USER_PROCESS && console {
+                last = last.max(entry.ut_tv.tv_sec);
+            }
+        }
+        libc::endutxent();
+    }
+    (0..A_WHILE).contains(&(system::now() / 1000 - last))
 }
 
 /// The app may have moved since then.

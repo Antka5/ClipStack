@@ -95,6 +95,9 @@ pub fn clip(c: &Clip, now: i64) -> String {
     let yesterday =
         (system::day_start(now, 1)..system::day_start(now, 0)).contains(&c.last_at) && now - c.last_at >= 3_600_000;
     parts.push(if yesterday { format!("{} {when}", tr().yesterday) } else { when });
+    if c.copies > 1 {
+        parts.push((tr().copied_times)(c.copies));
+    }
     if c.pinned {
         parts.push(tr().is_pinned.into());
     }
@@ -129,8 +132,16 @@ pub mod heard {
         HEARD.with_borrow_mut(|h| h.as_mut().expect("listening").push(words));
     }
 
-    /// What was said since the last time.
+    /// What was said since the last time, as if no time had passed.
     pub fn take() -> Vec<String> {
-        HEARD.with_borrow_mut(|h| h.as_mut().map(std::mem::take).unwrap_or_default())
+        let heard = HEARD.with_borrow_mut(|h| h.as_mut().map(std::mem::take).unwrap_or_default());
+        heard.into_iter().map(fresh).collect()
+    }
+
+    /// On a slow Mac a clip can be some minutes old before a check ends.
+    pub fn fresh(said: String) -> String {
+        let t = crate::strings::tr();
+        // From the longest: "11 min ago" ends like "1 min ago".
+        (1..60).rev().fold(said, |s, n| s.replace(&(t.minutes_ago)(n), t.now))
     }
 }

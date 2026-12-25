@@ -3,6 +3,12 @@
 //! To add a language: copy this file, translate it, add it to `mod.rs` and to
 //! `CFBundleLocalizations` in `Info.plist`. Use the words macOS uses in that
 //! language. The self-test finds the texts that do not fit.
+//!
+//! Capitals, as in macOS: Title Case for the items of a menu, buttons, and the titles
+//! of windows and sections. Only the first letter for all the rest: labels, check
+//! boxes, choices in the settings, tips, notes, questions and what has happened. The
+//! keys at the bottom of the panel have none. Brazilian Portuguese does the same, and
+//! the other languages never use Title Case.
 
 use super::{SoundNames, Strings, TintNames};
 
@@ -27,18 +33,29 @@ pub const STRINGS: Strings = Strings {
     pinned: "Pinned",
     today: "Today",
     yesterday: "Yesterday",
-    last_week: "Last 7 days",
-    last_month: "Last 30 days",
-    another_day: "Another day…",
+    last_week: "Last 7 Days",
+    last_month: "Last 30 Days",
+    another_day: "Another Day…",
     older: "Older",
     no_results: "No results",
     nothing_yet: "Copy something to get started",
+    // Under it, with the real keys in place of ⇧⌘C. One line.
+    then_press: |shortcut| format!("Then press {shortcut} to find it here"),
     // At the bottom of the panel, next to their keys: ↩ copy ⇧↩ plain text ⌘P pin.
     key_copy: "copy",
     key_paste: "paste",
     key_plain: "plain text",
     key_pin: "pin",
-    // The button after "Deleted" or "Never save from Safari", which take the place of the
+    key_unpin: "unpin",
+    // Up and down the list, before anything is selected: ↩ copy ↑↓ choose.
+    key_choose: "choose",
+    // With several clips: ↩ copy ⌥↩ one by one ⌘⌫ delete.
+    key_one_by_one: "one by one",
+    key_delete: "delete",
+    // While a clip gets a name: ↩ save ⎋ cancel.
+    key_save: "save",
+    key_cancel: "cancel",
+    // The button after "Deleted" or "No longer saved: Safari", which take the place of the
     // keys. The word of the Edit menu.
     undo: "Undo",
     paused: "Paused: copies are not saved",
@@ -47,18 +64,19 @@ pub const STRINGS: Strings = Strings {
     pause: "Pause",
     resume: "Resume",
     // For how long to pause, in the menus, and then at the bottom of the panel.
-    for_next_copy: "For the next copy only",
-    for_15_minutes: "For 15 minutes",
-    for_1_hour: "For 1 hour",
-    until_tomorrow: "Until tomorrow morning",
-    until_resumed: "Until I resume",
+    for_next_copy: "For the Next Copy Only",
+    for_15_minutes: "For 15 Minutes",
+    for_1_hour: "For 1 Hour",
+    until_tomorrow: "Until Tomorrow Morning",
+    until_resumed: "Until I Resume",
     paused_until: |time| format!("Paused until {time}"),
     paused_until_tomorrow: "Paused until tomorrow morning",
     paused_for_next_copy: "The next copy will not be saved",
     // The tip of the gear, which opens a menu.
     settings_and_more: "Settings and more",
 
-    // A line of the list. "Image" is also the name of saved pictures.
+    // The second line of a clip: "Safari · 3 min ago · example.com · copied 2 times".
+    // "Image" is also the name of saved pictures.
     now: "now",
     minutes_ago: |n| format!("{n} min ago"),
     copied_times: |n| format!("copied {n} times"),
@@ -77,7 +95,7 @@ pub const STRINGS: Strings = Strings {
     pin: "Pin",
     unpin: "Unpin",
     save: "Save…",
-    open_page: "Open page",
+    open_page: "Open Page",
 
     // The same with several clips, always two or more. The first ones are listed, and
     // "and 5 more" follows. Then one of the next two when they cannot be copied.
@@ -86,23 +104,23 @@ pub const STRINGS: Strings = Strings {
     and_more: |n| format!("and {n} more"),
     not_together: "Text and links cannot be copied together with images and files.",
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
-    delete_clips: |n| format!("Delete {n} clips"),
+    delete_clips: |n| format!("Delete {n} Clips"),
     // A button for them, also in their menu: from then on each ⌘V gives the next one. It
     // comes after "Paste" or "Copy", below.
-    one_by_one: "Paste one by one",
+    one_by_one: "Paste One by One",
 
-    // Right click on a clip. "Rename" is the word of the Finder. "Copy text" is for an
+    // Right click on a clip. "Rename" is the word of the Finder. "Copy Text" is for an
     // image with a text in it, and is a button of the preview too, next to "Save…". So is
     // "as plain text", for a text that has a format.
     paste: "Paste",
-    paste_plain: "Paste as plain text",
+    paste_plain: "Paste as Plain Text",
     copy: "Copy",
-    copy_plain: "Copy as plain text",
+    copy_plain: "Copy as Plain Text",
     rename: "Rename",
-    copy_text: "Copy text",
-    save_image: "Save image…",
+    copy_text: "Copy Text",
+    save_image: "Save Image…",
     share: "Share…",
-    never_save_from: |app| format!("Never save from {app}"),
+    never_save_from: |app| format!("Never Save from {app}"),
     delete: "Delete",
 
     // Edit, in the menu above and in the preview, and the window it opens. The note is
@@ -117,9 +135,9 @@ pub const STRINGS: Strings = Strings {
 
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     // The first one is there while clips are being pasted one by one.
-    stop_one_by_one: "Stop pasting one by one",
-    open_history: "Open history",
-    clear_history: "Clear history…",
+    stop_one_by_one: "Stop Pasting One by One",
+    open_history: "Open History",
+    clear_history: "Clear History…",
     about_copylatch: "About Copylatch",
     open_settings: "Settings…",
     look_for_updates: "Check for Updates…",
@@ -131,9 +149,12 @@ pub const STRINGS: Strings = Strings {
     cancel: "Cancel",
 
     // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
-    // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
-    // of the panel and how many clips there are. "Deleted" is also at the bottom of the
+    // ago, copied 3 times, pinned", and what is done to it as "Pinned", or "Pinned, 3 clips".
+    // The rest are names of parts of the panel and how many clips there are. "Copies are
+    // saved again" is the end of a pause. "Deleted" is also at the bottom of the
     // panel. It is heard as "Deleted. ⌘Z to undo.", and then "Restored" with the clip.
+    // So is "No longer saved: Safari", after "Never Save from Safari": a long name is
+    // cut there, so it comes last if it can.
     preview: "Preview",
     filter: "Filter",
     found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
@@ -145,7 +166,9 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Pinned",
     did_unpin: "Unpinned",
     did_delete: "Deleted",
+    did_ignore: |app| format!("No longer saved: {app}"),
     did_restore: "Restored",
+    did_resume: "Copies are saved again",
     undo_hint: "⌘Z to undo",
 
     // Settings: the pages.
@@ -165,7 +188,7 @@ pub const STRINGS: Strings = Strings {
     press_keys: "Press the keys…",
     // After a key that is not enough for a shortcut, in place of "Press the keys…".
     needs_modifier: "Add ⌘, ⌥ or ⌃",
-    shortcut_taken: "This shortcut is already in use",
+    shortcut_taken: "This shortcut is already in use. Choose another one.",
     open: "Open panel",
     at_pointer: "At the mouse pointer",
     under_icon: "Under the menu bar icon",
@@ -173,7 +196,7 @@ pub const STRINGS: Strings = Strings {
     where_left: "Where you left it",
     move_note: "Drag an empty spot of the panel to move it, or an edge to resize it.",
     // A button here and one in the panel, where this is its tip.
-    reset_panel: "Reset position and size",
+    reset_panel: "Reset Position and Size",
     on_selection: "When you choose",
     paste_directly: "Paste into the active app",
     may_paste: "Allowed to paste",
@@ -184,6 +207,8 @@ pub const STRINGS: Strings = Strings {
     blink: "Blink the menu bar icon",
     play_sound: "Play a sound",
     notify: "Show a notification",
+    // Under it, before the button "Allow…", when macOS said no.
+    may_not_notify: "macOS does not let Copylatch show notifications.",
     startup: "Startup",
     open_at_login: "Open at login",
     change_refused: "macOS refused the change",
@@ -197,25 +222,15 @@ pub const STRINGS: Strings = Strings {
     not_settings: "This file does not contain Copylatch settings",
     settings_not_exported: "The settings were not exported",
 
-    // The sounds, in the menu next to "Play a sound", under two titles.
+    // The sounds, in the menu next to "Play a sound".
     sounds: SoundNames {
-        modern: "Modern",
-        natural: "Natural",
         pulse: "Pulse",
-        dot: "Dot",
-        prism: "Prism",
-        bass: "Bass",
-        glide: "Glide",
-        link: "Link",
-        shimmer: "Shimmer",
-        bloom: "Bloom",
-        maple: "Maple",
-        felt: "Felt",
-        paper: "Paper",
         latch: "Latch",
-        drop: "Drop",
-        glass: "Glass",
+        dot: "Dot",
         bubble: "Bubble",
+        prism: "Prism",
+        shimmer: "Shimmer",
+        glass: "Glass",
         duet: "Duet",
     },
 
@@ -272,7 +287,7 @@ pub const STRINGS: Strings = Strings {
     uninstall: "Uninstall Copylatch…",
 
     // The question before uninstalling: two of these have a check box, and "Uninstall"
-    // is a button. The last four are for when something goes wrong.
+    // is a button. The last five are for when something goes wrong.
     uninstall_question: "Uninstall Copylatch?",
     uninstall_detail: "Copylatch moves to the Trash, no longer opens at login and gives up its permission to paste. What you delete cannot be recovered. What you keep is there if you install Copylatch again.",
     delete_history: "Delete the history, pinned clips too",
@@ -282,6 +297,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Quit Copylatch and move it to the Trash in Finder. Its history and settings are in a folder of their own: move that to the Trash too, unless you want to keep them.",
     show_folder: "Show Folder",
     not_all_deleted: "Copylatch is in the Trash, but not all of its data was deleted",
+    left_detail: "Move this folder to the Trash to delete the rest.",
 
     // The window with a new version. Its three buttons share one line.
     software_update: "Software Update",
@@ -304,10 +320,29 @@ pub const STRINGS: Strings = Strings {
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
     check_connection: "Check your internet connection and try again.",
-    bad_answer: "The answer from GitHub is not valid.",
+    bad_answer: "GitHub did not answer as expected. Try again later.",
     not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
     cannot_replace: "macOS did not let Copylatch replace itself.",
     old_version_kept: |folder| {
         format!("Copylatch could not be put back in its place. The version you had is in this folder:\n{folder}")
     },
+
+    // What did not work. The first four are the first line of the menu of the icon, and are
+    // at the bottom of the panel, with little room. "Last copy" is the last thing copied.
+    copy_not_saved: "The last copy was not saved",
+    copy_too_large: |size| format!("The last copy was not saved: over {size}"),
+    not_erased: "A deleted clip is still on the disk",
+    settings_not_saved: "The settings were not saved",
+    // Under "The settings were not saved", in a window. "They" are the settings.
+    settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
+    // A window, with the reason that macOS gives under it.
+    not_cleared: "Not all of the history was cleared",
+    // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
+    copy_refused: "macOS did not accept this copy",
+    text_not_saved: "The text was not saved",
+    // When Copylatch opens. The first has the button "Show Folder", the last one goes under
+    // "Copylatch cannot open its history".
+    history_damaged: "The history was damaged",
+    history_damaged_detail: "Copylatch started a new one. The old file is still in its folder.",
+    cannot_open_detail: "Copylatch has to quit. Make sure your disk is not full, then open it again.",
 };

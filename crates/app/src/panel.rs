@@ -6,6 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
+use crate::trouble::Trouble;
 use crate::views::{
     self, ClipCell, ClipRow, FilterButton, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect,
 };
@@ -17,17 +18,17 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSDragOperation,
+    NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
+    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
     NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
     NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
-    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
-    NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSUserInterfaceItemIdentification, NSView, NSViewBoundsDidChangeNotification,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
+    NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
@@ -54,18 +55,20 @@ const BUTTONS: f64 = 119.0;
 /// Where the footer begins, and how much there is between a notice and its button.
 const FOOTER_LEFT: f64 = MARGIN + 10.0;
 const NOTICE_GAP: f64 = 6.0;
+/// Between what an empty list says and what comes under it.
+const EMPTY_GAP: f64 = 6.0;
 pub const RADIUS: f64 = 14.0;
 
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
 
 /// A line of the list: a section title or a clip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Entry {
     Header(Section),
     Clip { id: i64, nth: u32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Section {
     Pinned,
     Today,
@@ -79,6 +82,14 @@ impl Entry {
         match self {
             Entry::Clip { id, .. } => Some(*id),
             Entry::Header(_) => None,
+        }
+    }
+
+    /// The same line, wherever it is in the list.
+    fn anywhere(self) -> Entry {
+        match self {
+            Entry::Clip { id, .. } => Entry::Clip { id, nth: 0 },
+            title => title,
         }
     }
 
@@ -123,6 +134,65 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
         out.push(Entry::Clip { id: r.id, nth: n as u32 + 1 });
     }
     out
+}
+
+/// What turns a list into another. The rows are as the table wants them: those that go in
+/// the old list, the one that moves among those that stay, and those that come in the new.
+#[derive(Debug, PartialEq, Eq)]
+struct Steps {
+    gone: Vec<usize>,
+    moved: Option<(usize, usize)>,
+    new: Vec<usize>,
+}
+
+/// Nothing when more than one line has another place among the others. When two have
+/// changed places either one may have moved: `clip` if it is one of them, or else a clip
+/// and not a title.
+fn steps(before: &[Entry], after: &[Entry], clip: Option<i64>) -> Option<Steps> {
+    // Nearly always only a few rows are not the same. With a hundred thousand clips, looking at
+    // all of them for each copy would leave 13 MB behind.
+    let same = |(a, b): &(&Entry, &Entry)| a.anywhere() == b.anywhere();
+    let above = before.iter().zip(after).take_while(same).count();
+    let (before, after) = (&before[above..], &after[above..]);
+    let below = before.iter().rev().zip(after.iter().rev()).take_while(same).count();
+    let anywhere = |list: &[Entry]| list[..list.len() - below].iter().map(|e| e.anywhere()).collect::<Vec<_>>();
+    let (before, after) = (anywhere(before), anywhere(after));
+    let missing = |from: &[Entry], list: &[Entry]| {
+        let from: HashSet<Entry> = from.iter().copied().collect();
+        list.iter().enumerate().filter(|(_, e)| !from.contains(e)).map(|(row, _)| row).collect::<Vec<_>>()
+    };
+    let (gone, new) = (missing(&after, &before), missing(&before, &after));
+    let rows = |rows: Vec<usize>| rows.into_iter().map(|row| row + above).collect::<Vec<_>>();
+    let without = |list: &[Entry], rows: &[usize]| {
+        let mut rows = rows.iter().peekable();
+        let stays = |(row, _): &(usize, &Entry)| rows.next_if(|r| *r == row).is_none();
+        list.iter().enumerate().filter(stays).map(|(_, e)| *e).collect::<Vec<_>>()
+    };
+    let (old, now) = (without(&before, &gone), without(&after, &new));
+    let differ = |row: &usize| old[*row] != now[*row];
+    let Some((first, last)) = (0..old.len()).find(differ).zip((0..old.len()).rev().find(differ)) else {
+        return Some(Steps { gone: rows(gone), moved: None, new: rows(new) });
+    };
+    let down = (old[first + 1..=last] == now[first..last]).then_some((first, last));
+    let up = (old[first..last] == now[first + 1..=last]).then_some((last, first));
+    let better = |(from, _): &(usize, usize)| {
+        let moved = old[*from].clip();
+        (moved.is_some() && moved == clip, moved.is_some())
+    };
+    let (from, to) = down.into_iter().chain(up).max_by_key(better)?;
+    Some(Steps { gone: rows(gone), moved: Some((from + above, to + above)), new: rows(new) })
+}
+
+/// Why the list is not the same any more. It decides how the rows get to their places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Anything, also what the rows say. They are all made again.
+    Any,
+    /// What the user did to the selected clips, and wants to see.
+    Done,
+    /// This clip goes where the new ones are. Nobody may be looking there, so the list
+    /// stays where it is.
+    Arrived(i64),
 }
 
 /// The chosen clips after one more step from the last of them, up or down the list.
@@ -432,11 +502,19 @@ struct Naming {
 /// in another place. No other app knows this type.
 pub const PLACE_ONLY: &str = "io.github.antka5.clipstack.place";
 
+/// Seconds that the footer says what could not be done.
+fn passing() -> f64 {
+    #[cfg(feature = "self-test")]
+    return crate::selftest::passing();
+    #[cfg(not(feature = "self-test"))]
+    4.0
+}
+
 /// Something that has just happened, said in the footer in place of the keys.
 struct Notice {
     text: String,
-    /// The title of its button and what that does, if anything can be done about it.
-    button: Option<(&'static str, Sel)>,
+    /// The title of its button and what that does.
+    button: (&'static str, Sel),
 }
 
 /// Something that can be dragged into another app.
@@ -447,10 +525,19 @@ pub struct Ivars {
     window: Retained<KeyPanel>,
     table: Retained<HoverTable>,
     search: Retained<SearchField>,
+    /// What there is in the middle of an empty list, one thing under the other.
+    column: Retained<NSView>,
     empty: Retained<NSTextField>,
+    /// The history could be read the last time.
+    readable: Cell<bool>,
+    /// How to come back here.
+    then: Retained<NSTextField>,
     hint: Retained<NSTextField>,
+    about: Cell<About>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
+    /// Something that could not be done, over the notice for a few seconds.
+    brief: RefCell<Option<String>>,
     notice_button: OnceCell<Retained<NSButton>>,
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
@@ -500,6 +587,11 @@ pub struct Ivars {
     also_dragged: RefCell<VecDeque<Writer>>,
     /// The clip being dragged. By name and not by row: a new copy may move the rows.
     in_hand: Cell<Option<i64>>,
+    /// The clip whose place it would take now, or itself. Nothing where it cannot land.
+    landing_on: Cell<Option<i64>>,
+    /// The rows go to their places at once: the hand is already there, or a key repeats
+    /// faster than they would get there.
+    at_once: Cell<bool>,
     opening: Opening,
     /// Without the changes of the user.
     usual_size: Cell<NSSize>,
@@ -537,6 +629,7 @@ define_class!(
         #[unsafe(method(tableView:draggingSession:endedAtPoint:operation:))]
         fn drag_ended(&self, _: &NSTableView, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
             self.ivars().in_hand.set(None);
+            self.ivars().landing_on.set(None);
         }
 
         /// Only called when the row changes, or whether the mouse is on it or between it
@@ -549,7 +642,9 @@ define_class!(
             row: NSInteger,
             how: NSTableViewDropOperation,
         ) -> NSDragOperation {
-            match self.landing(row, how) {
+            let landing = self.landing(row, how);
+            self.feel(landing.map(|(id, _, to)| (id, to)));
+            match landing {
                 Some((_, gap, _)) => {
                     // The line that macOS draws is always between two clips.
                     table.setDropRow_dropOperation(gap as NSInteger, NSTableViewDropOperation::Above);
@@ -569,7 +664,7 @@ define_class!(
         ) -> bool {
             let landing = self.landing(row, how);
             if let Some((id, _, to)) = landing {
-                self.move_pinned(id, to);
+                self.at_once(true, |p| p.move_pinned(id, to));
             }
             landing.is_some()
         }
@@ -608,10 +703,7 @@ define_class!(
 
         #[unsafe(method(tableView:heightOfRow:))]
         fn height(&self, _: &NSTableView, row: NSInteger) -> f64 {
-            match self.entry(row) {
-                Some(Entry::Header(_)) => self.ivars().sizes.section(row == 0),
-                _ => self.ivars().sizes.row,
-            }
+            self.entry(row).map_or(self.ivars().sizes.row, |e| self.height_of(e, row == 0))
         }
 
         #[unsafe(method(tableView:shouldSelectRow:))]
@@ -621,7 +713,13 @@ define_class!(
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
-        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(self.rest()) }
+        fn selection_changed(&self, _: &NSNotification) {
+            // With clips chosen one by one `set_chosen` does it, also when the rows stay the same.
+            if self.ivars().chosen.borrow().is_empty() {
+                self.show_keys();
+            }
+            self.schedule_preview(self.rest());
+        }
     }
 
     unsafe impl NSWindowDelegate for Panel {
@@ -664,7 +762,7 @@ define_class!(
                     return self.choose(|ids| app().use_clips(ids, false, true));
                 }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
-                app().use_clip(id, plain, true);
+                self.use_one(id, plain);
             }
         }
 
@@ -695,7 +793,15 @@ define_class!(
         fn colors_changed(&self, _: Option<&AnyObject>) { self.recolor() }
 
         #[unsafe(method(sayResults:))]
-        fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.results()) }
+        fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.all_results()) }
+
+        /// A first copy may have come in the meantime.
+        #[unsafe(method(sayEmpty:))]
+        fn say_empty(&self, _: Option<&AnyObject>) {
+            if self.count() == 0 {
+                voice::say(|| self.all_results());
+            }
+        }
 
         #[unsafe(method(resizePreview:))]
         fn resize_preview_action(&self, _: Option<&AnyObject>) { self.resize_preview() }
@@ -755,8 +861,15 @@ define_class!(
         #[unsafe(method(copyClip:))]
         fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
 
+        #[unsafe(method(copyPlain:))]
+        fn copy_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, false)) }
+
         #[unsafe(method(copyImageText:))]
-        fn copy_image_text(&self, _: Option<&AnyObject>) { self.act(|id| app().copy_image_text(id)) }
+        fn copy_image_text(&self, _: Option<&AnyObject>) {
+            self.act(|id| {
+                self.try_with(&[id], |_| app().copy_image_text(id));
+            });
+        }
 
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.pin() }
@@ -768,7 +881,7 @@ define_class!(
         fn rename_clip(&self, _: Option<&AnyObject>) { self.act(|id| self.start_naming(id)) }
 
         #[unsafe(method(stopNaming:))]
-        fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.stop_naming(true) }
+        fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.finish_naming() }
 
         #[unsafe(method(deleteClip:))]
         fn delete_clip(&self, _: Option<&AnyObject>) { self.delete() }
@@ -793,6 +906,9 @@ define_class!(
             });
         }
 
+        #[unsafe(method(endPassing:))]
+        fn end_passing_action(&self, _: Option<&AnyObject>) { self.end_passing() }
+
         #[unsafe(method(undoLast:))]
         fn undo_last(&self, _: Option<&AnyObject>) { self.take_back() }
     }
@@ -810,11 +926,71 @@ fn is_about_search(news: &NSNotification) -> bool {
     news.object().is_some_and(|o| o.downcast::<NSSearchField>().is_ok())
 }
 
-/// The most useful keys and what they do.
-fn keys() -> String {
-    let t = tr();
-    let choose = if app().settings().paste_directly { t.key_paste } else { t.key_copy };
-    format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
+/// What the keys are about now, and so which ones are worth knowing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum About {
+    /// There are no clips, and nothing to teach.
+    Nothing,
+    /// None is selected yet.
+    List,
+    /// One, and whether it is pinned.
+    Clip(bool),
+    /// Several that go together.
+    Together,
+    /// Several that do not, and whether all of them are pinned.
+    Apart(bool),
+    /// The name being written.
+    Name,
+}
+
+impl About {
+    const ALL: [About; 8] = [
+        About::Nothing,
+        About::List,
+        About::Clip(false),
+        About::Clip(true),
+        About::Together,
+        About::Apart(false),
+        About::Apart(true),
+        About::Name,
+    ];
+
+    /// The most useful keys and what they do.
+    fn keys(self) -> String {
+        let t = tr();
+        let choose = ("↩", if app().pastes() { t.key_paste } else { t.key_copy });
+        let (in_turn, delete) = (("⌥↩", t.key_one_by_one), ("⌘⌫", t.key_delete));
+        let pin = |pinned| ("⌘P", if pinned { t.key_unpin } else { t.key_pin });
+        let keys = match self {
+            About::Nothing => vec![],
+            About::List => vec![choose, ("↑↓", t.key_choose)],
+            About::Clip(pinned) => vec![choose, ("⇧↩", t.key_plain), pin(pinned)],
+            About::Together => vec![choose, in_turn, delete],
+            About::Apart(pinned) => vec![in_turn, pin(pinned), delete],
+            About::Name => vec![("↩", t.key_save), ("⎋", t.key_cancel)],
+        };
+        keys.iter().map(|(key, what)| format!("{key} {what}")).collect::<Vec<_>>().join("    ")
+    }
+}
+
+/// The keys that do the same as an action of the panel, as they are written. Nothing for
+/// those that have none.
+pub fn keys_of(action: Sel) -> &'static str {
+    let all = [
+        (sel!(pasteClip:), "↩"),
+        (sel!(pastePlain:), "⇧↩"),
+        (sel!(copyPlain:), "⇧↩"),
+        // Also where Return copies: one command, one key.
+        (sel!(copyClip:), "⌘C"),
+        (sel!(pasteOneByOne:), "⌥↩"),
+        (sel!(editClip:), "⌘E"),
+        (sel!(pinClip:), "⌘P"),
+        (sel!(renameClip:), "⌘R"),
+        (sel!(saveClip:), "⌘S"),
+        (sel!(openSource:), "⌘O"),
+        (sel!(deleteClip:), "⌘⌫"),
+    ];
+    all.iter().find(|(a, _)| *a == action).map_or("", |(_, keys)| keys)
 }
 
 /// A translucent, rounded, floating window that never activates the app.
@@ -825,6 +1001,8 @@ pub fn glass(mtm: MainThreadMarker, window: &NSPanel, size: NSSize) -> Retained<
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window.setHasShadow(true);
+    // The app is never the active one while they are open.
+    window.setAllowsToolTipsWhenApplicationIsInactive(true);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -865,9 +1043,14 @@ impl Panel {
             window,
             table: HoverTable::new(mtm),
             search: SearchField::new(mtm, &sizes),
+            column: NSView::new(mtm),
             empty: views::label(mtm, "", 13.0, &soft),
+            readable: Cell::new(true),
+            then: views::label(mtm, "", 11.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
+            about: Cell::new(About::Nothing),
             notice: RefCell::default(),
+            brief: RefCell::default(),
             notice_button: OnceCell::new(),
             pause: OnceCell::new(),
             reset: OnceCell::new(),
@@ -897,6 +1080,8 @@ impl Panel {
             held: Cell::new(None),
             also_dragged: RefCell::default(),
             in_hand: Cell::new(None),
+            landing_on: Cell::default(),
+            at_once: Cell::new(false),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
                 mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
@@ -1032,10 +1217,14 @@ impl Panel {
         // Scroll bars that always show, as with a mouse, take some of the width.
         t.sizeLastColumnToFit();
 
-        v.empty.setAlignment(NSTextAlignment::Center);
-        v.empty.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 10.0, WIDTH - 40.0, 20.0));
-        v.empty.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
-        page.addSubview(&v.empty);
+        for line in [&v.empty, &v.then] {
+            line.setAlignment(NSTextAlignment::Center);
+            line.setAutoresizingMask(Follow::ViewWidthSizable);
+            v.column.addSubview(line);
+        }
+        v.column.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 20.0, WIDTH - 40.0, 40.0));
+        v.column.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
+        page.addSubview(&v.column);
 
         v.hint.setFrame(rect(FOOTER_LEFT, 11.0, WIDTH - BUTTONS, 15.0));
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
@@ -1077,15 +1266,17 @@ impl Panel {
         // The narrowest that shows every filter, and the footer whatever it says.
         let t = tr();
         let left = (t.still_to_paste)(100);
-        let texts = [&keys(), t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
-        let footer = texts.map(|s| {
+        let texts = [t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
+        let (troubles, keys) = (Trouble::ALL.map(Trouble::text), About::ALL.map(About::keys));
+        let texts = texts.into_iter().chain(troubles.iter().chain(&keys).map(String::as_str));
+        let footer = texts.chain([t.copy_refused]).map(|s| {
             v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
+        let undo = self.show_notice(t.did_delete, (t.undo, sel!(undoLast:)));
         self.end_notice();
-        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
+        let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.section(true) + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
@@ -1206,6 +1397,10 @@ impl Panel {
         }
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        // The keyboard is in the search, and nothing would read the middle of the list.
+        if voice::on() && self.count() == 0 {
+            self.soon(sel!(sayEmpty:), voice::PAUSE);
+        }
     }
 
     /// The colors of the Mac, or how strong it wants them, have changed. What is on show
@@ -1214,7 +1409,7 @@ impl Panel {
         let v = self.ivars();
         v.chips.borrow().iter().for_each(|b| b.recolor());
         self.icon_buttons().for_each(|b| b.recolor());
-        v.hint.setTextColor(Some(&views::soft_text()));
+        self.update_footer();
         v.empty.setTextColor(Some(&views::soft_text()));
         for row in 0..v.table.numberOfRows() {
             // Only those on show: the others are made when they appear.
@@ -1270,7 +1465,8 @@ impl Panel {
 
     // MARK: Contents
 
-    fn load(&self) {
+    /// Gives what was in the list before.
+    fn load(&self) -> Vec<Entry> {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
         // Every change of the text comes here, whatever made it.
@@ -1280,20 +1476,24 @@ impl Panel {
             v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
         }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
+        let mut readable = true;
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
+            readable = false;
             Vec::new()
         });
+        v.readable.set(readable);
         let deleted = app().deleted();
         rows.retain(|r| !deleted.contains(&r.id));
-        *v.entries.borrow_mut() = sections(&rows, system::now());
         *v.words.borrow_mut() = query.terms;
+        v.entries.replace(sections(&rows, system::now()))
     }
 
     fn refill(&self) {
         self.load();
         self.ivars().table.reloadData();
         self.update_empty();
+        self.show_keys();
     }
 
     /// Lists what is wanted now, from the top.
@@ -1305,26 +1505,40 @@ impl Panel {
         let v = self.ivars();
         v.found.set(!v.search.stringValue().is_empty());
         if voice::on() {
+            self.forget_opening();
             self.soon(sel!(sayResults:), voice::PAUSE);
         }
     }
 
+    /// Reads the history again, for whatever reason.
+    pub fn reload(&self) {
+        self.change(Change::Any);
+    }
+
     /// Reads the history again, keeping the selection where it was, if any. While a
     /// name is being written it waits: the field is in one of the rows.
-    pub fn reload(&self) {
+    pub fn change(&self, why: Change) {
         let v = self.ivars();
         if v.naming.borrow().is_some() {
             return;
         }
         let (row, id, chosen) = (v.table.selectedRow(), self.selected(), v.chosen.take());
         let found = v.found.get();
-        self.refill();
+        self.catch_up();
+        let before = self.load();
         if !chosen.is_empty() {
             let clips: HashSet<i64> = v.entries.borrow().iter().filter_map(Entry::clip).collect();
             let left: Vec<i64> = chosen.iter().copied().filter(|id| clips.contains(id)).collect();
             // With all of several gone, nothing is selected.
             if !left.is_empty() || chosen.len() > 1 {
+                // One alone is as good as selected, and has to be seen too.
+                let one = if let [id] = left[..] { Some(id) } else { None };
+                let row = one.and_then(|id| self.row_of(id));
+                self.move_rows(before, why, one, row.as_slice());
                 self.set_chosen(left);
+                if let Some(row) = row.filter(|_| why == Change::Done) {
+                    self.bring_in_sight(row);
+                }
                 return self.schedule_preview(0.0);
             }
         }
@@ -1333,13 +1547,186 @@ impl Panel {
             let len = v.entries.borrow().len() as NSInteger;
             (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.can_select(*r))
         };
-        match id.and_then(|id| self.row_of(id).or_else(near)) {
-            Some(r) => {
-                self.select(r);
-                v.found.set(found);
-            }
-            None => self.schedule_preview(0.0),
+        let next = id.and_then(|id| self.row_of(id).or_else(near));
+        self.move_rows(before, why, id, next.as_slice());
+        let Some(row) = next else {
+            self.show_keys();
+            return self.schedule_preview(0.0);
+        };
+        if why == Change::Done {
+            self.show_row(row)
+        } else {
+            self.mark(row)
         }
+        // The same clip may be pinned now, and another one the first.
+        self.show_keys();
+        v.found.set(found);
+        // It is the same clip, but there may be something else to say about it.
+        let about_it = match why {
+            Change::Any => false,
+            Change::Done => true,
+            Change::Arrived(new) => id == Some(new),
+        };
+        if about_it && self.selected() == id {
+            self.schedule_preview(0.0);
+        }
+    }
+
+    /// Has the table put its rows in their places, if it has not yet, before they change. It
+    /// does so only when it draws them, and what has no place yet does not move from there.
+    fn catch_up(&self) {
+        self.ivars().table.layoutSubtreeIfNeeded();
+    }
+
+    fn height_of(&self, entry: Entry, first: bool) -> f64 {
+        match entry {
+            Entry::Header(_) => self.ivars().sizes.section(first),
+            Entry::Clip { .. } => self.ivars().sizes.row,
+        }
+    }
+
+    /// Where each row of a list begins, from its top. After the last one, how high the list
+    /// is.
+    fn places(&self, entries: &[Entry]) -> Vec<f64> {
+        let mut places = vec![0.0];
+        for (row, e) in entries.iter().enumerate() {
+            places.push(places[row] + self.height_of(*e, row == 0));
+        }
+        places
+    }
+
+    /// Runs `f`. If `on`, what it does to the list is there at once.
+    fn at_once(&self, on: bool, f: impl FnOnce(&Self)) {
+        let before = self.ivars().at_once.replace(on);
+        f(self);
+        self.ivars().at_once.set(before);
+    }
+
+    /// Seconds that something may take. The self-tests ask for them, or they would have to
+    /// wait after every key.
+    fn takes(&self, seconds: f64) -> f64 {
+        #[cfg(feature = "self-test")]
+        if !app().live() && !crate::selftest::wants_motion() {
+            return 0.0;
+        }
+        if self.ivars().at_once.get() { 0.0 } else { views::allowed(seconds) }
+    }
+
+    /// Brings the rows from where they were to where they are now. For the table, and so for
+    /// the mouse and the keys, they are there at once: only what one sees takes a while. So
+    /// it never scrolls meanwhile, or another row would be under the mouse at each moment.
+    ///
+    /// `selected` is the only clip that was, and `wanted` are the rows that the user has to
+    /// see after what they did.
+    fn move_rows(&self, mut before: Vec<Entry>, why: Change, selected: Option<i64>, wanted: &[NSInteger]) {
+        let v = self.ivars();
+        let t = &v.table;
+        self.update_empty();
+        let clip = t.enclosingScrollView().map(|s| s.contentView());
+        let Some(clip) = clip.filter(|_| why != Change::Any) else { return t.reloadData() };
+        let after = v.entries.borrow().clone();
+        let row_in = |list: &[Entry], id: i64| list.iter().position(|e| e.clip() == Some(id));
+        let (top, high) = (clip.bounds().origin.y, clip.bounds().size.height);
+        let (were, are) = (self.places(&before), self.places(&after));
+        // The first clip comes with the title above it.
+        let in_sight = |places: &[f64], row: usize| {
+            places[if row == 1 { 0 } else { row }] >= top - 0.5 && places[row + 1] <= top + high + 0.5
+        };
+        let in_part = |places: &[f64], row: usize| places[row + 1] > top && places[row] < top + high;
+        let most = (are[after.len()] - high).max(0.0);
+
+        let (mut seconds, mut scroll_to, mut mover) = (self.takes(views::MOVE), None, selected);
+        if let Change::Arrived(id) = why {
+            mover = Some(id);
+            let rows = |id: i64| row_in(&before, id).zip(row_in(&after, id));
+            let leaves = |id: i64| rows(id).is_some_and(|(b, a)| in_sight(&were, b) && !in_sight(&are, a));
+            // Whoever is aiming at a clip, or reading further down, finds it where it was.
+            let aiming = v.pointed.get().is_some() || v.in_hand.get().is_some();
+            if aiming || top > 0.5 || selected.is_some_and(leaves) {
+                let first = before.iter().enumerate().filter(|(row, _)| in_sight(&were, *row));
+                let others = first.filter_map(|(_, e)| e.clip());
+                let others = selected.into_iter().chain(others).filter(|i| *i != id).filter_map(rows);
+                // The one under the mouse comes first, also when the edge of the list cuts it.
+                let aimed = v.pointed.get().filter(|i| *i != id).and_then(rows).filter(|(b, _)| in_part(&were, *b));
+                let still = aimed.or_else(|| others.into_iter().find(|(b, _)| in_sight(&were, *b)));
+                let to = still.map(|(b, a)| top + are[a] - were[b]);
+                // With few clips there is nowhere to scroll, and all of them move.
+                scroll_to = to.filter(|to| top > 0.5 || *to <= most + 0.5).map(|to| to.clamp(0.0, most));
+            }
+            if let Some(row) = row_in(&before, id).filter(|row| !in_sight(&were, *row)) {
+                // From out of sight it comes like a new one, and does not fly over the others.
+                before[row] = Entry::Clip { id: -id, nth: 0 };
+            }
+        }
+        let steps = steps(&before, &after, mover);
+        // It may not be the selected one: of several, only one may have moved.
+        let flies = steps.as_ref().and_then(|s| {
+            let (from, to) = s.moved?;
+            let from = (0..before.len()).filter(|row| !s.gone.contains(row)).nth(from)?;
+            let to = (0..after.len()).filter(|row| !s.new.contains(row)).nth(to)?;
+            Some(in_sight(&were, from) && in_sight(&are, to))
+        });
+        let out_of_sight =
+            flies == Some(false) || wanted.iter().any(|row| why == Change::Done && !in_sight(&are, *row as usize));
+        if scroll_to.is_some() || top > most + 0.5 || out_of_sight {
+            seconds = 0.0;
+        }
+
+        match steps.filter(|_| seconds > 0.0) {
+            Some(steps) => self.play(&steps, seconds, &before, &after),
+            None => t.reloadData(),
+        }
+        if t.numberOfRows() != after.len() as NSInteger {
+            t.reloadData();
+        }
+        self.number_rows();
+        if let Change::Arrived(id) = why
+            && let Some(row) = row_in(&after, id).filter(|_| seconds > 0.0)
+        {
+            // It has a new date.
+            let (row, column) = (NSIndexSet::indexSetWithIndex(row), NSIndexSet::indexSetWithIndex(0));
+            t.reloadDataForRowIndexes_columnIndexes(&row, &column);
+        }
+        if let Some(to) = scroll_to {
+            clip.scrollToPoint(NSPoint::new(clip.bounds().origin.x, to));
+            if let Some(scroll) = t.enclosingScrollView() {
+                scroll.reflectScrolledClipView(&clip);
+            }
+        }
+    }
+
+    /// Has the table move its rows. The data are already the new ones.
+    fn play(&self, steps: &Steps, seconds: f64, before: &[Entry], after: &[Entry]) {
+        let t = &self.ivars().table;
+        let rows = |rows: &[usize]| {
+            let set = NSMutableIndexSet::new();
+            rows.iter().for_each(|r| set.addIndex(*r));
+            set
+        };
+        // The first title has less room above it than the others.
+        let title = |list: &[Entry], other: &[Entry]| {
+            let first = list.first().filter(|e| matches!(e, Entry::Header(_)))?;
+            other.iter().position(|e| e == first).filter(|row| *row > 0)
+        };
+        let resized = title(before, after).into_iter().chain(title(after, before).map(|_| 0));
+        views::animate(seconds, || {
+            t.beginUpdates();
+            if !steps.gone.is_empty() {
+                t.removeRowsAtIndexes_withAnimation(&rows(&steps.gone), NSTableViewAnimationOptions::EffectFade);
+            }
+            if let Some((from, to)) = steps.moved {
+                t.moveRowAtIndex_toIndex(from as NSInteger, to as NSInteger);
+            }
+            let effects = NSTableViewAnimationOptions::EffectFade | NSTableViewAnimationOptions::SlideDown;
+            if !steps.new.is_empty() {
+                t.insertRowsAtIndexes_withAnimation(&rows(&steps.new), effects);
+            }
+            let resized: Vec<usize> = resized.collect();
+            if !resized.is_empty() {
+                t.noteHeightOfRowsWithIndexesChanged(&rows(&resized));
+            }
+            t.endUpdates();
+        });
     }
 
     /// An image turned out to have a text in it. Only a search can list it now, and only
@@ -1352,27 +1739,74 @@ impl Panel {
         }
     }
 
-    fn update_empty(&self) {
+    pub fn update_empty(&self) {
         let v = self.ivars();
         let none = v.entries.borrow().is_empty();
+        v.column.setHidden(!none);
+        if !none {
+            return;
+        }
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
-        let text = match (none, searching) {
-            (false, _) => "",
-            (true, true) => tr().no_results,
-            (true, false) => tr().nothing_yet,
+        let paused = app().paused_text();
+        let text = if !v.readable.get() {
+            // Not the same as an empty one, which would seem to have lost everything.
+            tr().cannot_open_history
+        } else if searching {
+            tr().no_results
+        } else {
+            // While paused, a copy would not get here.
+            paused.as_deref().unwrap_or(tr().nothing_yet)
         };
         v.empty.setStringValue(&NSString::from_str(text));
-        v.empty.setHidden(!none);
+        // Another app has the shortcut when macOS refused it.
+        let begins = text == tr().nothing_yet && !app().shortcut_refused();
+        v.then.setHidden(!begins);
+        if begins {
+            let keys = system::describe(app().settings().hotkey);
+            v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
+        }
+        self.lay_empty();
+    }
+
+    /// Puts what is shown of the column in the middle of it.
+    fn lay_empty(&self) {
+        let column = &self.ivars().column;
+        let room = column.bounds().size;
+        let shown: Vec<_> = column.subviews().iter().filter(|line| !line.isHidden()).collect();
+        let high = |line: &NSView| line.intrinsicContentSize().height;
+        let all = shown.iter().map(|line| high(line) + EMPTY_GAP).sum::<f64>() - EMPTY_GAP;
+        let mut top = ((room.height + all) / 2.0).round();
+        for line in shown {
+            top -= high(&line);
+            line.setFrame(rect(0.0, top, room.width, high(&line)));
+            top -= EMPTY_GAP;
+        }
     }
 
     /// Gives the width that a notice would like.
     pub fn update_footer(&self) -> f64 {
+        self.write_footer(self.about())
+    }
+
+    fn write_footer(&self, about: About) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
-        let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
-        let hint = notice.or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
-        v.hint.setStringValue(&NSString::from_str(&hint));
+        let brief = v.brief.borrow().clone();
+        let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
+        // What is broken comes before what is only going on.
+        let fault = || app().troubles().fault().map(Trouble::text);
+        v.about.set(about);
+        let name = || (about == About::Name).then(|| about.keys());
+        let said = notice.or_else(name).or_else(fault).or_else(|| app().still_to_paste()).or(text);
+        let keys = about.keys();
+        let hint = said.as_deref().unwrap_or(&keys);
+        v.hint.setStringValue(&NSString::from_str(hint));
+        // For VoiceOver an empty one would still be something.
+        v.hint.setHidden(hint.is_empty());
+        // The keys are as gray as the others in the list. What happens stands out more.
+        let color = if hint == keys { views::small_text() } else { views::soft_text() };
+        v.hint.setTextColor(Some(&color));
         let width = self.lay_notice();
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
@@ -1385,15 +1819,83 @@ impl Panel {
         width
     }
 
+    /// With several clips it asks the history about each of them: once is enough.
+    fn about(&self) -> About {
+        if self.ivars().naming.borrow().is_some() {
+            return About::Name;
+        }
+        match self.chosen()[..] {
+            [] if self.first().is_none() => About::Nothing,
+            [] => About::List,
+            [id] => {
+                let row = self.row_of(id).map(|r| r as usize);
+                About::Clip(row.is_some_and(|r| pinned(&self.ivars().entries.borrow()).contains(&r)))
+            }
+            ref several => {
+                let sum = app().sum(several);
+                match sum.together(MAX_BYTES as u64) {
+                    Together::Text | Together::Files => About::Together,
+                    Together::Mixed | Together::TooLarge => About::Apart(sum.all_pinned()),
+                }
+            }
+        }
+    }
+
+    /// After a change of the list or of the selection, writes the keys that do something now.
+    fn show_keys(&self) {
+        let v = self.ivars();
+        let about = self.about();
+        if about != v.about.get() {
+            self.write_footer(about);
+        }
+        // The others have a number, whatever is selected.
+        let first = v.entries.borrow().iter().position(|e| e.clip().is_some());
+        let view = first.and_then(|r| v.table.viewAtColumn_row_makeIfNecessary(0, r as NSInteger, false));
+        if let Some(cell) = view.and_then(|c| c.downcast::<ClipCell>().ok()) {
+            cell.set_next(self.chosen().is_empty());
+        }
+    }
+
     /// Says something in the footer until the user does something else or the panel closes.
     /// `button` is a title and an action of this class. Gives the width it would like.
-    pub fn show_notice(&self, text: &str, button: Option<(&'static str, Sel)>) -> f64 {
+    pub fn show_notice(&self, text: &str, button: (&'static str, Sel)) -> f64 {
+        self.ivars().brief.take();
         self.ivars().notice.replace(Some(Notice { text: text.into(), button }));
         self.update_footer()
     }
 
-    pub fn end_notice(&self) {
+    /// Says for a few seconds that something was not done: there is nothing to press. A
+    /// notice with a button comes back afterwards.
+    pub fn show_passing(&self, text: &str) {
+        self.ivars().brief.replace(Some(text.into()));
+        self.update_footer();
+        self.soon(sel!(endPassing:), passing());
+    }
+
+    fn end_passing(&self) {
+        if self.ivars().brief.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    /// This is not true any more, if it is what the footer says.
+    pub fn stop_saying(&self, text: &str) {
+        if self.ivars().brief.borrow().as_deref() == Some(text) {
+            self.end_passing();
+        }
+    }
+
+    /// There is nothing left to undo. What was not done has nothing to do with it.
+    pub fn end_undo(&self) {
         if self.ivars().notice.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    pub fn end_notice(&self) {
+        let v = self.ivars();
+        let (brief, notice) = (v.brief.take(), v.notice.take());
+        if brief.is_some() || notice.is_some() {
             self.update_footer();
         }
     }
@@ -1415,7 +1917,7 @@ impl Panel {
         let Some(b) = v.notice_button.get() else { return 0.0 };
         let room = v.window.frame().size.width - BUTTONS;
         let notice = v.notice.borrow();
-        let button = notice.as_ref().and_then(|n| n.button);
+        let button = notice.as_ref().filter(|_| v.brief.borrow().is_none()).map(|n| n.button);
         b.setHidden(button.is_none());
         let text = v.hint.cell().map_or(0.0, |c| c.cellSize().width).ceil();
         let (width, all) = match button {
@@ -1500,6 +2002,7 @@ impl Panel {
                 let nth = (nth <= 9).then_some(nth as usize);
                 cell.show(width, &clip, front, nth, system::now());
                 cell.set_order(self.order(id));
+                cell.set_next(nth == Some(1) && self.chosen().is_empty());
                 cell.mark(&v.words.borrow());
                 Some(Retained::into_super(Retained::into_super(cell)))
             }
@@ -1673,6 +2176,7 @@ impl Panel {
         v.found.set(false);
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
+        self.show_keys();
         self.schedule_preview(self.rest());
     }
 
@@ -1688,13 +2192,26 @@ impl Panel {
         self.ivars().chosen.borrow().iter().position(|c| *c == id).map(|i| i + 1)
     }
 
-    /// Writes the order on the rows that are there. The others get it when they come.
+    /// Writes their place in the list, or the order, on the rows that are there. The others
+    /// get it when they come.
     fn number_rows(&self) {
         let number = RcBlock::new(|view: NonNull<NSTableRowView>, row: NSInteger| {
             // SAFETY: AppKit passes a valid view.
-            let cell = unsafe { view.as_ref() }.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
-            if let (Some(cell), Some(id)) = (cell, self.entry(row).and_then(|e| e.clip())) {
+            let view = unsafe { view.as_ref() };
+            // One that has moved may still believe that what it left is around it.
+            let selected = |row: NSInteger| row >= 0 && self.ivars().table.isRowSelected(row);
+            if view.isPreviousRowSelected() != selected(row - 1) {
+                view.setPreviousRowSelected(selected(row - 1));
+            }
+            if view.isNextRowSelected() != selected(row + 1) {
+                view.setNextRowSelected(selected(row + 1));
+            }
+            let cell = view.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
+            if let (Some(cell), Some(Entry::Clip { id, nth })) = (cell, self.entry(row)) {
+                cell.set_nth((nth <= 9).then_some(nth as usize));
                 cell.set_order(self.order(id));
+                // The first one, until another takes its place, is what Return would use.
+                cell.set_next(nth == 1 && self.chosen().is_empty());
             }
         });
         self.ivars().table.enumerateAvailableRowViewsUsingBlock(&number);
@@ -1756,13 +2273,17 @@ impl Panel {
     pub fn bring_back(&self, ids: &[i64]) {
         let v = self.ivars();
         self.forget_results();
-        self.load();
+        self.catch_up();
+        let before = self.load();
         if ids.iter().any(|id| self.row_of(*id).is_none()) {
             v.search.setStringValue(ns_string!(""));
             v.filter.set(0);
             self.mark_filter();
+            self.refill();
+        } else {
+            let rows: Vec<NSInteger> = ids.iter().filter_map(|id| self.row_of(*id)).collect();
+            self.move_rows(before, Change::Done, None, &rows);
         }
-        self.refill();
         match ids {
             [id] => {
                 if let Some(row) = self.row_of(*id) {
@@ -1785,7 +2306,26 @@ impl Panel {
         let clip = self.entry(row).and_then(|e| e.clip());
         let chosen = self.ivars().chosen.borrow();
         let together = |id: &i64| chosen.len() > 1 && chosen.contains(id);
-        self.ivars().in_hand.set(clip.filter(|id| !together(id)));
+        let clip = clip.filter(|id| !together(id));
+        self.ivars().in_hand.set(clip);
+        self.ivars().landing_on.set(clip);
+    }
+
+    /// The finger feels each new place that the clip in hand finds, going from one to
+    /// another: not when it comes back over the list, nor to where it was.
+    fn feel(&self, landing: Option<(i64, i64)>) {
+        let before = self.ivars().landing_on.replace(landing.map(|(_, to)| to));
+        if let (Some(before), Some((id, to))) = (before, landing)
+            && to != before
+            && to != id
+        {
+            app().tap();
+        }
+    }
+
+    /// The clip in hand has left the list.
+    pub fn drag_left(&self) {
+        self.ivars().landing_on.set(None);
     }
 
     /// The clip being dragged and where it goes if it is dropped there, as in `place`.
@@ -1823,18 +2363,26 @@ impl Panel {
     // MARK: Selection
 
     fn select(&self, row: NSInteger) {
+        self.mark(row);
+        self.ivars().table.scrollRowToVisible(row);
+    }
+
+    /// The same, wherever that row is.
+    fn mark(&self, row: NSInteger) {
         self.let_go();
         self.ivars().found.set(false);
-        let t = &self.ivars().table;
-        // SAFETY: selecting a row by index has no memory requirements.
         let set = NSIndexSet::indexSetWithIndex(row as usize);
-        t.selectRowIndexes_byExtendingSelection(&set, false);
-        t.scrollRowToVisible(row);
+        self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
     }
 
     /// The same, with the title above it when it is the first clip.
     fn show_row(&self, row: NSInteger) {
-        self.select(row);
+        self.mark(row);
+        self.bring_in_sight(row);
+    }
+
+    fn bring_in_sight(&self, row: NSInteger) {
+        self.ivars().table.scrollRowToVisible(row);
         if row == 1 {
             self.ivars().table.scrollRowToVisible(0);
         }
@@ -2155,6 +2703,7 @@ impl Panel {
         line.addSubview(&frame);
         v.naming.replace(Some(Naming { clip: id, field: field.clone(), frame }));
         self.write_in(&field);
+        self.show_keys();
     }
 
     /// Goes back to the list, with or without the name just written. False when
@@ -2178,18 +2727,31 @@ impl Panel {
         frame.removeFromSuperview();
         self.ignore_mouse();
         self.reload();
+        // What arrived meanwhile comes only now, and may have pushed it away.
+        if let Some(row) = self.selected().and_then(|id| self.row_of(id)) {
+            self.ivars().table.scrollRowToVisible(row);
+        }
         true
+    }
+
+    /// Keeps the name, and says the clip with it, also if a search does not find it any more.
+    pub fn finish_naming(&self) -> bool {
+        let named = self.ivars().naming.borrow().as_ref().map(|n| n.clip);
+        let done = self.stop_naming(true);
+        if let Some(id) = named {
+            voice::say(|| {
+                self.forget_results();
+                voice::describe(id).unwrap_or_else(|| self.results())
+            });
+        }
+        done
     }
 
     /// Handles a key while a name is being written. All that is not here goes to the
     /// field: no key does anything to the clip.
     fn naming_key(&self, event: &NSEvent, editor: Option<&NSTextView>) -> bool {
         match event.keyCode() {
-            36 | 76 | 48 => {
-                let done = self.stop_naming(true);
-                self.say_selected();
-                done
-            }
+            36 | 76 | 48 => self.finish_naming(),
             53 => self.stop_naming(false),
             _ if event.modifierFlags().contains(NSEventModifierFlags::Command) => {
                 let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
@@ -2252,7 +2814,7 @@ impl Panel {
         held.set(None);
         let clip = self.selected().filter(|_| before.choosing);
         if let Some(id) = clip {
-            app().use_clip(id, false, true);
+            self.use_one(id, false);
         }
         clip.is_some()
     }
@@ -2342,8 +2904,8 @@ impl Panel {
             self.end_notice();
         }
         match code {
-            126 if command && option => self.nudge(-1),
-            125 if command && option => self.nudge(1),
+            126 if command && option => self.at_once(event.isARepeat(), |p| p.nudge(-1)),
+            125 if command && option => self.at_once(event.isARepeat(), |p| p.nudge(1)),
             126 if command => {
                 self.select_first();
                 self.say_selected();
@@ -2384,7 +2946,7 @@ impl Panel {
                 }
             }
             51 if command => self.delete(),
-            _ if undo => self.undo(),
+            _ if undo => self.at_once(event.isARepeat(), Self::undo),
             _ if command || control => {
                 let done = self.shortcut(&letter(event), command, editor.as_deref());
                 // Control-N and Control-P move too.
@@ -2448,7 +3010,7 @@ impl Panel {
                         _ => None,
                     });
                     if let Some(id) = found {
-                        app().use_clip(id, false, true);
+                        self.use_one(id, false);
                     }
                 }
                 _ => return false,
@@ -2474,12 +3036,22 @@ impl Panel {
         if chosen.is_empty() {
             chosen.extend(self.first());
         }
-        if !chosen.is_empty() && !f(&chosen) {
+        if !chosen.is_empty() {
+            self.try_with(&chosen, f);
+        }
+    }
+
+    /// The same as Return, for the other ways to choose a clip.
+    fn use_one(&self, id: i64, plain: bool) {
+        self.try_with(&[id], |ids| app().use_clips(ids, plain, true));
+    }
+
+    /// Nothing that was asked fails in silence. `f` returns whether it worked.
+    fn try_with(&self, ids: &[i64], f: impl FnOnce(&[i64]) -> bool) {
+        if !f(ids) {
             // It says why, but maybe it was not there yet.
             self.update_preview();
-            if app().live() {
-                NSBeep();
-            }
+            app().beep();
         }
     }
 
@@ -2587,7 +3159,7 @@ impl Panel {
         }
     }
 
-    fn add_action(&self, menu: &NSMenu, title: &str, action: Sel) {
+    fn add_action(&self, menu: &NSMenu, title: &str, symbol: &str, action: Sel) {
         // SAFETY: every action passed here exists on this class.
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -2599,70 +3171,76 @@ impl Panel {
         };
         // SAFETY: the menu belongs to the table, which this object outlives.
         unsafe { item.setTarget(Some(self)) };
+        views::set_symbol(&item, symbol);
+        views::set_keys(&item, keys_of(action));
         menu.addItem(&item);
     }
 
+    fn add_pin(&self, menu: &NSMenu, pinned: bool) {
+        let (title, symbol) = if pinned { (tr().unpin, "pin.slash") } else { (tr().pin, "pin") };
+        self.add_action(menu, title, symbol, sel!(pinClip:));
+    }
+
     fn add_actions_to_several(&self, menu: &NSMenu, chosen: &[i64]) {
-        let add = |title: &str, action| self.add_action(menu, title, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
         let sum = app().sum(chosen);
         if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
-            if app().settings().paste_directly {
-                add(tr().paste, sel!(pasteClip:));
+            if app().pastes() {
+                add(tr().paste, "doc.on.clipboard", sel!(pasteClip:));
             }
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
         }
-        add(tr().one_by_one, sel!(pasteOneByOne:));
+        add(tr().one_by_one, "list.number", sel!(pasteOneByOne:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(if sum.all_pinned() { tr().unpin } else { tr().pin }, sel!(pinClip:));
+        self.add_pin(menu, sum.all_pinned());
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(&(tr().delete_clips)(chosen.len() as u64), sel!(deleteClip:));
+        add(&(tr().delete_clips)(chosen.len() as u64), "trash", sel!(deleteClip:));
     }
 
     /// Everything that can be done with a clip. VoiceOver offers it too, on its row.
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
-        let add = |title: &str, action| self.add_action(menu, title, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
         let formatted = app().has_format(&clip);
-        if app().settings().paste_directly {
-            add(tr().paste, sel!(pasteClip:));
+        if app().pastes() {
+            add(tr().paste, "doc.on.clipboard", sel!(pasteClip:));
             if formatted {
-                add(tr().paste_plain, sel!(pastePlain:));
+                add(tr().paste_plain, "doc.plaintext", sel!(pastePlain:));
             }
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
         } else {
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
             if formatted {
-                // Only copies while pasting is off.
-                add(tr().copy_plain, sel!(pastePlain:));
+                add(tr().copy_plain, "doc.plaintext", sel!(copyPlain:));
             }
         }
         if app().can_edit(&clip) {
-            add(tr().edit, sel!(editClip:));
+            add(tr().edit, "square.and.pencil", sel!(editClip:));
         }
         if clip.kind == Kind::Image && app().store().has_image_text(id).unwrap_or(false) {
-            add(tr().copy_text, sel!(copyImageText:));
+            add(tr().copy_text, "text.viewfinder", sel!(copyImageText:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));
-        add(tr().rename, sel!(renameClip:));
+        self.add_pin(menu, clip.pinned);
+        add(tr().rename, "pencil", sel!(renameClip:));
         if clip.kind == Kind::Image {
-            add(tr().save_image, sel!(saveClip:));
+            add(tr().save_image, "square.and.arrow.down", sel!(saveClip:));
         }
         if app().source_of(id).is_some() {
-            add(tr().open_page, sel!(openSource:));
+            add(tr().open_page, "safari", sel!(openSource:));
         }
         if app().can_share(&clip) {
-            add(tr().share, sel!(shareClip:));
+            add(tr().share, "square.and.arrow.up", sel!(shareClip:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         if let (Some(id), Some(name)) = (&clip.app_id, &clip.app_name)
             && !app().ignores(id)
         {
-            add(&(tr().never_save_from)(name), sel!(ignoreApp:));
+            add(&(tr().never_save_from)(name), "hand.raised", sel!(ignoreApp:));
             // Away from the most used one, which is always alone at the end.
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         }
-        add(tr().delete, sel!(deleteClip:));
+        add(tr().delete, "trash", sel!(deleteClip:));
     }
 
     // MARK: VoiceOver
@@ -2678,6 +3256,13 @@ impl Panel {
             Some(clip) => format!("{count}. {clip}"),
             None => count,
         }
+    }
+
+    /// The same, with all that an empty panel shows.
+    fn all_results(&self) -> String {
+        let then = &self.ivars().then;
+        let more = (self.count() == 0 && !then.isHidden()).then(|| then.stringValue().to_string());
+        [Some(self.results()), more].into_iter().flatten().collect::<Vec<_>>().join(". ")
     }
 
     /// After a key has moved the selection. What the mouse points at says nothing.
@@ -2707,8 +3292,17 @@ impl Panel {
         });
     }
 
+    /// The empty panel is still to be read, and something else has been said.
+    pub fn forget_opening(&self) {
+        // SAFETY: cancels only a request made by this object.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayEmpty:), None);
+        }
+    }
+
     /// The results of the last search are still to be read, and no longer matter.
-    fn forget_results(&self) {
+    pub fn forget_results(&self) {
+        self.forget_opening();
         // SAFETY: cancels only a request made by this object.
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayResults:), None);
@@ -2721,7 +3315,8 @@ impl Panel {
         self.selected().and_then(voice::describe).unwrap_or_else(|| self.results())
     }
 
-    /// The menu of a clip, for the row where VoiceOver is.
+    /// The menu of a clip, for the row where VoiceOver is. It is about that clip also when
+    /// it is one of several chosen: ⌃↩ has the menu of them all.
     pub fn spoken_actions(&self, id: i64) -> Retained<NSArray<NSAccessibilityCustomAction>> {
         let menu = NSMenu::new(self.mtm());
         self.add_actions(&menu, id);
@@ -2750,6 +3345,9 @@ impl Panel {
     /// Selects a clip and does something with it, but only after VoiceOver has got
     /// its answer: it would wait for as long as a window stays open.
     fn run(&self, id: i64, action: Sel) -> bool {
+        // Until then the list stands still. It may also bring clips that were waiting, and
+        // move the row.
+        self.stop_naming(true);
         let Some(row) = self.row_of(id) else { return false };
         self.select(row);
         self.soon(action, 0.0);
@@ -2784,8 +3382,13 @@ impl Panel {
         let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();
+        // The first one comes by itself, while one is reading the list.
+        let fades = if open.is_none() { self.takes(views::APPEAR) } else { 0.0 };
         let preview = open.unwrap_or_else(|| {
             let p = Rc::new(Preview::new(self));
+            if fades > 0.0 {
+                p.window().setAlphaValue(0.0);
+            }
             // SAFETY: a plain child window, detached before either one goes away.
             unsafe { v.window.addChildWindow_ordered(p.window(), NSWindowOrderingMode::Above) };
             v.preview.replace(Some(p.clone()));
@@ -2794,6 +3397,9 @@ impl Panel {
         let large = self.selected().is_some_and(|id| self.points_at(id));
         if preview.show(&subject, self, &v.window, v.preview_left.get(), large) {
             self.soon(sel!(growPreview:), GROWN_AFTER);
+        }
+        if fades > 0.0 {
+            preview.appear(fades);
         }
     }
 
@@ -3006,6 +3612,44 @@ mod tests {
             ]
         );
         assert!(sections(&[], now).is_empty());
+    }
+
+    #[test]
+    fn a_list_turns_into_another() {
+        let title = |s| Entry::Header(s);
+        let clip = |id| Entry::Clip { id, nth: 0 };
+        let (pinned, today) = (title(Section::Pinned), title(Section::Today));
+        let some = |gone: &[usize], moved, new: &[usize]| Some(Steps { gone: gone.into(), moved, new: new.into() });
+        let list = [pinned, clip(1), clip(2), today, clip(3), clip(4)];
+        assert_eq!(steps(&list, &list, None), some(&[], None, &[]));
+        // Another place among the first nine is not another line.
+        assert_eq!(
+            steps(&[Entry::Clip { id: 1, nth: 2 }], &[Entry::Clip { id: 1, nth: 1 }], None),
+            some(&[], None, &[])
+        );
+        // Deleted and brought back, one or several, with their title.
+        let fewer = [pinned, clip(1), today, clip(4)];
+        assert_eq!(steps(&list, &fewer, None), some(&[2, 4], None, &[]));
+        assert_eq!(steps(&fewer, &list, None), some(&[], None, &[2, 4]));
+        assert_eq!(steps(&list, &list[3..], None), some(&[0, 1, 2], None, &[]));
+        assert_eq!(steps(&list, &[], None), some(&[0, 1, 2, 3, 4, 5], None, &[]));
+        // Pinned, also when it is the first one.
+        let more = [pinned, clip(1), clip(2), clip(4), today, clip(3)];
+        assert_eq!(steps(&list, &more, Some(4)), some(&[], Some((5, 3)), &[]));
+        assert_eq!(steps(&more, &list, Some(4)), some(&[], Some((3, 5)), &[]));
+        let none = [today, clip(1), clip(2), clip(3)];
+        let one = [pinned, clip(2), today, clip(1), clip(3)];
+        assert_eq!(steps(&none, &one, Some(2)), some(&[], Some((2, 0)), &[0]));
+        assert_eq!(steps(&one, &none, Some(2)), some(&[0], Some((0, 2)), &[]));
+        // Of two that change places, the one in hand moves. Never a title.
+        let swapped = [pinned, clip(2), clip(1), today, clip(3), clip(4)];
+        assert_eq!(steps(&list, &swapped, Some(1)), some(&[], Some((1, 2)), &[]));
+        assert_eq!(steps(&list, &swapped, Some(2)), some(&[], Some((2, 1)), &[]));
+        let (above, under) = ([clip(1), today, clip(2)], [today, clip(1), clip(2)]);
+        assert_eq!(steps(&above, &under, None), some(&[], Some((0, 1)), &[]));
+        assert_eq!(steps(&under, &above, None), some(&[], Some((1, 0)), &[]));
+        // Two in new places are too many to follow.
+        assert_eq!(steps(&list, &[pinned, clip(2), clip(1), today, clip(4), clip(3)], None), None);
     }
 
     #[test]

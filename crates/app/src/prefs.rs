@@ -1,6 +1,6 @@
 //! The settings window. Like the panel, it exists only while it is open.
 
-use crate::app::{app, ask_for_notifications};
+use crate::app::app;
 use crate::login;
 use crate::panel::{MARGIN, RADIUS, WIDTH};
 use crate::settings_file;
@@ -20,7 +20,7 @@ use objc2_app_kit::{
     NSAlert, NSAppearanceCustomization, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle,
     NSBezierPath, NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn,
     NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSGridCellPlacement, NSGridRowAlignment,
-    NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
+    NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSModalResponseOK,
     NSObjectNSKeyValueBindingCreation, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabView,
     NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView,
     NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView,
@@ -295,6 +295,7 @@ impl Recorder {
         app().set_hotkey_enabled(true);
         self.describe();
         self.paint();
+        app().shortcut_changed();
     }
 
     fn record(&self, event: &NSEvent) -> bool {
@@ -336,6 +337,8 @@ pub struct Ivars {
     window: Retained<NSWindow>,
     ignored: Retained<NSTableView>,
     usage: Retained<NSTextField>,
+    /// Under the shortcut, for as long as another app has it.
+    taken: Retained<NSTextField>,
     places: OnceCell<Retained<NSPopUpButton>>,
     /// Where the panel was left, to go back to it after trying the other places.
     spot: Cell<Option<(u32, u32)>>,
@@ -347,6 +350,9 @@ pub struct Ivars {
     paste_status: Retained<NSStackView>,
     /// Which sound to play, enabled only when there is one to play.
     sounds: OnceCell<Retained<NSPopUpButton>>,
+    notify: OnceCell<Retained<NSButton>>,
+    /// Note and button, shown when macOS does not allow notifications.
+    not_notified: OnceCell<Retained<NSStackView>>,
     /// A piece of the panel, to see how it will look.
     sample: Retained<NSVisualEffectView>,
     sample_height: Retained<NSLayoutConstraint>,
@@ -391,9 +397,13 @@ define_class!(
             app().settings_closed();
         }
 
-        /// Back from System Settings: the permission may have changed.
+        /// Back from System Settings: the permissions may have changed.
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self, _: &NSNotification) { self.refresh() }
+        fn became_key(&self, _: &NSNotification) {
+            app().ask_to_notify();
+            self.refresh();
+            app().say_settings_soon();
+        }
     }
 
     unsafe impl NSTableViewDataSource for Prefs {
@@ -421,6 +431,13 @@ define_class!(
         fn allow_paste(&self, _: Option<&AnyObject>) {
             app().request_paste();
             self.refresh();
+        }
+
+        #[unsafe(method(allowNotifications:))]
+        fn allow_notifications(&self, _: Option<&AnyObject>) {
+            if app().live() {
+                system::open_notification_settings();
+            }
         }
 
         #[unsafe(method(resetPanel:))]
@@ -489,6 +506,7 @@ impl Prefs {
             sample_height,
             ignored: NSTableView::new(mtm),
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
+            taken: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             places: OnceCell::new(),
             spot: Cell::default(),
             reset: OnceCell::new(),
@@ -497,6 +515,8 @@ impl Prefs {
             hint: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             paste_status: NSStackView::new(mtm),
             sounds: OnceCell::new(),
+            notify: OnceCell::new(),
+            not_notified: OnceCell::new(),
             apps: RefCell::default(),
             remove: OnceCell::new(),
             _tabs: OnceCell::new(),
@@ -512,13 +532,15 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
-    /// Chooses the page about the app, the last one. The settings do not open there the
-    /// next time: whoever asked for it was not looking for them.
-    pub fn turn_to_about(&self) {
+    /// Chooses a page by its name, wherever it is among the others. The settings do not
+    /// open there the next time: whoever asked for it was not looking for them.
+    pub fn turn_to(&self, page: &str) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let page = app().settings_page().get();
-        tabs.setSelectedTabViewItemIndex(tabs.tabViewItems().len() as NSInteger - 1);
-        app().settings_page().set(page);
+        let name = NSString::from_str(page);
+        let Some(index) = tabs.tabViewItems().iter().position(|t| t.label() == name) else { return };
+        let last = app().settings_page().get();
+        tabs.setSelectedTabViewItemIndex(index as NSInteger);
+        app().settings_page().set(last);
     }
 
     /// Before the window closes. The title follows the pages, and would keep them.
@@ -567,8 +589,14 @@ impl Prefs {
         if let Some(sounds) = v.sounds.get() {
             sounds.setEnabled(s.sound);
         }
+        if let (Some(notify), Some(note)) = (v.notify.get(), v.not_notified.get()) {
+            // On, it would promise what macOS does not let through.
+            let refused = app().refuses_to_notify();
+            notify.setState(if s.notify && !refused { NSControlStateValueOn } else { NSControlStateValueOff });
+            note.setHidden(!(s.notify && refused));
+        }
         self.show_sample();
-        self.fit(0);
+        self.show_refusal();
         self.fit(1);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
@@ -582,7 +610,22 @@ impl Prefs {
         }
     }
 
-    /// Some pages change height: the first one when it has a permission to
+    /// Whether somebody is changing something here.
+    pub fn is_in_use(&self) -> bool {
+        #[cfg(feature = "self-test")]
+        if crate::selftest::settings_in_use() {
+            return true;
+        }
+        self.ivars().window.isKeyWindow()
+    }
+
+    /// Whether another app has the shortcut.
+    pub fn show_refusal(&self) {
+        self.ivars().taken.setHidden(!app().shortcut_refused());
+        self.fit(0);
+    }
+
+    /// Some pages change height: the first one when it has something to
     /// explain, the second one with the lines of its sample.
     fn fit(&self, page: usize) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
@@ -706,6 +749,10 @@ impl Prefs {
         let language = self.popup(Field::Language, &names, strings::choice().map_or(0, |l| l as usize + 1));
         let recorder = Recorder::new(mtm);
         let v = self.ivars();
+        v.taken.setStringValue(&NSString::from_str(tr().shortcut_taken));
+        style_note(&v.taken);
+        v.taken.setHidden(true);
+        let shortcut = self.column(&[&recorder, &v.taken]);
         let places = self.popup(
             Field::Position,
             &[tr().at_pointer.into(), tr().under_icon.into(), tr().in_the_middle.into()],
@@ -733,7 +780,8 @@ impl Prefs {
 
         let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
         let sound = self.checkbox(Field::Sound, tr().play_sound, s.sound);
-        let which = self.sound_menu(sounds::position(&s.sound_name));
+        let names: Vec<String> = sounds::ALL.iter().map(|s| s.name().to_string()).collect();
+        let which = self.popup(Field::SoundName, &names, sounds::position(&s.sound_name));
         which.setAccessibilityLabel(Some(&NSString::from_str(tr().play_sound)));
         let sounding = NSStackView::new(mtm);
         sounding.setAlignment(NSLayoutAttribute::FirstBaseline);
@@ -741,13 +789,20 @@ impl Prefs {
         sounding.addArrangedSubview(&which);
         let _ = v.sounds.set(which);
         let notify = self.checkbox(Field::Notify, tr().notify, s.notify);
+        let allow = self.button(tr().allow, sel!(allowNotifications:));
+        allow.setControlSize(NSControlSize::Small);
+        allow.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        let refused = self.column(&[&self.note(tr().may_not_notify), &allow]);
+        let notifying = self.column(&[&notify, &refused]);
+        let _ = v.notify.set(notify);
+        let _ = v.not_notified.set(refused);
         let login = self.checkbox(Field::Login, tr().open_at_login, login::is_on());
         let file = NSStackView::new(mtm);
         file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
         file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
         let page = self.page(&[
-            &[(tr().shortcut, &recorder), (tr().open, &position)],
-            &[(tr().on_selection, &pasting), (tr().on_copy, &flash), ("", &sounding), ("", &notify)],
+            &[(tr().shortcut, &shortcut), (tr().open, &position)],
+            &[(tr().on_selection, &pasting), (tr().on_copy, &flash), ("", &sounding), ("", &notifying)],
             &[(tr().startup, &login), (tr().language, &language), (tr().settings_file, &file)],
         ]);
         same_width(&[&recorder, &places, &language]);
@@ -999,25 +1054,6 @@ impl Prefs {
         p
     }
 
-    /// Titles take a place in the menu too, so each sound carries its own position as a tag.
-    fn sound_menu(&self, selected: usize) -> Retained<NSPopUpButton> {
-        let names: Vec<String> = sounds::ALL.iter().map(|s| s.name().to_string()).collect();
-        let p = self.popup(Field::SoundName, &names, selected);
-        for i in 0..p.numberOfItems() {
-            if let Some(item) = p.itemAtIndex(i) {
-                item.setTag(i);
-            }
-        }
-        if let Some(menu) = p.menu() {
-            // From the last, or each title would move the places of the next ones.
-            for (at, title) in sounds::titles().rev() {
-                let title = NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(title), self.mtm());
-                menu.insertItem_atIndex(&title, at as NSInteger);
-            }
-        }
-        p
-    }
-
     // MARK: Changes
 
     fn change(&self, sender: &AnyObject) {
@@ -1041,16 +1077,10 @@ impl Prefs {
             Field::Flash => s.flash_icon = on,
             Field::Sound => s.sound = on,
             Field::SoundName => {
-                let tag = sender.downcast_ref::<NSPopUpButton>().map_or(0, |p| p.selectedTag());
-                let Some(sound) = sounds::ALL.get(tag as usize) else { return };
+                let Some(sound) = sounds::ALL.get(index) else { return };
                 s.sound_name = sound.id.into();
             }
-            Field::Notify => {
-                s.notify = on;
-                if on {
-                    ask_for_notifications();
-                }
-            }
+            Field::Notify => s.notify = on,
             Field::Login => return self.set_login(on, control),
             Field::Theme => s.look.theme = Theme::ALL[index.min(Theme::ALL.len() - 1)],
             Field::Tint => s.look.tint = Tint::ALL[index.min(Tint::ALL.len() - 1)],
@@ -1069,6 +1099,9 @@ impl Prefs {
         app().apply(s);
         if heard {
             app().play_sound();
+        }
+        if matches!(field, Field::Notify) {
+            app().ask_to_notify();
         }
         self.refresh();
     }
@@ -1177,6 +1210,23 @@ impl Prefs {
         self.ivars().reset.get().filter(|b| !b.isHidden()).cloned()
     }
 
+    /// As a click on its box, which macOS then answers.
+    #[cfg(feature = "self-test")]
+    pub fn click_notify(&self) {
+        if let Some(notify) = self.ivars().notify.get() {
+            // SAFETY: a click with no sender is allowed.
+            unsafe { notify.performClick(None) };
+        }
+    }
+
+    /// Whether the box is on, and what macOS has to say about it.
+    #[cfg(feature = "self-test")]
+    pub fn notifying(&self) -> (bool, bool) {
+        let v = self.ivars();
+        let on = v.notify.get().is_some_and(|b| b.state() == NSControlStateValueOn);
+        (on, v.not_notified.get().is_some_and(|n| !n.isHidden()))
+    }
+
     #[cfg(feature = "self-test")]
     pub fn click_sound(&self, on: bool) {
         let sound = self.checkbox(Field::Sound, "", !on);
@@ -1188,9 +1238,15 @@ impl Prefs {
     #[cfg(feature = "self-test")]
     pub fn choose_sound(&self, index: usize) {
         if let Some(menu) = self.ivars().sounds.get() {
-            menu.selectItemWithTag(index as NSInteger);
+            menu.selectItemAtIndex(index as NSInteger);
             self.change(menu);
         }
+    }
+
+    /// What the menu says.
+    #[cfg(feature = "self-test")]
+    pub fn chosen_sound(&self) -> Option<String> {
+        self.ivars().sounds.get()?.titleOfSelectedItem().map(|t| t.to_string())
     }
 
     #[cfg(feature = "self-test")]

@@ -19,6 +19,7 @@ mod share;
 mod sounds;
 mod strings;
 mod system;
+mod trouble;
 mod uninstall;
 mod update;
 mod update_window;
