@@ -6529,6 +6529,23 @@ fn clearing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let done = wait(mtm, &|| !app().store().is_clearing());
     check!("then it is tried again", done && !warns() && on_disk() == 1);
 
+    // Quitting waits for clips that were deleted. A small one before a large one is where
+    // it once waited for ever.
+    fill(1, 9_000_000);
+    fill(1, 10);
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    (0..2).for_each(|_| press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command));
+    let two = app().deleted().len() == 2;
+    let start = std::time::Instant::now();
+    app().finish_deleting();
+    app().finish_erasing();
+    let took = start.elapsed().as_secs_f64();
+    let done = two && on_disk() == 1 && titles("") == ["fissato"];
+    check!(format!("quitting erases a small clip and a large one ({took:.1} s)"), done && took < 5.0);
+    app().close_panel();
+
     // A lower limit.
     fill(1500, 5000);
     app().apply(Settings { max_mb: 1, ..app().settings() });

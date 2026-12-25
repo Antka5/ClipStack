@@ -71,6 +71,9 @@ const ERASE_FOR: Duration = Duration::from_millis(50);
 const ERASE_PAUSE: f64 = 0.02;
 /// How long quitting waits for a history that is being cleared. The next launch goes on.
 const ERASE_LAST: Duration = Duration::from_secs(5);
+/// The same for clips that were deleted, which would come back. Far more than they take:
+/// quitting must end also when something that nobody thought of goes wrong.
+const DELETE_LAST: Duration = Duration::from_secs(30);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// The most apps that may keep us waiting for a copy at the same time.
 const MOST_WAITING: usize = 4;
@@ -1804,14 +1807,18 @@ impl App {
         }
     }
 
-    /// Nobody will be there later. What is deleted would come back, so it is waited for.
-    fn finish_erasing(&self) {
+    /// Nobody will be there later. What is deleted would come back, so it is waited for, but
+    /// not when a step fails or erases nothing.
+    pub fn finish_erasing(&self) {
         // The limits can wait.
         self.ivars().purging.set(false);
         let start = Instant::now();
-        while self.erase_for(Duration::ZERO)
-            && (!self.ivars().to_erase.borrow().is_empty() || start.elapsed() < ERASE_LAST)
-        {}
+        while self.erase_for(Duration::ZERO) {
+            let deleted = !self.ivars().to_erase.borrow().is_empty();
+            if start.elapsed() >= if deleted { DELETE_LAST } else { ERASE_LAST } {
+                break;
+            }
+        }
     }
 
     /// One step at least. Returns whether there is more. What cannot be erased stays out of

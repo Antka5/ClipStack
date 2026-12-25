@@ -1370,6 +1370,96 @@ fn erase_watching_the_log(s: &Store, dir: &Path, ids: &[i64]) {
 }
 
 #[test]
+fn a_large_clip_and_a_small_one_are_deleted_together() {
+    let mut s = Store::in_memory().unwrap();
+    for small_first in [true, false] {
+        let mut ids = [text(&mut s, "dodici byte.", 1), pictures(&mut s, &[9_000_000], 2)];
+        if !small_first {
+            ids.reverse();
+        }
+        let mut left = &ids[..];
+        for _ in 0..10 {
+            left = &left[s.erase_some(left).unwrap()..];
+        }
+        assert!(left.is_empty(), "{left:?} of {ids:?} are still there");
+        assert_eq!(s.usage().unwrap(), (0, 0));
+    }
+}
+
+#[test]
+fn a_step_that_erases_nothing_is_an_error() {
+    let dir = TempDir::new("stuck");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    pictures(&mut s, &[9_000_000], 1);
+    text(&mut s, "uno", 2);
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("CREATE TRIGGER t BEFORE DELETE ON clips BEGIN SELECT RAISE(IGNORE); END").unwrap();
+    s.start_clearing().unwrap();
+    // Whoever waits for the last step would wait for ever.
+    assert!((0..20).any(|_| s.clear_some().is_err()));
+    assert!((0..20).any(|_| s.clear_some().is_err()));
+    other.execute_batch("DROP TRIGGER t").unwrap();
+    while s.clear_some().unwrap() {}
+    assert_eq!((s.usage().unwrap().0, s.is_clearing()), (0, false));
+}
+
+/// Changes one bit of the number that says which clips are cleared.
+fn change_the_header(path: &Path) {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+    let mut byte = [0];
+    file.read_exact_at(&mut byte, 70).unwrap();
+    file.write_all_at(&[byte[0] ^ 0x02], 70).unwrap();
+}
+
+#[test]
+fn a_wrong_number_in_the_header_erases_nothing() {
+    let dir = TempDir::new("header");
+    let path = dir.0.join("history.sqlite");
+    filled(&path);
+    change_the_header(&path);
+    let whole = |s: &Store| assert_eq!((s.is_clearing(), ids(s, "").len() as i64), (false, CLIPS));
+    let s = Store::open(&path).unwrap();
+    whole(&s);
+    assert!(!s.clear_some().unwrap());
+    drop(s);
+    // Also when it is something else that is damaged, and all is copied.
+    change_the_header(&path);
+    ruin(&path, [root(&path, "texts")]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert!(found.clips == 300 && found.kept.is_none());
+    whole(&s);
+
+    // It may be the real one that has changed. Then nobody knows which ones were cleared.
+    s.start_clearing().unwrap();
+    drop(s);
+    change_the_header(&path);
+    let s = Store::open(&path).unwrap();
+    whole(&s);
+    s.start_clearing().unwrap();
+    drop(s);
+    change_the_header(&path);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert_eq!(ids(&s, ""), [9, 4]);
+    assert!(found.kept.is_some(), "not even the file says for certain what was cleared");
+}
+
+#[test]
+fn a_clip_half_erased_does_not_come_back_with_a_recovery() {
+    let dir = TempDir::new("rescue-half");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let large = pictures(&mut s, &[3_000_000; 5], 1);
+    let small = text(&mut s, "resta", 2);
+    assert_eq!(s.erase_some(&[large]).unwrap(), 0);
+    drop(s);
+    ruin(&path, [root(&path, "clips")]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert_eq!((ids(&s, ""), found.clips, s.usage().unwrap()), (vec![small], 1, (1, 5)));
+}
+
+#[test]
 fn a_clip_half_erased_is_gone_whatever_happens_to_it() {
     let dir = TempDir::new("half");
     let path = dir.0.join("history.sqlite");

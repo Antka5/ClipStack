@@ -4,7 +4,12 @@
 //! still in another. The fingerprint of a clip tells whether its contents are the ones
 //! that were copied: SQLite itself does not notice when only those have changed.
 
-use crate::{Capture, Kind, Representation, erasing::cleared, store::STEPS, text};
+use crate::{
+    Capture, Kind, Representation,
+    erasing::{CLEARING, cleared},
+    store::STEPS,
+    text,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -70,7 +75,7 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
     let Ok(old) = Connection::open_with_flags(damaged, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return Ok(Rescued::default());
     };
-    let settings = settings(&old, new)?;
+    let (settings, last_too) = settings(&old, new)?;
 
     let (mut ids, known) = clips(&old);
     let reps = representations(&old);
@@ -78,8 +83,18 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
     let found = ids.len();
     ids.retain(|id| (1..MOST_IDS).contains(id));
     let known = known && ids.len() == found;
+    // Its row may be lost, and the index still says which one was being overwritten.
+    let leaving = "SELECT id FROM clips INDEXED BY sqlite_autoindex_clips_1 WHERE fingerprint = x''";
+    if let Ok(id) = old.query_row(leaving, [], |r| r.get(0)) {
+        ids.remove(&id);
+    }
     // What was being cleared stays out, and there is nothing left to clear.
-    let last = cleared(&old).unwrap_or(0);
+    let last = match (cleared(&old).unwrap_or(0), last_too) {
+        // Settings that can be read, and that say nothing of it: the other one is wrong.
+        (_, None) if settings => 0,
+        (last, too) => last.max(too.unwrap_or(0)),
+    };
+    let sure = last_too.is_none_or(|too| too == last) && cleared(&old).is_ok_and(|header| header == last);
     // What a later version of the app has added stays behind.
     let version: i64 = old.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
     let mut done = Rescued { clips: 0, all: known && version <= STEPS.len() as i64, settings };
@@ -108,11 +123,13 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
     new.execute("DELETE FROM sqlite_sequence WHERE name = 'clips'", [])?;
     new.execute("INSERT INTO sqlite_sequence SELECT 'clips', MAX(?1, COALESCE(MAX(id), 0)) FROM clips", [next])?;
     // Clearing deletes the damaged files too: none may stay behind with what was cleared.
-    done.all |= last > 0;
+    // Unless it is not certain which ones those are.
+    done.all = if sure { done.all || last > 0 } else { done.all && last == 0 };
     Ok(done)
 }
 
-/// Copies one clip, or only if it is pinned when it was `cleared`. Returns how large it is, if it was saved, and whether all of it was.
+/// Copies one clip, or only if it is pinned when it was `cleared`. Returns how large it is,
+/// if it was saved, and whether all of it was.
 fn clip(
     old: &Connection,
     new: &Connection,
@@ -250,8 +267,8 @@ fn representations(old: &Connection) -> BTreeMap<i64, BTreeSet<i64>> {
 }
 
 /// Copies the settings, with what the storage keeps next to them. Returns whether all
-/// of them were there.
-fn settings(old: &Connection, new: &Connection) -> Result<bool> {
+/// of them were there, and apart the last clip that was cleared.
+fn settings(old: &Connection, new: &Connection) -> Result<(bool, Option<i64>)> {
     let (mut pairs, mut all) = (BTreeMap::<String, String>::new(), false);
     for order in ["", " DESC"] {
         all |= scan(old, &format!("SELECT key, value FROM settings ORDER BY key{order}"), |r| {
@@ -259,10 +276,11 @@ fn settings(old: &Connection, new: &Connection) -> Result<bool> {
             Ok(())
         });
     }
+    let last = pairs.remove(CLEARING).map(|last| last.parse().unwrap_or(0));
     for (key, value) in pairs {
         new.execute("INSERT OR REPLACE INTO settings VALUES(?1, ?2)", [key, value])?;
     }
-    Ok(all)
+    Ok((all, last))
 }
 
 /// Goes through the rows up to the first that cannot be read. Returns whether there was
