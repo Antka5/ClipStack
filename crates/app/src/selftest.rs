@@ -239,62 +239,71 @@ pub fn run(mtm: MainThreadMarker) {
     } else if has("--languages") {
         languages(mtm, &dir, shots.as_deref());
     } else {
-        behaviour(mtm, &board, &dir);
-        welcoming(mtm, &board);
-        confirming(mtm, &board);
-        notifying(mtm, &board);
-        menu_bar(mtm, &board, shots.as_deref());
-        odd_copies(mtm, &board);
-        pausing(mtm, &board);
-        skipping(mtm, &board);
-        by_hand(|| ordering(mtm, &board, &dir));
-        other_keyboards(mtm, &board);
-        updates(mtm, &dir);
-        menus(mtm);
-        sharing(mtm, &board, &dir);
-        replacing(&dir);
-        downloading(mtm, &dir);
-        old_name(&dir);
-        pictures(mtm, &board, &dir);
-        pointing(mtm, &board);
-        previewing(mtm, &board);
-        reading(mtm, &board);
-        arranging(mtm, &board);
-        selecting(mtm, &board);
-        editing(mtm, &board);
-        dates(mtm, &dir);
-        in_the_search(mtm, &board);
-        naming(mtm, &board);
-        choosing(mtm, &board, &dir);
-        undoing(mtm, &board, &dir);
-        failing(mtm, &board, &dir);
-        leaving(mtm, &board);
-        deleting(mtm, &board);
-        steering(mtm, &board);
-        in_turn(mtm, &board, &dir);
-        commands(mtm, &board);
-        holding(mtm, &board);
-        buttons(mtm);
-        looks(mtm, &board);
-        contrasts(mtm, &board);
-        recoloring(mtm, &board);
-        aligning(mtm, &board);
-        grouping(mtm, &board, &dir);
-        gliding(mtm, &board);
-        moving(mtm, &dir);
-        colors(mtm, &board);
-        marking(mtm, &board);
-        speaking(mtm, &board, &dir);
-        exploring(mtm, &board);
-        telling(mtm, &board);
-        names(mtm);
-        settings_pages(mtm);
-        if let Some(shots) = shots {
-            screenshots(mtm, &board, &shots);
+        let steps: &[(&str, &dyn Fn())] = &[
+            ("behaviour", &|| behaviour(mtm, &board, &dir)),
+            ("welcoming", &|| welcoming(mtm, &board)),
+            ("confirming", &|| confirming(mtm, &board)),
+            ("notifying", &|| notifying(mtm, &board)),
+            ("menu_bar", &|| menu_bar(mtm, &board, shots.as_deref())),
+            ("odd_copies", &|| odd_copies(mtm, &board)),
+            ("pausing", &|| pausing(mtm, &board)),
+            ("skipping", &|| skipping(mtm, &board)),
+            ("ordering", &|| by_hand(|| ordering(mtm, &board, &dir))),
+            ("other_keyboards", &|| other_keyboards(mtm, &board)),
+            ("updates", &|| updates(mtm, &dir)),
+            ("menus", &|| menus(mtm)),
+            ("sharing", &|| sharing(mtm, &board, &dir)),
+            ("replacing", &|| replacing(&dir)),
+            ("downloading", &|| downloading(mtm, &dir)),
+            ("old_name", &|| old_name(&dir)),
+            ("pictures", &|| pictures(mtm, &board, &dir)),
+            ("pointing", &|| pointing(mtm, &board)),
+            ("previewing", &|| previewing(mtm, &board)),
+            ("reading", &|| reading(mtm, &board)),
+            ("arranging", &|| arranging(mtm, &board)),
+            ("selecting", &|| selecting(mtm, &board)),
+            ("editing", &|| editing(mtm, &board)),
+            ("dates", &|| dates(mtm, &dir)),
+            ("in_the_search", &|| in_the_search(mtm, &board)),
+            ("naming", &|| naming(mtm, &board)),
+            ("choosing", &|| choosing(mtm, &board, &dir)),
+            ("undoing", &|| undoing(mtm, &board, &dir)),
+            ("failing", &|| failing(mtm, &board, &dir)),
+            ("leaving", &|| leaving(mtm, &board)),
+            ("deleting", &|| deleting(mtm, &board)),
+            ("steering", &|| steering(mtm, &board)),
+            ("in_turn", &|| in_turn(mtm, &board, &dir)),
+            ("commands", &|| commands(mtm, &board)),
+            ("holding", &|| holding(mtm, &board)),
+            ("buttons", &|| buttons(mtm)),
+            ("looks", &|| looks(mtm, &board)),
+            ("contrasts", &|| contrasts(mtm, &board)),
+            ("recoloring", &|| recoloring(mtm, &board)),
+            ("aligning", &|| aligning(mtm, &board)),
+            ("grouping", &|| grouping(mtm, &board, &dir)),
+            ("gliding", &|| gliding(mtm, &board)),
+            ("moving", &|| moving(mtm, &dir)),
+            ("colors", &|| colors(mtm, &board)),
+            ("marking", &|| marking(mtm, &board)),
+            ("speaking", &|| speaking(mtm, &board, &dir)),
+            ("exploring", &|| exploring(mtm, &board)),
+            ("telling", &|| telling(mtm, &board)),
+            ("names", &|| names(mtm)),
+            ("settings_pages", &|| settings_pages(mtm)),
+            ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
+            ("giving_back", &|| giving_back(mtm)),
+            // The last one: it takes the history away.
+            ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
+        ];
+        // `--only editing,naming` runs those and nothing else.
+        let only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1));
+        let only: Option<Vec<&str>> = only.map(|names| names.split(',').collect());
+        if let Some(name) = only.iter().flatten().find(|n| !steps.iter().any(|(name, _)| name == *n)) {
+            println!("there is no step called {name}");
+            std::process::exit(2);
         }
-        giving_back(mtm);
-        // The last one: it takes the history away.
-        uninstalling(mtm, &board, &dir);
+        let wanted = |name: &str| only.as_ref().is_none_or(|o| o.contains(&name));
+        steps.iter().filter(|(name, _)| wanted(name)).for_each(|(_, step)| step());
     }
     // SAFETY: gives the private pasteboard back to the system.
     let _: () = unsafe { msg_send![&*board, releaseGlobally] };
