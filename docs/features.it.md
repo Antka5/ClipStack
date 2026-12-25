@@ -32,7 +32,7 @@
 - **Vieni da Maccy?** Porta con te la sua cronologia, dal pannello vuoto o da **Impostazioni → Cronologia**: date, elementi fissati, i loro nomi e immagini. Quello che Copylatch non salverebbe resta fuori, e Maccy conserva tutto.
 - **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù. Con un clic sul loro titolo si nascondono.
 - **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
-- **Eliminato per sbaglio?** ⌫ elimina gli elementi selezionati senza chiedere, e ⌘Z li riporta indietro, un'eliminazione dopo l'altra, finché il pannello è aperto.
+- **Eliminato per sbaglio?** ⌫ elimina gli elementi selezionati senza chiedere, e ⌘Z li riporta indietro, un'eliminazione dopo l'altra, finché il pannello è aperto. Annulla anche quando fissi un elemento e lo perdi di vista.
 - **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.
 - **Escludere un'app.** Fai clic destro su un elemento e scegli **Non salvare più da** con il nome della sua app. L'elenco è nelle impostazioni.
 
