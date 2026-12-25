@@ -32,7 +32,7 @@ use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile};
 use crate::voice::{self, heard};
-use block2::RcBlock;
+use block2::{RcBlock, StackBlock};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, text, uti,
@@ -61,7 +61,8 @@ use objc2_app_kit::{
     NSAccessibilityImageRole, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole,
     NSApplicationActivationOptions, NSControlStateValueOn, NSEventTrackingRunLoopMode, NSGridView,
     NSMenuDidBeginTrackingNotification, NSPopUpButton, NSProgressIndicator, NSRunningApplication,
-    NSScrollViewDidLiveScrollNotification,
+    NSScrollViewDidLiveScrollNotification, NSSystemColorsDidChangeNotification,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSIndexSet, NSNotFound, NSObject, NSObjectProtocol,
@@ -209,6 +210,8 @@ pub fn run(mtm: MainThreadMarker) {
         holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
+        contrasts(mtm, &board);
+        recoloring(mtm, &board);
         aligning(mtm, &board);
         grouping(mtm, &board, &dir);
         moving(mtm, &dir);
@@ -5619,6 +5622,19 @@ fn parts(color: &NSColor) -> Option<[i32; 3]> {
     Some([c.redComponent(), c.greenComponent(), c.blueComponent()].map(|n| (n * 255.0).round() as i32))
 }
 
+/// What `read` gives with the colors of the app as it looks now, light or dark.
+fn as_drawn<T: Default>(mtm: MainThreadMarker, read: impl Fn() -> T) -> T {
+    let out = RefCell::new(T::default());
+    let block = StackBlock::new(|| *out.borrow_mut() = read());
+    NSApplication::sharedApplication(mtm).effectiveAppearance().performAsCurrentDrawingAppearance(&block);
+    out.into_inner()
+}
+
+/// The color of the selection, as the app looks now.
+fn selection(mtm: MainThreadMarker, tint: Tint) -> Option<[i32; 3]> {
+    as_drawn(mtm, || parts(&views::color(tint)))
+}
+
 /// The same color, but for what is lost from one color space to another.
 fn alike(a: Option<[i32; 3]>, b: Option<[i32; 3]>) -> bool {
     a.zip(b).is_some_and(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 6))
@@ -5681,25 +5697,26 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     prefs.select_tab(1);
     wait(mtm, &fits);
     let before = window.frame().size.height;
-    let mac = parts(&views::color(Tint::Mac));
+    let mac = selection(mtm, Tint::Mac);
     check!("a sample shows the color of the Mac", shows(&prefs.sample(), mac));
     prefs.choose_look(2, 7, 2, 4);
     let look = Look { theme: Theme::Dark, tint: Tint::Green, lines: 3, text_size: 150 };
     check!("the look is chosen in the settings", app().look() == look);
     check!("which become dark at once", is_dark(&window));
-    let green = parts(&views::color(Tint::Green));
+    let green = selection(mtm, Tint::Green);
     check!("with a sample in the new color", shows(&prefs.sample(), green) && !alike(mac, green));
     check!("and room for it", wait(mtm, &fits) && window.frame().size.height > before);
     window.close();
     let (panel, side, page) = open();
     check!("the panel and its preview are dark too", is_dark(&panel) && side.is_some_and(|w| is_dark(&w)));
     check!("the selected clip has that color", shows(&page, green));
-    let groups = page.subviews();
-    let mut buttons = groups.iter().flat_map(|v| v.subviews()).filter_map(|v| v.downcast::<NSButton>().ok());
-    let all = buttons.find(|b| b.title().to_string() == tr().all).expect("the filters");
-    check!("and so does the filter", alike(painted(&all), green));
+    let filters = filters(&page);
+    let gray = painted(&filters[0]).is_some_and(|c| c[0] == c[1] && c[1] == c[2]);
+    check!("the filter that hides nothing has no color", gray);
     app().with_panel(|p| p.set_filter(1));
-    check!("until another one is chosen", !alike(painted(&all), green));
+    check!("the others have the one of the selection", alike(painted(&filters[1]), green));
+    app().with_panel(|p| p.set_filter(2));
+    check!("until another one is chosen", !alike(painted(&filters[1]), green));
     app().close_panel();
 
     let mut wrong = Vec::new();
@@ -5736,6 +5753,274 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let undone = app().look() == Look::default() && NSApplication::sharedApplication(mtm).appearance().is_none();
     check!("all of it can be undone", undone);
+}
+
+/// The accent colors one can choose in macOS, in light and in dark.
+const ACCENTS: [(&str, [u32; 2]); 8] = [
+    ("blue", [0x00_7A_FF; 2]),
+    ("purple", [0x95_3D_96, 0xA5_50_A7]),
+    ("pink", [0xF7_4F_9E; 2]),
+    ("red", [0xE0_38_3E, 0xFF_52_57]),
+    ("orange", [0xF7_82_1B; 2]),
+    ("yellow", [0xFF_C7_26; 2]),
+    ("green", [0x62_BA_46; 2]),
+    ("graphite", [0x98_98_98, 0x8C_8C_8C]),
+];
+
+thread_local! {
+    static ACCENT: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
+}
+
+/// Answers for the accent color of the Mac, which is not ours to change. Gives back the
+/// answer it replaces.
+fn answer_accent(answer: Imp) -> Imp {
+    let asked = NSColor::class().class_method(sel!(controlAccentColor)).expect("a method");
+    // SAFETY: every answer passed here takes nothing and returns an autoreleased color.
+    unsafe { asked.set_implementation(answer) }
+}
+
+fn accent(colors: [u32; 2]) -> Imp {
+    extern "C-unwind" fn answer(_: &AnyObject, _: Sel) -> *mut NSColor {
+        let now = NSAppearance::currentDrawingAppearance().name().to_string();
+        let rgb = ACCENT.get()[usize::from(now.contains("Dark"))];
+        let [r, g, b] = [rgb >> 16, rgb >> 8, rgb].map(|c| f64::from(c & 0xFF) / 255.0);
+        Retained::autorelease_ptr(NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0))
+    }
+    ACCENT.set(colors);
+    // SAFETY: `Imp` stands for a function of any type.
+    answer_accent(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> *mut NSColor, Imp>(answer) })
+}
+
+/// The filters of the panel, from the left.
+fn filters(page: &NSView) -> Vec<Retained<NSButton>> {
+    let radio = |b: &NSButton| {
+        // SAFETY: the constant is AppKit's own.
+        b.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityRadioButtonRole })
+    };
+    find::<NSButton>(page).into_iter().filter(|b| radio(b)).collect()
+}
+
+/// The color a view is filled with, which may let through part of what is behind it.
+fn behind(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = unsafe { msg_send![&*view.layer()?, backgroundColor] };
+    blend(&*NSColor::colorWithCGColor(color?)?, over)
+}
+
+/// What a button is filled with, and what is drawn on it.
+fn colors_of(mtm: MainThreadMarker, b: &NSButton, glass: [i32; 3]) -> (Option<[i32; 3]>, Option<[i32; 3]>) {
+    let back = behind(b, glass);
+    (back, b.contentTintColor().and_then(|c| as_drawn(mtm, || blend(&c, back.unwrap_or(glass)))))
+}
+
+/// The panel is open while the Mac goes from light to dark, or its settings change.
+fn recoloring(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let ns = NSApplication::sharedApplication(mtm);
+    let turn_to = |look: &str| {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        spin(mtm, 0.1);
+    };
+    let real = (accent(ACCENTS[5].1), increase_contrast(true));
+    let (light, dark) = ([0xEA; 3], [0x2C; 3]);
+    turn_to("NSAppearanceNameAqua");
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let page = window.contentView().expect("contents");
+    wait(mtm, &|| clips(&page).len() == 2);
+    let caret = window.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).map(|t| t.insertionPointColor());
+    let caret = caret.and_then(|c| as_drawn(mtm, || parts(&c)));
+    check!("the caret is gold too, with the yellow of the Mac", alike(caret, selection(mtm, Tint::Mac)));
+
+    let filters = filters(&page);
+    let stand_out = |(back, text): (Option<_>, Option<_>), glass| {
+        let enough = |a: Option<_>, b: Option<_>, least| a.zip(b).is_some_and(|(a, b)| contrast(a, b) >= least);
+        enough(back, Some(glass), 3.0) && enough(text, back, 4.5)
+    };
+    let edge_of = |glass| edge(&filters[0], glass).is_some_and(|e| contrast(e, glass) > 7.0);
+    let reads =
+        |i: usize, glass| stand_out(colors_of(mtm, &filters[i], glass), glass) && edge_width(&filters[i]) == 1.0;
+    check!("the filter that hides nothing can be read in light", reads(0, light) && edge_of(light));
+    turn_to("NSAppearanceNameDarkAqua");
+    check!("and once the panel is dark", reads(0, dark) && edge_of(dark));
+    turn_to("NSAppearanceNameAqua");
+    check!("and light again", reads(0, light) && edge_of(light));
+    app().with_panel(|p| p.set_filter(1));
+    app().with_panel(|p| p.select_first());
+    turn_to("NSAppearanceNameDarkAqua");
+    let row =
+        || clips(&page).iter().find(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized).and_then(|c| painted(c));
+    let yellow = selection(mtm, Tint::Mac);
+    check!("another filter changes with the selected clip", {
+        reads(1, dark) && wait(mtm, &|| alike(row(), yellow)) && alike(painted(&filters[1]), yellow)
+    });
+
+    accent(ACCENTS[3].1);
+    // SAFETY: the constants are AppKit's own, and nothing goes with the notification.
+    unsafe {
+        NSNotificationCenter::defaultCenter().postNotificationName_object(NSSystemColorsDidChangeNotification, None)
+    };
+    let red = selection(mtm, Tint::Mac);
+    check!("a new accent color shows at once", {
+        !alike(red, yellow) && wait(mtm, &|| alike(row(), red)) && alike(painted(&filters[1]), red) && reads(1, dark)
+    });
+
+    let small = || {
+        let clip = clips(&page).into_iter().find(|c| c.backgroundStyle() != NSBackgroundStyle::Emphasized);
+        let text = clip.and_then(|c| find::<NSTextField>(&c)[1].textColor());
+        text.and_then(|c| as_drawn(mtm, || blend(&c, dark))).map_or(0.0, |c| contrast(c, dark))
+    };
+    let rest = |i: usize| app().with_panel(|p| look(&p.footer_buttons()[i]).1);
+    let strong = (small(), edge_width(&filters[1]), rest(0));
+    increase_contrast(false);
+    // SAFETY: as above.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .postNotificationName_object(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None);
+    }
+    spin(mtm, 0.1);
+    let usual = (small(), edge_width(&filters[1]), rest(0));
+    check!("and so does the end of Increase Contrast", {
+        strong.0 > 7.0
+            && usual.0 < 7.0
+            && (strong.1, usual.1) == (1.0, 0.0)
+            && (strong.2, usual.2) == (Some(100), Some(85))
+    });
+    app().close_panel();
+    answer_accent(real.0);
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
+    ns.setAppearance(None);
+    app().apply(Settings::default());
+}
+
+/// How wide the edge of a view is.
+fn edge_width(view: &NSView) -> f64 {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
+}
+
+/// The filters, and what is written small or on a color, can be read with every accent
+/// color, in light and dark, with and without Increase Contrast.
+fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    ["nota uno", "nota due", "nota tre"]
+        .iter()
+        .for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    let real = (accent(ACCENTS[0].1), increase_contrast(false));
+    let mac = ACCENTS.iter().map(|(name, colors)| (format!("{name} of the Mac"), Tint::Mac, *colors));
+    let own = Tint::ALL.into_iter().filter(|t| *t != Tint::Mac).map(|t| (format!("{t:?}"), t, ACCENTS[0].1));
+    let mut wrong = Vec::new();
+    let mut looks = 0;
+    for ((name, tint, colors), theme, more) in mac
+        .chain(own)
+        .flat_map(|c| [Theme::Light, Theme::Dark].map(|t| (c.clone(), t)))
+        .flat_map(|(c, t)| [false, true].map(|more| (c.clone(), t, more)))
+    {
+        accent(colors);
+        increase_contrast(more);
+        app().apply(Settings { look: Look { theme, tint, ..Look::default() }, ..usual.clone() });
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        let is_selected = |c: &Retained<ClipCell>| c.backgroundStyle() == NSBackgroundStyle::Emphasized;
+        wait(mtm, &|| clips(&page).iter().filter(|c| is_selected(c)).count() == 1);
+        looks += 1;
+        let mut need = |what: &str, a: Option<[i32; 3]>, b: Option<[i32; 3]>, least: f64| {
+            let found = a.zip(b).map_or(0.0, |(a, b)| contrast(a, b));
+            if found < least {
+                wrong.push(format!("{what}, {name}, {theme:?}, more contrast: {more}: {found:.2}"));
+            }
+        };
+        // The glass over the picture of the desktop that GitHub has.
+        let glass = if theme == Theme::Light { [0xEA; 3] } else { [0x2C; 3] };
+        let write = |l: &NSTextField, over: [i32; 3]| as_drawn(mtm, || blend(&*l.textColor()?, over));
+        let (selected, others): (Vec<_>, Vec<_>) = clips(&page).into_iter().partition(is_selected);
+        let row = painted(&selected[0]);
+        need("the selected row", row, Some(glass), 3.0);
+        for l in find::<NSTextField>(&selected[0]) {
+            need("a text on the selected row", write(&l, row.unwrap_or(glass)), row, 4.5);
+        }
+        // The title of the section, and what is small in the other rows.
+        let title = find::<NSTableCellView>(&page).into_iter().find(|c| c.downcast_ref::<ClipCell>().is_none());
+        let titles = title.iter().flat_map(|c| find::<NSTextField>(c));
+        for l in titles.chain(others.iter().flat_map(|c| find::<NSTextField>(c).split_off(1))) {
+            need("a small text", write(&l, glass), Some(glass), if more { 7.0 } else { 4.5 });
+        }
+        let looks_on = |b: &NSButton| colors_of(mtm, b, glass);
+        // The button of a pause that goes on, and one next to it.
+        pause(true);
+        let buttons = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        for (b, what) in [(&buttons[1], "the pause"), (&buttons[0], "the gear")] {
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} at rest"), icon, back, 3.0);
+            point(b, true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} under the mouse"), icon, back, 3.0);
+            b.highlight(true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} pressed"), icon, back, 3.0);
+            b.highlight(false);
+            point(b, false);
+        }
+        pause(false);
+        let filters = filters(&page);
+        let (back, text) = looks_on(&filters[0]);
+        need("the filter that hides nothing", back, Some(glass), if more { 3.0 } else { 1.5 });
+        need("its name", text, back, 4.5);
+        let row_edge = |c: &ClipCell| c.subviews().firstObject().map_or(0.0, |e| edge_width(&e));
+        let edges = [row_edge(&selected[0]), edge_width(&filters[0]), row_edge(&others[0]), edge_width(&filters[1])];
+        app().with_panel(|p| p.set_filter(1));
+        let (back, text) = looks_on(&filters[1]);
+        need("another filter", back, Some(glass), 3.0);
+        need("its name", text, back, 4.5);
+        // How a title comes out over a word that was found, in the rows not selected.
+        app().with_panel(|p| p.type_text("nota"));
+        let found = || clips(&page).iter().find(|c| !is_selected(c)).and_then(|c| marks(c).pop());
+        wait(mtm, &|| found().is_some_and(|m| behind(&m, glass).is_some()));
+        let mark = found().and_then(|m| behind(&m, glass));
+        let title = match (more, theme == Theme::Light) {
+            (true, light) => [if light { 0 } else { 255 }; 3],
+            (false, true) => [0x47; 3],
+            (false, false) => [0xE9; 3],
+        };
+        need("a word that was found", Some(title), mark, 4.5);
+        need("its mark", mark, Some(glass), if more { 1.8 } else { 1.35 });
+        if !alike(back, row) || filters.iter().any(|b| b.frame().size.height != 22.0) {
+            wrong.push(format!("a filter of another color or height, {name}, {theme:?}"));
+        }
+        let wanted = if more { [1.0, 1.0, 0.0, 0.0] } else { [0.0; 4] };
+        if edges != wanted || edge_width(&filters[1]) != wanted[0] || edge_width(&filters[0]) != 0.0 {
+            wrong.push(format!("edges, {name}, {theme:?}, more contrast: {more}: {edges:?}"));
+        }
+        app().close_panel();
+    }
+    check!(format!("everything can be read in {looks} looks"), looks == 64 && wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+
+    let texts = |on: bool| {
+        increase_contrast(on);
+        app().open_panel(false);
+        let buttons = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        let rest = look(&buttons[0]);
+        point(&buttons[0], true);
+        let lit = look(&buttons[0]);
+        point(&buttons[0], false);
+        app().close_panel();
+        (rest, lit)
+    };
+    let (usual_buttons, stronger) = (texts(false), texts(true));
+    check!("with Increase Contrast the buttons are opaque", usual_buttons.0.1 < 100 && stronger.0.1 == 100);
+    check!("and light up more", stronger.1.0 > usual_buttons.1.0);
+    answer_accent(real.0);
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
+    app().apply(Settings::default());
 }
 
 // MARK: Rows
@@ -5993,6 +6278,28 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("and one alone is round again", are(&[row]));
     app().close_panel();
 
+    let real = increase_contrast(true);
+    app().open_panel(false);
+    app().with_panel(|p| p.point_at_row(6));
+    [7, 8].iter().for_each(|r| _ = click(*r));
+    spin(mtm, 0.2);
+    // How far the edge of a row goes beyond it, above and below, where the row cuts it.
+    let beyond = |row: isize| {
+        let cell = list().viewAtColumn_row_makeIfNecessary(0, row, false)?;
+        let (all, edge) = (cell.bounds(), cell.subviews().firstObject()?);
+        let shown = !edge.isHidden() && border(&edge) == 1.0 && cell.clipsToBounds();
+        shown.then(|| (edge.frame().max().y - all.max().y, all.origin.y - edge.frame().origin.y))
+    };
+    let around = [5, 6, 7, 8].map(beyond);
+    let one = around == [None, Some((0.0, 14.0)), Some((14.0, 14.0)), Some((14.0, 0.0))];
+    check!("with Increase Contrast a block has one edge around it", one);
+    if !one {
+        println!("     {around:?}");
+    }
+    check!("screenshot: a block with its edge", shoot(&[window()], &dir.join("panel-block-contrast.png")));
+    app().close_panel();
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
+
     // One pixel, as wide as the panel, where the list ends. At the top and at the bottom.
     let edges = || {
         let (all, list) = (page().bounds(), scroll().frame());
@@ -6051,7 +6358,7 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().with_panel(|p| p.step(3));
     check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
     app().close_panel();
-    answer_reduce_motion(real);
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     app().apply(Settings::default());
 }
 
@@ -6085,14 +6392,18 @@ fn swatches(view: &NSView) -> Vec<Retained<Tile>> {
     find::<Tile>(view).into_iter().filter(|s| !s.isHiddenOrHasHiddenAncestor()).collect()
 }
 
+/// A color that may let through part of the one behind it.
+fn blend(color: &NSColor, over: [i32; 3]) -> Option<[i32; 3]> {
+    let (own, part) = (parts(color)?, color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?.alphaComponent());
+    Some([0, 1, 2].map(|i| (f64::from(own[i]) * part + f64::from(over[i]) * (1.0 - part)).round() as i32))
+}
+
 /// The edge of a view, as opaque as it is over a color.
 fn edge(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
     view.displayIfNeeded();
     // SAFETY: a property of CALayer, with its type.
     let color: Option<&_> = unsafe { msg_send![&*view.layer()?, borderColor] };
-    let color = NSColor::colorWithCGColor(color?)?;
-    let (own, part) = (parts(&color)?, color.alphaComponent());
-    Some([0, 1, 2].map(|i| (f64::from(own[i]) * part + f64::from(over[i]) * (1.0 - part)).round() as i32))
+    blend(&*NSColor::colorWithCGColor(color?)?, over)
 }
 
 /// How much two colors stand out from each other, from 1 to 21, as WCAG counts it.
@@ -6190,7 +6501,7 @@ fn colors(mtm: MainThreadMarker, board: &NSPasteboard) {
         for tint in Tint::ALL {
             app().store().clear().expect("cleared");
             app().apply(Settings { look: Look { theme, tint, ..Look::default() }, ..usual.clone() });
-            let same = parts(&views::color(tint)).expect("a color");
+            let same = selection(mtm, tint).expect("a color");
             text(&format!("#{:02X}{:02X}{:02X}", same[0], same[1], same[2]));
             suspects.iter().for_each(|s| text(s));
             let page = open();
@@ -6324,7 +6635,7 @@ fn marking(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().open_panel(false);
         app().with_panel(|p| p.type_text("nota"));
         let selected = Some(if tint == Tint::Yellow { [255; 3] } else { [0; 3] });
-        let others = parts(&views::color(tint));
+        let others = selection(mtm, tint);
         let are = |colors: [_; 2]| {
             let same = |(c, color): (&Retained<ClipCell>, _)| marks(c).iter().all(|m| alike(painted(m), color));
             wait(mtm, &|| shown().iter().zip(colors).all(same))
@@ -6374,13 +6685,13 @@ fn fading(b: &NSView) -> bool {
 
 /// Answers for the setting of macOS, which is the same for the whole Mac and not
 /// ours to change. Gives back the answer it replaces.
-fn answer_reduce_motion(answer: Imp) -> Imp {
-    let asked = NSWorkspace::class().instance_method(sel!(accessibilityDisplayShouldReduceMotion)).expect("a method");
+fn answer_setting(setting: Sel, answer: Imp) -> Imp {
+    let asked = NSWorkspace::class().instance_method(setting).expect("a method");
     // SAFETY: every answer passed here takes nothing and returns a boolean.
     unsafe { asked.set_implementation(answer) }
 }
 
-fn reduce_motion(on: bool) -> Imp {
+fn turn(setting: Sel, on: bool) -> Imp {
     extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
         Bool::YES
     }
@@ -6389,7 +6700,17 @@ fn reduce_motion(on: bool) -> Imp {
     }
     let answer: extern "C-unwind" fn(&AnyObject, Sel) -> Bool = if on { yes } else { no };
     // SAFETY: `Imp` stands for a function of any type.
-    answer_reduce_motion(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer) })
+    answer_setting(setting, unsafe {
+        std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer)
+    })
+}
+
+fn reduce_motion(on: bool) -> Imp {
+    turn(sel!(accessibilityDisplayShouldReduceMotion), on)
+}
+
+fn increase_contrast(on: bool) -> Imp {
+    turn(sel!(accessibilityDisplayShouldIncreaseContrast), on)
 }
 
 fn buttons(mtm: MainThreadMarker) {
@@ -6467,7 +6788,7 @@ fn buttons(mtm: MainThreadMarker) {
     check!("the reset button goes away unlit", reset.isHidden() && look(reset) == rest);
     app().close_panel();
     app().apply(Settings::default());
-    answer_reduce_motion(real);
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
 }
 
 // MARK: VoiceOver
@@ -8225,6 +8546,37 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     color_shots(mtm, board, dir);
     row_shots(mtm, board, dir);
+    contrast_shots(mtm, board, dir);
+}
+
+/// The panel with Increase Contrast, also while it filters and marks what it found.
+fn contrast_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    for s in ["#FF8800", "Lunch on Thursday at 12:30", "Notes for Friday", "The notes of the meeting"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    }
+    let before = app().settings();
+    let real = increase_contrast(true);
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        app().apply(Settings { look: Look { theme, ..Look::default() }, ..before.clone() });
+        app().open_panel(false);
+        for state in ["", "-search"] {
+            if !state.is_empty() {
+                app().with_panel(|p| p.set_filter(1));
+                app().with_panel(|p| p.type_text("notes"));
+            }
+            app().with_panel(|p| p.select_first());
+            spin(mtm, 0.4);
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                let path = dir.join(format!("panel-contrast{state}-{name}.png"));
+                check!(format!("screenshot: more contrast{state}, {name}"), shoot(&windows, &path));
+            }
+        }
+        app().close_panel();
+    }
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
+    app().apply(before);
 }
 
 /// The buttons in the footer, all three of them, in every state.

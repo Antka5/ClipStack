@@ -6,26 +6,28 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect};
+use crate::views::{
+    self, ClipCell, ClipRow, FilterButton, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect,
+};
 use crate::voice;
 use block2::RcBlock;
-use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
+use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Together, uti};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
-    NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSScrollView, NSScrollViewDidLiveScrollNotification,
-    NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding, NSTableCellView, NSTableColumn,
-    NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification,
-    NSView, NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWorkspace,
+    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate,
+    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
+    NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
+    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
+    NSTextView, NSUserInterfaceItemIdentification, NSView, NSViewBoundsDidChangeNotification,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
@@ -453,7 +455,7 @@ pub struct Ivars {
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
     reset: OnceCell<Retained<IconButton>>,
-    chips: RefCell<Vec<Retained<NSButton>>>,
+    chips: RefCell<Vec<Retained<FilterButton>>>,
     entries: RefCell<Vec<Entry>>,
     /// The words that found them, folded.
     words: RefCell<Vec<String>>,
@@ -688,6 +690,9 @@ define_class!(
         /// The user moved it, with a wheel, a trackpad or the scroll bar.
         #[unsafe(method(listScrolled:))]
         fn list_scrolled(&self, _: &NSNotification) { self.turned() }
+
+        #[unsafe(method(colorsChanged:))]
+        fn colors_changed(&self, _: Option<&AnyObject>) { self.recolor() }
 
         #[unsafe(method(sayResults:))]
         fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.results()) }
@@ -948,17 +953,7 @@ impl Panel {
         let group = NSView::new(mtm);
         let mut wide = 0.0;
         for (i, name) in names.iter().enumerate() {
-            // SAFETY: the action exists on this class.
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(name),
-                    Some(self),
-                    Some(sel!(chipClicked:)),
-                    mtm,
-                )
-            };
-            b.setButtonType(NSButtonType::PushOnPushOff);
-            b.setBezelStyle(NSBezelStyle::AccessoryBar);
+            let b = FilterButton::new(mtm, name, i == 0, self, sel!(chipClicked:));
             b.setTag(i as NSInteger);
             b.setRefusesFirstResponder(true);
             // One of them is on, and choosing another turns it off.
@@ -1193,16 +1188,55 @@ impl Panel {
         crate::app::present(&v.window, true);
         self.write_in(&v.search);
         v.known.set(v.window.frame());
+        // SAFETY: the selector exists on this class and takes one object. The names are
+        // AppKit's own.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(colorsChanged:),
+                Some(NSSystemColorsDidChangeNotification),
+                None,
+            );
+            NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(
+                self,
+                sel!(colorsChanged:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
+        }
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
+    }
+
+    /// The colors of the Mac, or how strong it wants them, have changed. What is on show
+    /// takes the new ones where it is.
+    fn recolor(&self) {
+        let v = self.ivars();
+        v.chips.borrow().iter().for_each(|b| b.recolor());
+        self.icon_buttons().for_each(|b| b.recolor());
+        v.hint.setTextColor(Some(&views::soft_text()));
+        v.empty.setTextColor(Some(&views::soft_text()));
+        for row in 0..v.table.numberOfRows() {
+            // Only those on show: the others are made when they appear.
+            let Some(cell) = v.table.viewAtColumn_row_makeIfNecessary(0, row, false) else { continue };
+            match cell.downcast_ref::<ClipCell>() {
+                Some(clip) => clip.recolor(),
+                None => cell.subviews().iter().filter_map(|l| l.downcast::<NSTextField>().ok()).for_each(|l| {
+                    l.setTextColor(Some(&views::small_text()));
+                }),
+            }
+        }
+        if v.preview.borrow().is_some() {
+            self.close_preview();
+            self.update_preview();
+        }
     }
 
     /// Gives the keyboard to a text field, with the caret in the chosen color.
     fn write_in(&self, field: &NSTextField) {
         self.ivars().window.makeFirstResponder(Some(field));
-        let tint = app().look().tint;
-        if let Some(e) = editor(field).filter(|_| tint != Tint::Mac) {
-            e.setInsertionPointColor(Some(&views::color(tint)));
+        if let Some(e) = editor(field) {
+            e.setInsertionPointColor(Some(&views::color(app().look().tint)));
         }
     }
 
@@ -1211,10 +1245,13 @@ impl Panel {
         // What was written so far is kept, as when one clicks elsewhere in the Finder.
         self.stop_naming(true);
         self.settle();
+        // SAFETY: this object, which asked for the notifications.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver(self);
+            NSWorkspace::sharedWorkspace().notificationCenter().removeObserver(self);
+        }
         // SAFETY: cancels only requests made by this object.
         unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(self) };
-        // SAFETY: this object only listens to its own list.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self) };
         v.window.setDelegate(None);
         // SAFETY: clearing references to this object before it goes away.
         unsafe {
@@ -2090,19 +2127,9 @@ impl Panel {
         self.say_filter();
     }
 
-    /// The filter in use has the same color as the selected clip. Only the one of
-    /// the Mac comes by itself.
     fn mark_filter(&self) {
-        let tint = app().look().tint;
-        for (i, b) in self.ivars().chips.borrow().iter().enumerate() {
-            let on = i == self.ivars().filter.get();
-            b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-            if tint != Tint::Mac {
-                views::fill(b, on.then(|| views::color(tint)).as_deref(), 6.0);
-                b.setBordered(!on);
-                b.setContentTintColor(on.then(|| views::color_over(tint)).as_deref());
-            }
-        }
+        let v = self.ivars();
+        v.chips.borrow().iter().enumerate().for_each(|(i, b)| b.turn(i == v.filter.get()));
     }
 
     // MARK: Names
@@ -2822,7 +2849,6 @@ impl Panel {
         self.icon_buttons().find(|b| b.action() == Some(sel!(openDays:)))
     }
 
-    #[cfg(feature = "self-test")]
     fn icon_buttons(&self) -> impl Iterator<Item = Retained<IconButton>> {
         let page = self.ivars().window.contentView().expect("contents");
         page.subviews().to_vec().into_iter().filter_map(|v| v.downcast::<IconButton>().ok())

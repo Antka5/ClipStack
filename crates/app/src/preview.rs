@@ -13,9 +13,9 @@ use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
-    NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSControlSize, NSFont, NSLineBreakMode,
+    NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -370,12 +370,12 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page.setClipsToBounds(true);
     for (i, (name, value)) in facts.iter().enumerate() {
         let y = LINE * i as f64;
-        let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
+        let l = views::label(mtm, name, 12.0, &views::small_text());
         // A date can need all the room its name leaves.
         let named = l.intrinsicContentSize().width;
         l.setFrame(rect(0.0, y, named + 4.0, 16.0));
         page.addSubview(&l);
-        let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
+        let r = views::label(mtm, value, 12.0, &views::title_text());
         r.setAlignment(NSTextAlignment::Right);
         r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
         r.setFrame(rect(named + 2.0, y, INNER + 2.0 - named, 16.0));
@@ -449,7 +449,7 @@ fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NS
     swatch.setFrame(rect(0.0, 0.0, INNER, SWATCH));
     swatch.show(Front::Color(color));
     page.addSubview(&swatch);
-    let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &NSColor::labelColor());
+    let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &views::title_text());
     let (y, height) = (SWATCH + 8.0, code.intrinsicContentSize().height.ceil());
     // Labels keep two points free on each side.
     code.setFrame(rect(-2.0, y, INNER + 4.0, height));
@@ -466,7 +466,7 @@ pub fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NS
     let view = scroll.documentView()?.downcast::<NSTextView>().ok()?;
     view.setString(&NSString::from_str(s));
     view.setFont(Some(&font));
-    view.setTextColor(Some(&NSColor::labelColor()));
+    view.setTextColor(Some(&views::title_text()));
     view.setEditable(false);
     view.setSelectable(false);
     view.setDrawsBackground(false);
@@ -555,7 +555,7 @@ impl Several {
     /// using them.
     fn list(&self, mtm: MainThreadMarker) -> (Retained<NSView>, NSSize) {
         let page = Flipped::new(mtm, NSRect::ZERO);
-        let (ink, soft) = (NSColor::labelColor(), NSColor::secondaryLabelColor());
+        let (ink, soft) = (views::title_text(), views::small_text());
         // Labels keep two points free on each side.
         let add = |l: &NSTextField, x: f64, y: f64, height: f64| {
             l.setFrame(rect(x - 2.0, y, INNER - x + 4.0, height));
