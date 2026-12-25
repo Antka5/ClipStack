@@ -11,7 +11,7 @@
 
 Press ⇧⌘C, find what you copied, paste it.
 
-- **Light.** With 999 clips, 100 of them images, version 0.1.2 took about 35 MB after normal use, and [Maccy](https://github.com/p0deje/Maccy) 2.8.0 took 80. A long history hardly changes that: with the panel closed again, 1,000 texts and 100,000 differ by about 1 MB. [How they were measured, and when Maccy is the better choice](docs/comparison.md).
+- **Light.** With 999 clips, 100 of them images, version 0.6.0 took 28 MB after normal use, and [Maccy](https://github.com/p0deje/Maccy) 2.8.0 took 76. A long history hardly changes that: with the panel closed again, 1,000 texts and 100,000 differ by about 1 MB. [How they were measured, and when Maccy is the better choice](docs/comparison.md).
 - **Finds screenshots by the words in them.** macOS reads them, on your Mac.
 - **Pastes one by one.** Choose several clips and press ⌥↩: each ⌘V gives the next, so you can fill in a form without going back to the list.
 - **Asks for no permission**, unless you want it to press ⌘V for you.

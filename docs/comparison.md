@@ -4,17 +4,28 @@
 
 ## Memory
 
-@@TABLE@@
+| | Copylatch | Maccy |
+| --- | ---: | ---: |
+| **200 texts** | | |
+| Running, never opened | 11 MB | 42 MB |
+| Window open | 32 MB | 56 MB |
+| Closed again, after 10 openings | 27 MB | 52 MB |
+| **999 clips, 100 of them images** | | |
+| Running, never opened | 11 MB | 65 MB |
+| Window open | 33 MB | 80 MB |
+| Closed again, after 10 openings | 28 MB | 76 MB |
+
+Version 0.6.0 of Copylatch and 2.8.0 of Maccy, the latest on 25 December 2026, when they were measured. Lower is better. [The run with these numbers](https://github.com/Antka5/Copylatch/actions/runs/51766551631).
 
 ### How it was measured
 
 - **On a Mac nobody uses.** Both apps read all that is copied, so they were measured on a [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners): a virtual Mac with an M1, 7 GB of memory and macOS 26.7.3, with a made-up Retina screen of 1512 × 982 points. A real Mac gives other numbers, but both apps had the same one.
-- **Same history in both.** Both were running while a script copied everything, so each kept it in its own way. When Maccy missed a copy, the script copied the last twenty again. 200 is the number of clips Maccy keeps by default, 999 the most it allows. The texts are about 680 characters long. The images are 2560 × 1440 PNG files of about 140 KB, lighter than most real screenshots, one every ten clips.
+- **Same history in both.** Both were running while a script copied everything, so each kept it in its own way. At that speed, on that Mac, Maccy missed some: then the last twenty were copied again, until both apps had them all. 200 is the number of clips Maccy keeps by default, 999 the most it allows. The texts are about 680 characters long. The images are 2560 × 1440 PNG files of about 140 KB, lighter than most real screenshots, one every ten clips.
 - **Same number for both:** the memory footprint macOS gives for each process, the one Activity Monitor shows.
 - **Same use for both**, one at a time. Start the app and wait six seconds. Then, ten times: click its icon in the menu bar, go down 40 clips, wait two seconds, read the memory, close it. Read it again five seconds after the last closing.
 - **Default settings**, except for the size of Maccy's history. Both are the apps anyone can download or build, and had already been opened once, so that any one-time work was done.
 
-"Window open" is the median of the ten openings, and the second history is the average of two runs. @@NOTE@@
+"Window open" is the median of the ten openings, and the second history is the average of two runs. In all the openings together, the most was 34 MB for Copylatch and 80 for Maccy.
 
 Both apps read the text in the images once, when they are copied, and had finished before measuring. Copylatch does it in another process, which is [not in the table](#copylatch-alone).
 
