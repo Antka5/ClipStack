@@ -1548,7 +1548,7 @@ fn make_maccy(dir: &Path, sql: &str) {
         .stdout(Stdio::null())
         .spawn()
         .expect("sqlite3");
-    let all = format!("{}BEGIN;\n{sql}\nCOMMIT;\n", include_str!("../../core/tests/maccy.sql"));
+    let all = format!("{}BEGIN;\n{sql}\nCOMMIT;\n", include_str!("../../../core/tests/maccy.sql"));
     tool.stdin.take().expect("its input").write_all(all.as_bytes()).expect("written");
     assert!(tool.wait().is_ok_and(|s| s.success()), "a history of Maccy is made");
     MACCY.set(Some(file));
