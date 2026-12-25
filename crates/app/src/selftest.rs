@@ -6488,6 +6488,12 @@ fn selected_along(window: &Retained<NSWindow>, x: f64, dir: &Path) -> Vec<f64> {
     parts
 }
 
+/// What is pinned stays when the history is cleared, also for the checks that follow.
+fn unpin_all() {
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    rows.iter().filter(|r| r.pinned).for_each(|r| app().toggle_pin(&[r.id]));
+}
+
 /// What is together in the list looks so: the clips of a section, those chosen one after
 /// the other, and what goes on beyond the edges.
 fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
@@ -6586,7 +6592,6 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     if !one {
         println!("     {around:?}");
     }
-    check!("screenshot: a block with its edge", shoot(&[window()], &dir.join("panel-block-contrast.png")));
     app().close_panel();
     answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
 
@@ -6648,9 +6653,7 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().with_panel(|p| p.step(3));
     check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
     app().close_panel();
-    // What is pinned would stay for the other checks.
-    let rows = app().store().rows(&Query::default(), None).expect("rows");
-    rows.iter().filter(|r| r.pinned).for_each(|r| app().toggle_pin(&[r.id]));
+    unpin_all();
     answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     app().apply(Settings::default());
 }
@@ -8587,6 +8590,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
 // MARK: Screenshots
 
 fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
     app().store().clear().expect("cleared");
     // Where the pointer happens to be must not decide where windows go.
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
@@ -8854,12 +8858,15 @@ fn contrast_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
         app().apply(Settings { look: Look { theme, ..Look::default() }, ..before.clone() });
         app().open_panel(false);
-        for state in ["", "-search"] {
-            if !state.is_empty() {
+        for state in ["", "-several", "-search"] {
+            if state == "-search" {
                 app().with_panel(|p| p.set_filter(1));
                 app().with_panel(|p| p.type_text("notes"));
             }
             app().with_panel(|p| p.select_first());
+            if state == "-several" {
+                (0..2).for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift));
+            }
             spin(mtm, 0.4);
             if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
                 let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
