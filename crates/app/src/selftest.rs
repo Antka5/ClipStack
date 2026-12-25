@@ -94,6 +94,8 @@ thread_local! {
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     static REFUSES: Cell<bool> = const { Cell::new(false) };
     static QUIT: Cell<bool> = const { Cell::new(false) };
+    /// It quit with ⌘V still to be pressed.
+    static TOO_SOON: Cell<bool> = const { Cell::new(false) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
@@ -137,6 +139,7 @@ pub fn refuses() -> bool {
 /// In place of quitting for good.
 pub fn has_quit() {
     QUIT.set(true);
+    TOO_SOON.set(app().is_pasting());
 }
 
 /// More arguments for a process that shares something. Without them it would show the
@@ -4667,24 +4670,73 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     drop((one, two));
     spin(mtm, 0.6);
 
+    // The others are still there to be written in, and nobody has asked about them.
+    let write = |e: &Editor, text: &str| {
+        e.text().setString(&NSString::from_str(text));
+        e.text().didChangeText();
+    };
+    let (one, two) = (edit(0), edit(1));
+    write(&one, "uno, cambiato");
+    ask();
+    write(&two, "due, cambiato");
+    check!("writing in another text is going on with it", !one.asks() && !two.asks());
+    one.window().close();
+    two.window().close();
+    check!("and then Copylatch stays", !quit());
+    drop((one, two));
+    spin(mtm, 0.6);
+    let (one, two) = (edit(0), edit(1));
+    write(&one, "uno, cambiato");
+    ask();
+    // In the same turn of the loop, and without a word from the keyboard.
+    one.window().close();
+    two.text().setString(ns_string!("due, cambiato"));
+    check!("they are looked at again just before quitting", !quit() && two.window().isVisible());
+    two.window().close();
+    drop((one, two));
+    spin(mtm, 0.6);
+
     // As macOS does it, which stops here until the answer.
     let e = edit(0);
     e.text().setString(ns_string!("cambiato ancora"));
-    let keep_soon = || {
+    let keep_soon = |e: &Editor| {
         // SAFETY: the selector exists and takes one object argument.
         unsafe {
             let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
             e.performSelector_withObject_afterDelay_inModes(sel!(keepEditing:), None, 0.3, &modes);
         }
     };
-    keep_soon();
+    keep_soon(&e);
     let start = std::time::Instant::now();
     ns.terminate(None);
     let waited = start.elapsed().as_secs_f64();
     check!(format!("macOS waits for the answer: {waited:.1} s"), waited > 0.25 && e.window().isVisible() && !e.asks());
 
+    e.window().close();
+    drop(e);
+    spin(mtm, 0.6);
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    let e = edit(0);
+    write(&e, "da incollare");
+    // SAFETY: as above.
+    unsafe {
+        let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+        e.performSelector_withObject_afterDelay_inModes(sel!(useText:), None, 0.2, &modes);
+    }
+    let pasted = app().times_pasted();
+    TOO_SOON.set(false);
+    ns.terminate(None);
+    check!("a text used while macOS waits is pasted, and then it quits", {
+        app().times_pasted() == pasted + 1 && quit() && !TOO_SOON.get()
+    });
+    drop(e);
+    spin(mtm, 0.6);
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+    let e = edit(0);
+    write(&e, "cambiato ancora");
+
     // An update has already put the new version in place.
-    keep_soon();
+    keep_soon(&e);
     app().restart();
     spin(mtm, 0.1);
     check!("an update asks too, and lets one go on", !quit() && e.window().isVisible() && !e.asks());
@@ -4697,7 +4749,50 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     e.text().setString(ns_string!("cambiato di nuovo"));
     check!("uninstalling asks before it begins", !app().settle_texts(Leaving::Uninstalling) && e.asks());
     keep(&e);
+
+    // An update asks before it touches anything. This one would fail, and say so.
+    let u = app().updates();
+    let nowhere = std::env::temp_dir().join("copylatch-self-test-nowhere/Copylatch.app");
+    let url = format!("file://{}", nowhere.with_extension("zip").display());
+    let new = release_json("99.0.0", "Copylatch-99.0.0.zip", &url);
+    let offer = || u.offer(update::parse(new.as_bytes()).expect("valid"), Some(Place::trusting(&nowhere, "")), true);
+    let install = || {
+        u.told.take();
+        u.window().expect("the new version").click(2);
+        spin(mtm, 0.6);
+    };
+    let failed = || !u.told.borrow().is_empty();
+    offer();
+    install();
+    check!("an update asks before it is installed", e.asks() && !failed());
+    keep(&e);
+    spin(mtm, 0.6);
+    check!("it is not, if one goes on writing, but it is still offered", !failed() && u.window().is_some());
+    install();
+    discard(&e);
+    check!("without the text it goes on by itself", wait(mtm, &failed));
+    drop(e);
+
+    // What opens the new version waits for this one to quit, but not for long.
+    let e = edit(0);
+    write(&e, "scritto intanto");
+    keep_soon(&e);
+    u.relaunch(&nowhere);
+    spin(mtm, 0.1);
+    check!("nothing waits for Copylatch to quit while one is writing", !quit() && u.left_behind.get() == 0);
     e.window().close();
+    let leave = || {
+        // SAFETY: the method takes a notification, with no object, and returns nothing.
+        unsafe {
+            let news = NSNotification::notificationWithName_object(ns_string!("test"), None);
+            let _: () = msg_send![app(), leaving: &*news];
+        }
+    };
+    let restarts = quit();
+    leave();
+    leave();
+    check!("only when it does, and once", restarts && u.left_behind.get() == 1);
+    u.close();
     drop(e);
     spin(mtm, 0.6);
     app().apply(Settings::default());

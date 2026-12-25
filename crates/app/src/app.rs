@@ -97,6 +97,8 @@ pub enum Leaving {
     /// macOS is waiting too.
     Quitting,
     Uninstalling,
+    /// Before the new version is downloaded.
+    Updating,
 }
 
 pub struct Ivars {
@@ -147,6 +149,8 @@ pub struct Ivars {
     /// macOS lets us paste, as far as we know.
     may_paste: Cell<bool>,
     leaving: Cell<Option<Leaving>>,
+    /// ⌘V is about to be pressed, in the app behind.
+    pasting: Cell<bool>,
     /// A new version is in place and waits for this one to quit.
     restarting: Cell<bool>,
     beeps: Cell<u32>,
@@ -177,7 +181,13 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let waiting = self.ivars().leaving.get() == Some(Leaving::Quitting);
-            match self.settle_texts(Leaving::Quitting) {
+            let mut settled = self.settle_texts(Leaving::Quitting);
+            if settled && self.ivars().pasting.get() {
+                // Pressing ⌘V goes on from here.
+                self.ivars().leaving.set(Some(Leaving::Quitting));
+                settled = false;
+            }
+            match settled {
                 #[cfg(feature = "self-test")]
                 true if !self.ivars().live => {
                     crate::selftest::has_quit();
@@ -275,29 +285,31 @@ define_class!(
 
         #[unsafe(method(pressPaste:))]
         fn press_paste(&self, _: Option<&AnyObject>) {
-            self.ivars().pressed.set(Some((1, Instant::now())));
-            system::press_paste();
+            self.ivars().pasting.set(false);
+            if self.ivars().live {
+                self.ivars().pressed.set(Some((1, Instant::now())));
+                system::press_paste();
+            }
+            if self.ivars().leaving.get().is_some() && self.changed_texts().is_empty() {
+                self.leave();
+            }
         }
 
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise, or to erase what was deleted.
+        /// Nobody will be there to keep a promise, or to erase what was deleted. And after
+        /// an update the new version has to open.
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
+            self.ivars().updates.open_next();
         }
 
         /// Every changed text has had its answer.
         #[unsafe(method(goOn:))]
-        fn go_on(&self, _: Option<&AnyObject>) {
-            match self.ivars().leaving.take() {
-                Some(Leaving::Quitting) => self.answer_quitting(true),
-                Some(Leaving::Uninstalling) => uninstall::start(),
-                None => {}
-            }
-        }
+        fn go_on(&self, _: Option<&AnyObject>) { self.leave() }
 
         #[unsafe(method(restart:))]
         fn restart_action(&self, _: Option<&AnyObject>) {
@@ -462,6 +474,7 @@ impl App {
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
             leaving: Cell::default(),
+            pasting: Cell::default(),
             restarting: Cell::default(),
             beeps: Cell::default(),
             erase_after: Cell::new(Instant::now()),
@@ -980,7 +993,25 @@ impl App {
         false
     }
 
-    /// One answer of this kind is enough to stay.
+    /// Goes on with what was waiting for the changed texts.
+    fn leave(&self) {
+        // The app behind is still waiting for its ⌘V, which then comes back here.
+        if self.ivars().pasting.get() {
+            return;
+        }
+        // One of the others may have changed since they were looked at.
+        if !self.changed_texts().is_empty() {
+            return self.kept_editing();
+        }
+        match self.ivars().leaving.take() {
+            Some(Leaving::Quitting) => self.answer_quitting(true),
+            Some(Leaving::Uninstalling) => uninstall::start(),
+            Some(Leaving::Updating) => self.ivars().updates.install(),
+            None => {}
+        }
+    }
+
+    /// One answer of this kind is enough to stay, and so is writing in any of the texts.
     pub fn kept_editing(&self) {
         let Some(leaving) = self.ivars().leaving.take() else { return };
         self.changed_texts().iter().for_each(|e| e.ask(false));
@@ -992,7 +1023,8 @@ impl App {
     fn answer_quitting(&self, quit: bool) {
         #[cfg(feature = "self-test")]
         if quit && !self.ivars().live {
-            return crate::selftest::has_quit();
+            crate::selftest::has_quit();
+            return self.answer_quitting(false);
         }
         NSApplication::sharedApplication(self.mtm()).replyToApplicationShouldTerminate(quit);
     }
@@ -1150,12 +1182,17 @@ impl App {
         v.pastes.set(v.pastes.get() + 1);
         // The paste comes first.
         v.erase_after.set(v.erase_after.get().max(Instant::now() + Duration::from_secs_f64(PASTED_AFTER)));
+        v.pasting.set(true);
+        // The app behind needs a moment to get the keyboard back. Also while macOS waits to
+        // quit.
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe {
+            let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+            self.performSelector_withObject_afterDelay_inModes(sel!(pressPaste:), None, 0.06, &modes);
+        }
         if !v.live {
             return;
         }
-        // The app behind needs a moment to get the keyboard back.
-        // SAFETY: the selector exists and takes one object argument.
-        unsafe { self.performSelector_withObject_afterDelay(sel!(pressPaste:), None, 0.06) };
         if !self.deleted().is_empty() {
             // Erasing many clips takes longer than that, and the paste comes first.
             // SAFETY: as above, and it cancels only a request made by this object.
@@ -1931,6 +1968,11 @@ impl App {
     #[cfg(feature = "self-test")]
     pub fn editors(&self) -> Vec<Retained<Editor>> {
         self.ivars().editors.borrow().clone()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn is_pasting(&self) -> bool {
+        self.ivars().pasting.get()
     }
 
     #[cfg(feature = "self-test")]

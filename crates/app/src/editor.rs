@@ -103,6 +103,8 @@ define_class!(
         #[unsafe(method(textDidChange:))]
         fn text_changed(&self, _: &NSNotification) {
             self.ask(false);
+            // Also when it is another text that is asking.
+            app().kept_editing();
             self.update_buttons();
             // A dot in the red button.
             self.ivars().window.setDocumentEdited(self.is_changed());
