@@ -4,7 +4,7 @@
 //! still in another. The fingerprint of a clip tells whether its contents are the ones
 //! that were copied: SQLite itself does not notice when only those have changed.
 
-use crate::{Capture, Kind, Representation, store::STEPS, text};
+use crate::{Capture, Kind, Representation, erasing::cleared, store::STEPS, text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -14,6 +14,9 @@ const CLIPS: usize = 100;
 const BYTES: usize = 8_000_000;
 /// A damaged tree can go round in circles.
 const MOST_ROWS: usize = 10_000_000;
+/// More than anybody will ever copy: a larger identifier is noise, and SQLite would go on
+/// counting from there.
+const MOST_IDS: i64 = i32::MAX as i64;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rescued {
@@ -72,6 +75,11 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
     let (mut ids, known) = clips(&old);
     let reps = representations(&old);
     ids.extend(reps.keys());
+    let found = ids.len();
+    ids.retain(|id| (1..MOST_IDS).contains(id));
+    let known = known && ids.len() == found;
+    // What was being cleared stays out, and there is nothing left to clear.
+    let last = cleared(&old).unwrap_or(0);
     // What a later version of the app has added stays behind.
     let version: i64 = old.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
     let mut done = Rescued { clips: 0, all: known && version <= STEPS.len() as i64, settings };
@@ -84,7 +92,7 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
         let tx = new.transaction()?;
         let mut bytes = 0;
         for id in ids.by_ref().take(CLIPS) {
-            let (size, whole) = clip(&old, &tx, id, reps.get(&id).unwrap_or(&none), &mut at)?;
+            let (size, whole) = clip(&old, &tx, id, reps.get(&id).unwrap_or(&none), id <= last, &mut at)?;
             done.clips += u64::from(size.is_some());
             done.all &= whole;
             bytes += size.unwrap_or(0);
@@ -94,15 +102,23 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
         }
         tx.commit()?;
     }
+    // A new clip never takes the identifier of one that is gone.
+    let next = old.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'clips'", [], |r| r.get(0));
+    let next = next.ok().filter(|n| (1..MOST_IDS).contains(n)).unwrap_or(0).max(last);
+    new.execute("DELETE FROM sqlite_sequence WHERE name = 'clips'", [])?;
+    new.execute("INSERT INTO sqlite_sequence SELECT 'clips', MAX(?1, COALESCE(MAX(id), 0)) FROM clips", [next])?;
+    // Clearing deletes the damaged files too: none may stay behind with what was cleared.
+    done.all |= last > 0;
     Ok(done)
 }
 
-/// Copies one clip. Returns how large it is, if it was saved, and whether all of it was.
+/// Copies one clip, or only if it is pinned when it was `cleared`. Returns how large it is, if it was saved, and whether all of it was.
 fn clip(
     old: &Connection,
     new: &Connection,
     id: i64,
     reps: &BTreeSet<i64>,
+    cleared: bool,
     at: &mut i64,
 ) -> Result<(Option<usize>, bool)> {
     let facts = old
@@ -111,6 +127,10 @@ fn clip(
              width, height FROM clips NOT INDEXED WHERE id = ?1",
         )
         .and_then(|mut st| st.query_row([id], Facts::read));
+    // Nor is anything missing without the one that was being overwritten.
+    if cleared && !facts.as_ref().is_ok_and(|f| f.pin.is_some()) || facts.as_ref().is_ok_and(|f| f.print.is_empty()) {
+        return Ok((None, true));
+    }
     let mut parts: Vec<(i64, Representation)> = Vec::new();
     for rep in reps {
         let part = old.prepare_cached("SELECT seq, item, uti, data FROM reps WHERE rowid = ?1").and_then(|mut st| {

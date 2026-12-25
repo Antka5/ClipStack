@@ -7,8 +7,8 @@
 //! With no space left at all, the first one takes that of a file kept for this.
 
 use crate::Kind;
-use crate::store::{DAMAGED_MS, DAY_MS, Retention, Store, disk_error, remove_if_there, sibling};
-use rusqlite::{ErrorCode, MAIN_DB, OptionalExtension, Result, params};
+use crate::store::{DAMAGED_MS, DAY_MS, Retention, Store, disk_error, remove_if_there, remove_unfinished, sibling};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OptionalExtension, Result, params};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -31,12 +31,16 @@ const ROOM_FOR_RESERVE: u64 = 4 * RESERVE_BYTES;
 /// behind, and a little more.
 const ROOM_FOR_COPIES: u64 = 2 * RESERVE_BYTES;
 
-/// Unpinned clips up to this identifier are being erased, and do not exist any more for
-/// anybody. In the settings, so that it goes on after a restart.
-const CLEARING: &str = "clearing";
-/// The large clip that is being overwritten. If the app is stopped, what is left of it is
-/// of no use.
-pub(crate) const WIPING: &str = "wiping";
+/// The fingerprint of the clip that is being overwritten, which no other clip can have. It
+/// has lost everything else too, so nobody finds it, and no change can bring it back.
+const LEAVING: &[u8] = &[];
+
+/// Unpinned clips up to the number that this gives are being erased, and do not exist any
+/// more for anybody. It is a number that SQLite leaves to the app at the very beginning of
+/// the file: without that page nothing can be read, so what was cleared never comes back.
+pub(crate) fn cleared(db: &Connection) -> Result<i64> {
+    db.query_row("PRAGMA application_id", [], |r| r.get(0))
+}
 
 /// What the limits leave out: found once, erased in many steps.
 pub(crate) struct Expired {
@@ -49,15 +53,23 @@ pub(crate) struct Expired {
 impl Store {
     /// Goes on from where the last run was stopped. Called while opening.
     pub(crate) fn resume_erasing(&self) -> Result<()> {
-        let read = |key: &str| {
-            let sql = "SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1";
-            self.db.query_row(sql, [key], |r| r.get::<_, i64>(0)).optional()
-        };
-        self.clearing.set(read(CLEARING)?.unwrap_or(0));
-        if let Some(id) = read(WIPING)? {
-            self.delete(id)?;
-        }
+        self.clearing.set(cleared(&self.db)?);
+        let sql = "SELECT id FROM clips WHERE fingerprint = ?1";
+        self.leaving.set(self.db.query_row(sql, [LEAVING], |r| r.get(0)).optional()?.unwrap_or(0));
         Ok(())
+    }
+
+    fn set_clearing(&self, last: i64) -> Result<()> {
+        let last = i32::try_from(last).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, last))?;
+        self.db.pragma_update(None, "application_id", last)?;
+        self.clearing.set(last.into());
+        Ok(())
+    }
+
+    /// The clips that there are for whoever looks, as a condition on this table.
+    pub(crate) fn there(&self, clips: &str) -> String {
+        let (last, leaving) = (self.clearing.get(), self.leaving.get());
+        format!("(({clips}.pin IS NOT NULL OR {clips}.id > {last}) AND {clips}.id <> {leaving})")
     }
 
     /// Erases the first of these clips, as many as fit in a step, and returns how many are
@@ -69,6 +81,10 @@ impl Store {
 
     fn try_erase_some(&self, ids: &[i64]) -> Result<usize> {
         let Some(first) = ids.first() else { return Ok(0) };
+        // The one that was begun comes before any other, and whatever has changed since.
+        if self.leaving.get() != 0 {
+            return self.leave_some().map(|_| 0);
+        }
         if self.free_pages()? > PAGES {
             // Left by a large clip.
             self.reclaim_some()?;
@@ -83,34 +99,76 @@ impl Store {
             }
             count += 1;
         }
-        if bytes > BYTES && count == 1 && self.wipe_some(*first)? {
-            return Ok(0);
+        if bytes > BYTES && count == 1 {
+            self.start_leaving(*first)?;
+            return self.leave_some().map(|_| 0);
         }
-        self.each(&ids[..count], |id| {
-            self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
-            self.db.execute("DELETE FROM settings WHERE key = ?1 AND value = ?2", params![WIPING, id.to_string()])?;
-            Ok(())
-        })?;
+        self.each(&ids[..count], |id| self.db.execute("DELETE FROM clips WHERE id = ?1", [id]).map(drop))?;
         self.reclaim_some()?;
         Ok(count)
     }
 
-    /// Overwrites a piece of the large contents of a clip, or takes them away once they are
-    /// all zeros. In one go they would need as much room again in the log. False when there
-    /// is nothing large left.
-    fn wipe_some(&self, id: i64) -> Result<bool> {
-        let sql = "SELECT rowid, length(data) FROM reps WHERE clip = ?1 AND length(data) > ?2 LIMIT 1";
-        let large: Option<(i64, i64)> =
-            self.db.prepare_cached(sql)?.query_row([id, BYTES / 2], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let Some((rep, size)) = large else { return Ok(false) };
-        let from = match self.wiped.get() {
-            Some((same, done)) if same == rep => done,
-            _ => 0,
-        };
+    /// Takes everything from a clip but its contents, which are too large for a step.
+    fn start_leaving(&self, id: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for table in ["search", "texts", "thumbs"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE clip = ?1"), [id])?;
+        }
+        tx.execute(
+            "UPDATE clips SET fingerprint = ?2, title = '', app_id = NULL, app_name = NULL, app_folded = NULL,
+             source_url = NULL, first_at = 0, last_at = 0, pin = NULL, bytes = 0, name = NULL, name_folded = NULL
+             WHERE id = ?1",
+            params![id, LEAVING],
+        )?;
+        tx.commit()?;
+        self.leaving.set(id);
+        self.wiped.set(None);
+        Ok(())
+    }
+
+    /// One more step for the clip that is leaving. True when it is gone.
+    fn leave_some(&self) -> Result<bool> {
+        let id = self.leaving.get();
+        if self.free_pages()? > PAGES {
+            self.reclaim_some()?;
+            return Ok(false);
+        }
+        // Its next contents, as many as fit.
+        let (mut reps, mut bytes, mut all) = (Vec::new(), 0, true);
+        let mut st = self.db.prepare_cached("SELECT rowid, length(data) FROM reps WHERE clip = ?1 ORDER BY rowid")?;
+        let mut rows = st.query([id])?;
+        while let Some(r) = rows.next()? {
+            let (rep, size): (i64, i64) = (r.get(0)?, r.get(1)?);
+            if !reps.is_empty() && (bytes + size > BYTES || reps.len() == CLIPS) {
+                all = false;
+                break;
+            }
+            reps.push(rep);
+            bytes += size;
+        }
+        drop(rows);
+        drop(st);
+        if bytes > BYTES {
+            self.wipe_some(reps[0], bytes)?;
+            return Ok(false);
+        }
+        if all {
+            self.db.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+            self.leaving.set(0);
+        } else {
+            self.each(reps, |rep| self.db.execute("DELETE FROM reps WHERE rowid = ?1", [rep]).map(drop))?;
+        }
+        self.reclaim_some()?;
+        Ok(all)
+    }
+
+    /// Overwrites a piece of a content larger than a step, or takes it away once it is all
+    /// zeros. In one go it would need as much room again in the log.
+    fn wipe_some(&self, rep: i64, size: i64) -> Result<()> {
+        let from = self.wiped.get().filter(|(same, _)| *same == rep).map_or(0, |(_, done)| done);
         if from < size {
             let zeros = vec![0; (size - from).min(BYTES) as usize];
             let tx = self.db.unchecked_transaction()?;
-            tx.execute("INSERT OR REPLACE INTO settings VALUES(?1, ?2)", params![WIPING, id.to_string()])?;
             let mut contents = tx.blob_open(MAIN_DB, "reps", "data", rep, false)?;
             contents.write_at(&zeros, from as usize)?;
             contents.close()?;
@@ -125,8 +183,7 @@ impl Store {
             self.wiped.set(None);
         }
         self.log_left.set(true);
-        self.empty_log_left()?;
-        Ok(true)
+        self.empty_log_left()
     }
 
     /// Erases clips to the last one.
@@ -144,18 +201,22 @@ impl Store {
     /// clips, and `clear_some` erases them. Damaged histories go too.
     pub fn start_clearing(&self) -> Result<()> {
         // First, and whatever happens to the rest: it works also with a full disk.
+        let unfinished = self.path().map_or(Ok(()), remove_unfinished);
         let damaged = self.delete_damaged(i64::MAX);
-        let last = self.with_reserve(|| {
-            let last = self.db.query_row("SELECT COALESCE(MAX(id), 0) FROM clips", [], |r| r.get::<_, i64>(0))?;
-            let sql = "INSERT OR REPLACE INTO settings VALUES(?1, ?2)";
-            self.db.execute(sql, params![CLEARING, last.to_string()]).map(|_| last)
+        let started = self.with_reserve(|| {
+            let last = self.db.query_row("SELECT COALESCE(MAX(id), 0) FROM clips", [], |r| r.get(0))?;
+            self.set_clearing(last)
         });
-        self.clearing.set(self.noting(last)?);
-        damaged
+        self.noting(started)?;
+        unfinished.and(damaged)
     }
 
     /// One more step. False when there is nothing left to clear.
     pub fn clear_some(&self) -> Result<bool> {
+        if self.leaving.get() != 0 {
+            let step = self.with_reserve(|| self.leave_some());
+            return self.noting(step).map(|_| true);
+        }
         if !self.is_clearing() {
             return Ok(false);
         }
@@ -172,8 +233,7 @@ impl Store {
         if self.with_reserve(|| self.reclaim_some())? {
             return Ok(true);
         }
-        self.with_reserve(|| self.db.execute("DELETE FROM settings WHERE key = ?1", [CLEARING]))?;
-        self.clearing.set(0);
+        self.with_reserve(|| self.set_clearing(0))?;
         self.make_reserve();
         Ok(false)
     }
@@ -185,7 +245,7 @@ impl Store {
     /// Gives back what is not erased yet.
     pub fn stop_clearing(&self) -> Result<()> {
         self.clearing.set(0);
-        self.db.execute("DELETE FROM settings WHERE key = ?1", [CLEARING]).map(drop)
+        self.set_clearing(0)
     }
 
     /// The same as `start_clearing`, to the end. Returns how many clips there were.
@@ -213,6 +273,9 @@ impl Store {
         if self.is_clearing() {
             // Those are leaving anyway.
             return Ok(None);
+        }
+        if self.leaving.get() != 0 {
+            return self.with_reserve(|| self.leave_some()).map(|gone| Some(gone.into()));
         }
         let mut expired = self.expired.borrow_mut();
         if expired.as_ref().is_none_or(|e| e.limits != *r) {
@@ -258,33 +321,34 @@ impl Store {
 
     /// The clips that are too old, or too many. The first to go comes last.
     fn over(&self, r: &Retention, now: i64, trusted: bool) -> Result<Vec<(i64, i64)>> {
-        let mut over = Vec::new();
-        let mut add = |sql: &str, values: [i64; 2]| -> Result<()> {
-            let mut st = self.db.prepare(sql)?;
-            for row in st.query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))? {
-                over.push(row?);
-            }
-            Ok(())
+        // Before this moment, for each kind.
+        let since = |days: Option<u32>| {
+            days.filter(|_| trusted).map_or(i64::MIN, |d| now.saturating_sub(i64::from(d) * DAY_MS))
         };
+        let old = format!(
+            "last_at < CASE kind WHEN {} THEN {} WHEN {} THEN {} ELSE {} END",
+            Kind::Image as i64,
+            since(r.image_days),
+            Kind::File as i64,
+            since(r.file_days),
+            since(r.text_days),
+        );
+        // Newest first, keep adding sizes: what goes over the limit is out. Those that are too
+        // old leave their room to the others.
+        let too_many = format!(
+            "SELECT id, last_at FROM (
+                 SELECT id, last_at, SUM(bytes) OVER (ORDER BY last_at DESC, id DESC) AS total
+                 FROM clips WHERE pin IS NULL AND NOT ({old})) WHERE total > ?1 ORDER BY last_at DESC, id DESC"
+        );
+        let too_old = format!("SELECT id, last_at FROM clips WHERE pin IS NULL AND ({old}) ORDER BY last_at DESC");
+        let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+        let mut over = Vec::new();
         if let Some(max) = r.max_bytes {
-            // Newest first, keep adding sizes: what goes over the limit is out.
-            let sql = "SELECT id, last_at FROM (
-                           SELECT id, last_at, SUM(bytes) OVER (ORDER BY last_at DESC, id DESC) AS total
-                           FROM clips WHERE pin IS NULL) WHERE total > ?1 AND ?2 = 0 ORDER BY last_at DESC, id DESC";
-            add(sql, [i64::try_from(max).unwrap_or(i64::MAX), 0])?;
+            let max = i64::try_from(max).unwrap_or(i64::MAX);
+            over = self.db.prepare(&too_many)?.query_map([max], read)?.collect::<Result<_>>()?;
         }
-        let ages = [
-            (Kind::Text, r.text_days),
-            (Kind::Link, r.text_days),
-            (Kind::Image, r.image_days),
-            (Kind::File, r.file_days),
-        ];
-        for (kind, days) in ages {
-            if let Some(d) = days.filter(|_| trusted) {
-                let sql = "SELECT id, last_at FROM clips WHERE pin IS NULL AND kind = ?1 AND last_at < ?2
-                           ORDER BY last_at DESC";
-                add(sql, [kind as i64, now - i64::from(d) * DAY_MS])?;
-            }
+        for row in self.db.prepare(&too_old)?.query_map([], read)? {
+            over.push(row?);
         }
         Ok(over)
     }

@@ -14,10 +14,10 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **Erasing goes in steps.** Each byte is written about three times: zeros in the log, zeros in the history, and what comes after moved into the gap. In one go, clearing 700 MB of pictures stopped the app for more than four seconds and took as much free space again. Now a step takes at most 100 clips or 8 MB and empties the log before the next one: about 50 ms, a tenth of a second at worst, with a pause in between for everything else.
 
-- **For the user it has already happened.** The settings keep the last clip that was cleared, and nobody finds the ones before it any more, also after a restart, which goes on from there. Copied again meanwhile, one of those is a new clip.
+- **For the user it has already happened.** The history remembers the last clip that was cleared, and nobody finds the ones before it any more, also after a restart, which goes on from there. Copied again or saved from an open window meanwhile, one of those is a new clip. That number is in `application_id`, at the very beginning of the file, and not in a table that could be damaged alone: without that page nothing at all can be read, so what was cleared never comes back.
 - **Nothing is slower for it.** While the panel is open it waits. Quitting waits for clips that were deleted, because they would come back, and at most five seconds for a history being cleared.
-- **A clip larger than a step is first overwritten in pieces**, then taken away. Stopped halfway it does not come back full of zeros.
-- **Limits work in the same way**: what is over them is found once, and looked at again before it goes.
+- **A clip larger than a step goes in pieces**, whether it is one large picture or many. The first step takes away its fingerprint, pin, name and everything else that finds it, so nobody can use it half erased, no change brings it back, and any later step goes on with it before all others.
+- **Limits work in the same way**: what is over them is found once, and looked at again before it goes. What is too old does not count for the limit on space, or it would push out clips that fit.
 
 **A full disk can still be cleared.** That is when one looks for something to delete, and deleting needs a little space first. Without any, SQLite cannot even open the history. So 12 MB are kept in a file called `reserve`, made of real bytes, only where at least 48 MB are free. Opening and erasing give it up when there is no other way. Until it is there again, copies are refused with less than 24 MB left: they would take the space, and then nothing could be erased.
 
@@ -31,7 +31,9 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 - **The fingerprint decides.** SQLite does not notice noise inside a text. A clip whose contents do not match its fingerprint is left out: pasting a wrong word is worse than not having it. Contents that have lost everything else come back without app, name and pin.
 - **The damaged file stays for 30 days only if something is missing**, because it is full of clips. The alert says until when, and can delete it at once. Clearing the history deletes it too.
 - **Damage is also noticed later.** Opening a history reads very little of it. When the list, a clip or a new copy meets the damage, the same is done within half a second, once for each launch. The clips keep their identifiers, so everything else goes on.
-- **The old file is in its place until the new one is whole.** With the disk full, or if the app is killed halfway, nothing has changed.
+- **The old file is in its place until the new one is whole.** With the disk full, or if the app is killed halfway, nothing has changed. The half made one is full of clips too: the next launch deletes it, and so does clearing.
+- **What was being cleared is not recovered**, and new clips never take the identifier of one that was cleared.
+- **An empty file is a damaged one.** SQLite would take it for a new history, and the settings would be written over with those of a first launch.
 
 **The settings are also in a file of their own.** They are in the history, and with it they would start over: the apps one never wants to save from would be saved again, and a pause would be over. So each change is written to `settings.json` too, in one step and only for the user. As long as the history can be read, its own settings win and the file is written again at launch, because an older version of the app may have changed them. After damage the file comes first. When there is nothing at all, the alert says that the list of apps has to be made again.
 

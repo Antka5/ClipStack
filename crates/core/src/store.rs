@@ -1,9 +1,13 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
-use crate::erasing::{Expired, RESERVE, WIPING, give_reserve};
+use crate::erasing::{Expired, RESERVE, give_reserve};
 use crate::{
-    Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, rescue::rescue, text,
+    Capture, Kind, Query, Representation, Settings, Sum,
+    classify::is_image,
+    query::Days,
+    rescue::{Rescued, rescue},
+    text,
 };
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
 use std::cell::{Cell, RefCell};
@@ -83,6 +87,8 @@ pub struct Store {
     pub(crate) log_left: Cell<bool>,
     /// The last clip of those being cleared, or 0.
     pub(crate) clearing: Cell<i64>,
+    /// The large clip that is being overwritten, or 0.
+    pub(crate) leaving: Cell<i64>,
     /// How much of a large content is already zeros: its row, and the bytes.
     pub(crate) wiped: Cell<Option<(i64, i64)>>,
     pub(crate) expired: RefCell<Option<Expired>>,
@@ -183,12 +189,17 @@ impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         // Only for the user, also in a copy of the folder. SQLite gives the same
         // permissions to the files it adds.
-        let _ = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        let new = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).is_ok();
         for (_, file) in files(path) {
             let _ = std::fs::set_permissions(file, Permissions::from_mode(0o600));
         }
         let open = || Store::prepare(Connection::open(path)?);
-        open().or_else(|e| if give_reserve(path, &e) { open() } else { Err(e) })
+        let opened = open().or_else(|e| if give_reserve(path, &e) { open() } else { Err(e) });
+        if new && opened.is_err() && is_empty(path) {
+            // The next time it would look like one that has lost everything.
+            let _ = std::fs::remove_file(path);
+        }
+        opened
     }
 
     pub fn in_memory() -> Result<Store> {
@@ -206,6 +217,12 @@ impl Store {
             // Stopped just before the end, the last time.
             put_in_place(path)?;
         }
+        // Or halfway. It is full of clips that nobody would ever delete from there.
+        remove_unfinished(path)?;
+        if is_empty(path) {
+            // SQLite would take it for a new one, and the app would begin from nothing.
+            return Store::recover(path, now, settings().as_ref()).map(|(s, r)| (s, Some(r)));
+        }
         // Without the settings the app cannot begin.
         match Store::open(path).and_then(|s| s.settings().map(|_| s)) {
             Err(e) if is_damage(&e) => Store::recover(path, now, settings().as_ref()).map(|(s, r)| (s, Some(r))),
@@ -219,13 +236,10 @@ impl Store {
     ///
     /// `settings` win over those in the file, which may have been spoiled too.
     pub fn recover(path: &Path, now: i64, settings: Option<&Settings>) -> Result<(Store, Recovered)> {
-        let partial = path.with_extension("recovering.sqlite");
+        let partial = path.with_extension(PARTIAL);
         let found = remove_with_log(&partial).and_then(|()| {
             let mut new = Store::open(&partial)?;
-            let mut found = rescue(path, &mut new.db, now)?;
-            // Clearing deletes the damaged files too: none may stay behind with what was cleared.
-            new.resume_erasing()?;
-            found.all |= new.is_clearing();
+            let found = if is_empty(path) { Rescued::default() } else { rescue(path, &mut new.db, now)? };
             settings.map_or(Ok(()), |s| new.save_settings(s))?;
             // All of it in one file, which can be moved.
             new.empty_log_left()?;
@@ -235,8 +249,8 @@ impl Store {
         let found = found.inspect_err(|_| drop(remove_with_log(&partial)))?;
         let kept = (!found.all).then(|| path.with_extension(format!("damaged-{now}.sqlite")));
         if let Some(aside) = &kept {
-            let used = |file: &Path| std::fs::metadata(file).is_ok_and(|m| m.len() > 0);
-            for end in ["", "-wal"].iter().filter(|end| used(&with_end(path, end))) {
+            let used = |end: &str| end.is_empty() || std::fs::metadata(with_end(path, end)).is_ok_and(|m| m.len() > 0);
+            for end in ["", "-wal"].into_iter().filter(|end| used(end)) {
                 let (from, to) = (with_end(path, end), with_end(aside, end));
                 std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(drop)).map_err(disk_error)?;
             }
@@ -284,6 +298,7 @@ impl Store {
             db,
             log_left: Cell::new(true),
             clearing: Cell::default(),
+            leaving: Cell::default(),
             wiped: Cell::default(),
             expired: RefCell::default(),
             damaged: Cell::default(),
@@ -306,11 +321,8 @@ impl Store {
         if self.is_full() {
             return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
         }
-        self.wiped.set(None);
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // For whoever has cleared the history, what is still there is not.
-        let cleared = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
-        tx.execute(cleared, params![&print[..], self.clearing.get()])?;
+        forget_cleared(&tx, &print, self.clearing.get())?;
         let old: Option<i64> =
             tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
         let id = match old {
@@ -370,7 +382,7 @@ impl Store {
     }
 
     /// Puts another text in a clip, which keeps its place, its pin and where it came
-    /// from. False when the clip is not there any more. An error means that nothing changed.
+    /// from. False when the clip is not there any more, or was cleared. An error means that nothing changed.
     pub fn rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let r = self.try_rewrite(id, c, kind);
         self.noting(r)
@@ -379,8 +391,12 @@ impl Store {
     fn try_rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
-        self.wiped.set(None);
+        let there = format!("SELECT EXISTS(SELECT 1 FROM clips WHERE id = ?1 AND {})", self.there("clips"));
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(&there, [id], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+        forget_cleared(&tx, &print, self.clearing.get())?;
         // Another clip with that same text leaves its pin and its name, and goes.
         tx.execute(
             "UPDATE clips SET pin = COALESCE(clips.pin, twin.pin), name = COALESCE(clips.name, twin.name),
@@ -390,13 +406,10 @@ impl Store {
             params![id, &print[..]],
         )?;
         tx.execute("DELETE FROM clips WHERE fingerprint = ?2 AND id <> ?1", params![id, &print[..]])?;
-        let there = tx.execute(
+        tx.execute(
             "UPDATE clips SET kind = ?2, title = ?3, fingerprint = ?4, bytes = ?5 WHERE id = ?1",
             params![id, kind as i64, c.title(kind), &print[..], bytes as i64],
         )?;
-        if there == 0 {
-            return Ok(false);
-        }
         tx.execute("UPDATE search SET folded = ?2 WHERE clip = ?1", params![id, c.search_text(kind)])?;
         tx.execute("DELETE FROM reps WHERE clip = ?1", [id])?;
         fill(&tx, id, c)?;
@@ -419,8 +432,8 @@ impl Store {
         if !q.terms.is_empty() {
             sql.push_str(" JOIN search s ON s.clip = c.id LEFT JOIN texts t ON t.clip = c.id");
         }
-        sql.push_str(" WHERE (c.pin IS NOT NULL OR c.id > ?)");
-        args.push(Box::new(self.clearing.get()));
+        sql.push_str(" WHERE ");
+        sql.push_str(&self.there("c"));
         for t in &q.terms {
             args.push(Box::new(t.clone()));
             let n = args.len();
@@ -462,10 +475,11 @@ impl Store {
 
     fn read_clip(&self, id: i64) -> Result<Option<Clip>> {
         self.db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT id, kind, title, app_id, app_name, source_url, first_at, last_at, copies,
-                 pin IS NOT NULL, bytes, width, height, name FROM clips WHERE id = ?1",
-            )?
+                 pin IS NOT NULL, bytes, width, height, name FROM clips WHERE id = ?1 AND {}",
+                self.there("clips")
+            ))?
             .query_row([id], |r| {
                 let (w, h): (Option<u32>, Option<u32>) = (r.get(11)?, r.get(12)?);
                 Ok(Clip {
@@ -490,7 +504,8 @@ impl Store {
     /// Of the clips that are still there.
     pub fn sum(&self, ids: &[i64]) -> Result<Sum> {
         let mut sum = Sum::default();
-        let mut clip = self.db.prepare_cached("SELECT kind, pin IS NOT NULL, bytes FROM clips WHERE id = ?1")?;
+        let sql = format!("SELECT kind, pin IS NOT NULL, bytes FROM clips WHERE id = ?1 AND {}", self.there("clips"));
+        let mut clip = self.db.prepare_cached(&sql)?;
         for id in ids {
             let found = clip.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?))).optional()?;
             if let Some((kind, pinned, bytes)) = found {
@@ -511,6 +526,9 @@ impl Store {
     }
 
     fn read_representations(&self, id: i64) -> Result<Vec<Representation>> {
+        if id == self.leaving.get() {
+            return Ok(Vec::new());
+        }
         self.db
             .prepare_cached("SELECT item, uti, data FROM reps WHERE clip = ?1 ORDER BY item, seq")?
             .query_map([id], |r| Ok(Representation { item: r.get(0)?, uti: r.get(1)?, data: r.get(2)? }))?
@@ -519,6 +537,9 @@ impl Store {
 
     /// The address of the first file, as the pasteboard gave it.
     pub fn first_file(&self, id: i64) -> Result<Option<String>> {
+        if id == self.leaving.get() {
+            return Ok(None);
+        }
         self.db
             .prepare_cached("SELECT data FROM reps WHERE clip = ?1 AND uti = 'public.file-url' ORDER BY item LIMIT 1")?
             .query_row([id], |r| Ok(String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)?).into_owned()))
@@ -534,13 +555,13 @@ impl Store {
     /// already failed.
     pub fn unread_image(&self) -> Result<Option<i64>> {
         self.db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT c.id FROM clips c LEFT JOIN texts t ON t.clip = c.id
-                 WHERE c.kind = ?1 AND t.text IS NULL AND COALESCE(t.tries, 0) < ?2
-                   AND (c.pin IS NOT NULL OR c.id > ?3)
+                 WHERE c.kind = ?1 AND t.text IS NULL AND COALESCE(t.tries, 0) < ?2 AND {}
                  ORDER BY COALESCE(t.tries, 0), c.last_at DESC, c.id DESC LIMIT 1",
-            )?
-            .query_row(params![Kind::Image as i64, MAX_TRIES, self.clearing.get()], |r| r.get(0))
+                self.there("c")
+            ))?
+            .query_row(params![Kind::Image as i64, MAX_TRIES], |r| r.get(0))
             .optional()
     }
 
@@ -555,13 +576,12 @@ impl Store {
     /// not be read. The clip may be gone in the meantime.
     pub fn set_image_text(&self, id: i64, found: Option<&str>) -> Result<()> {
         let folded = found.map(|t| text::fold(text::prefix(t, text::SEARCH_CHARS)));
-        self.db
-            .execute(
-                "INSERT INTO texts(clip, tries, folded, text) SELECT id, 1, ?2, ?3 FROM clips WHERE id = ?1
-                 ON CONFLICT(clip) DO UPDATE SET tries = tries + 1, folded = excluded.folded, text = excluded.text",
-                params![id, folded, found],
-            )
-            .map(drop)
+        let sql = format!(
+            "INSERT INTO texts(clip, tries, folded, text) SELECT id, 1, ?2, ?3 FROM clips WHERE id = ?1 AND {}
+             ON CONFLICT(clip) DO UPDATE SET tries = tries + 1, folded = excluded.folded, text = excluded.text",
+            self.there("clips")
+        );
+        self.db.execute(&sql, params![id, folded, found]).map(drop)
     }
 
     /// The text inside an image, if there is any.
@@ -586,6 +606,9 @@ impl Store {
 
     /// The beginning of the text, so previews never load a whole book.
     pub fn text(&self, id: i64, max_bytes: u32) -> Result<Option<String>> {
+        if id == self.leaving.get() {
+            return Ok(None);
+        }
         let mut texts = self.db.prepare_cached(
             "SELECT substr(data, 1, ?2) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item",
         )?;
@@ -624,7 +647,8 @@ impl Store {
 
     /// Marks a clip as just used, so it moves to the top.
     pub fn touch(&self, id: i64, now: i64) -> Result<()> {
-        self.db.execute("UPDATE clips SET last_at = ?2 WHERE id = ?1", [id, now]).map(drop)
+        let sql = format!("UPDATE clips SET last_at = ?2 WHERE id = ?1 AND {}", self.there("clips"));
+        self.db.execute(&sql, [id, now]).map(drop)
     }
 
     /// The same for several clips. They keep their order, with the first one at the top.
@@ -642,16 +666,15 @@ impl Store {
         } else {
             "UPDATE clips SET pin = NULL WHERE id = ?1"
         };
-        self.db.execute(sql, [id]).map(drop)
+        self.db.execute(&format!("{sql} AND {}", self.there("clips")), [id]).map(drop)
     }
 
     /// Shows a name in place of the title of a clip. An empty one gives the title back.
     pub fn set_name(&self, id: i64, name: &str) -> Result<()> {
         let name = Some(text::title(name)).filter(|n| !n.is_empty());
         let folded = name.as_deref().map(text::fold);
-        self.db
-            .execute("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1", params![id, name, folded])
-            .map(drop)
+        let sql = format!("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1 AND {}", self.there("clips"));
+        self.db.execute(&sql, params![id, name, folded]).map(drop)
     }
 
     /// The first one goes above the others, under what is pinned already.
@@ -727,8 +750,8 @@ impl Store {
 
     /// Clips stored and bytes they take.
     pub fn usage(&self) -> Result<(u64, u64)> {
-        let sql = "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM clips WHERE pin IS NOT NULL OR id > ?1";
-        self.db.query_row(sql, [self.clearing.get()], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+        let sql = format!("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM clips WHERE {}", self.there("clips"));
+        self.db.query_row(&sql, [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -762,6 +785,9 @@ impl Store {
         .map_err(|e| e.to_string())?;
         self.db.close().map_err(|(_, e)| e.to_string())?;
         if keep.history {
+            if let Some(file) = &file {
+                remove_unfinished(&dir.join(file)).map_err(|e| e.to_string())?;
+            }
             let unwanted = [Some(RESERVE), Some(LOCK), (!keep.settings).then_some(SETTINGS_COPY)];
             let removed = unwanted.into_iter().flatten().try_for_each(|name| remove_if_there(&dir.join(name)));
             return removed.map_err(|e| e.to_string());
@@ -786,10 +812,9 @@ impl Store {
     /// What was cleared is not a part of the history to keep.
     fn finish_clearing(&self, settings: bool) -> Result<()> {
         while self.clear_some()? {}
-        if settings {
-            return Ok(());
+        if !settings {
+            self.db.execute("DELETE FROM settings", [])?;
         }
-        self.db.execute("DELETE FROM settings", [])?;
         self.reclaim()
     }
 
@@ -829,6 +854,18 @@ pub const LOCK: &str = "lock";
 
 /// The end of the name of a recovered history that has still to take its place.
 const READY: &str = "recovered.sqlite";
+
+/// And of one that is still being filled.
+const PARTIAL: &str = "recovering.sqlite";
+
+/// Deletes what a recovery has left when it was stopped.
+pub(crate) fn remove_unfinished(path: &Path) -> Result<()> {
+    remove_with_log(&path.with_extension(PARTIAL)).and_then(|()| remove_with_log(&path.with_extension(READY)))
+}
+
+fn is_empty(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == 0)
+}
 
 /// The last step of a recovery. The log is that of the damaged one, and must not be put
 /// in the new one.
@@ -902,10 +939,14 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
         .collect()
 }
 
+/// For whoever has cleared the history, what is still there is not.
+fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
+    let sql = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
+    db.execute(sql, params![print, last]).map(drop)
+}
+
 /// Writes the contents of a clip.
 pub(crate) fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
-    // The new ones are whole, whatever was being done to the old ones.
-    db.execute("DELETE FROM settings WHERE key = ?1 AND value = ?2", params![WIPING, id.to_string()])?;
     let mut row = db.prepare_cached("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)")?;
     for (seq, r) in c.reps.iter().enumerate() {
         row.execute(params![id, r.item, seq as i64, r.uti, r.data])?;

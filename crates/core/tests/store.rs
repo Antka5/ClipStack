@@ -987,8 +987,74 @@ fn what_was_being_cleared_is_not_set_aside() {
     let pages = std::fs::metadata(&path).unwrap().len() / 4096;
     ruin(&path, pages / 2..pages / 2 + 10);
     let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
-    assert!(found.kept.is_none() && s.is_clearing());
+    assert!(found.kept.is_none() && !s.is_clearing());
     assert_eq!(ids(&s, ""), [9, 4, new]);
+}
+
+#[test]
+fn what_was_cleared_does_not_come_back_with_a_recovery() {
+    let dir = TempDir::new("rescue-cleared");
+    let path = dir.0.join("history.sqlite");
+    for name in ["settings", "search", "clips", "clips_by_time", "sqlite_autoindex_reps_1", "sqlite_sequence"] {
+        let _ = std::fs::remove_file(&path);
+        filled(&path);
+        let s = Store::open(&path).unwrap();
+        s.start_clearing().unwrap();
+        s.clear_some().unwrap();
+        assert!(s.is_clearing());
+        drop(s);
+        ruin(&path, [root(&path, name)]);
+        let (mut s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+        // Without its row nobody knows that a clip was pinned.
+        let pinned: &[i64] = if name == "clips" { &[] } else { &[9, 4] };
+        assert_eq!((ids(&s, ""), found.clips), (pinned.to_vec(), pinned.len() as u64), "{name}");
+        let new = text(&mut s, "nuovo", 2_000_000);
+        assert!(new > CLIPS, "{new} after damage in {name}");
+        while s.clear_some().unwrap() {}
+        assert_eq!(ids(&s, ""), [pinned, &[new]].concat(), "{name}");
+        drop(s);
+        assert_eq!(names(&dir.0), ["history.sqlite"]);
+    }
+}
+
+#[test]
+fn an_empty_file_is_a_damaged_history() {
+    let dir = TempDir::new("empty");
+    let path = dir.0.join("history.sqlite");
+    let last = Settings { max_mb: 500, ignored_apps: vec!["a.b".into()], ..Default::default() };
+    std::fs::write(&path, "").unwrap();
+    let (s, found) = Store::open_or_recover(&path, 42, || Some(last.clone())).unwrap();
+    let found = found.expect("said to be damaged");
+    assert!(found.clips == 0 && found.settings && found.kept.is_some());
+    assert_eq!(s.settings().unwrap(), last);
+    drop(s);
+    // One that is not there is new.
+    let other = dir.0.join("other.sqlite");
+    assert!(Store::open_or_recover(&other, 42, || panic!("not damaged")).unwrap().1.is_none());
+}
+
+#[test]
+fn a_recovery_left_halfway_is_deleted() {
+    let dir = TempDir::new("rescue-left");
+    let path = dir.0.join("history.sqlite");
+    let leave = || {
+        for end in ["", "-wal", "-shm"] {
+            std::fs::write(dir.0.join(format!("history.recovering.sqlite{end}")), "SEGRETO").unwrap();
+        }
+    };
+    drop(Store::open(&path).unwrap());
+    // The damage was in a page that nobody reads now.
+    leave();
+    let (mut s, found) = Store::open_or_recover(&path, 42, || None).unwrap();
+    assert!(found.is_none() && !trace(&dir.0, "SEGRETO"));
+    text(&mut s, "uno", 1);
+    leave();
+    s.clear().unwrap();
+    assert!(!trace(&dir.0, "SEGRETO"));
+    // Also when the app goes and the history stays.
+    leave();
+    s.remove(&dir.0, Keep { history: true, settings: true }).unwrap();
+    assert!(!trace(&dir.0, "SEGRETO"));
 }
 
 #[test]
@@ -1226,30 +1292,140 @@ fn a_large_clip_is_erased_in_pieces() {
     let large = add(&mut s, uti::PNG, &blob, "Safari", 1);
     let small = text(&mut s, "resta", 2);
     s.release_memory();
-    let log = || std::fs::metadata(dir.0.join("history.sqlite-wal")).unwrap().len();
-    let mut steps = 0;
-    while s.erase_some(&[large]).unwrap() == 0 {
-        // Its place in the log is used again and again.
-        assert!(log() < 9_000_000, "{} bytes in the log", log());
-        steps += 1;
-    }
-    assert!(steps > 3 && s.clip(large).unwrap().is_none());
+    erase_watching_the_log(&s, &dir.0, &[large]);
+    assert!(s.clip(large).unwrap().is_none());
     s.delete_all(&[]).unwrap();
     assert!(!trace(&dir.0, "SEGRETO") && std::fs::metadata(&path).unwrap().len() < 200_000);
 
-    // Copied again halfway, it is whole.
+    // Copied again halfway, it is another clip, and whole.
     let large = add(&mut s, uti::PNG, &blob, "Safari", 3);
     s.erase_some(&[large]).unwrap();
-    assert_eq!(add(&mut s, uti::PNG, &blob, "Safari", 4), large);
-    drop(s);
-    let s = Store::open(&path).unwrap();
-    assert!(s.representations(large).unwrap()[0].data == blob);
-    // Stopped halfway, it does not come back full of zeros.
-    s.erase_some(&[large]).unwrap();
+    let again = add(&mut s, uti::PNG, &blob, "Safari", 4);
+    s.delete(large).unwrap();
+    assert_eq!(ids(&s, ""), [again, small]);
+    assert!(s.representations(again).unwrap()[0].data == blob);
+    // Stopped halfway, it does not come back full of zeros, and the rest goes too.
+    s.erase_some(&[again]).unwrap();
     drop(s);
     let s = Store::open(&path).unwrap();
     assert_eq!(ids(&s, ""), [small]);
+    s.enforce(&Retention::default(), 5).unwrap();
     assert!(!trace(&dir.0, "SEGRETO"));
+}
+
+/// A picture for each of these sizes, all in one clip.
+fn pictures(s: &mut Store, sizes: &[usize], at: i64) -> i64 {
+    let word = b"SEGRETO-DA-CANCELLARE";
+    let rep = |(item, size): (usize, &usize)| Representation {
+        item: item as u32,
+        uti: uti::PNG.into(),
+        data: word.repeat(size / word.len()),
+    };
+    let c = Capture { reps: sizes.iter().enumerate().map(rep).collect(), ..Capture::default() };
+    let (c, k) = c.normalize().unwrap();
+    s.insert(&c, k, None, at).unwrap().id
+}
+
+#[test]
+fn a_clip_of_many_pictures_is_erased_in_pieces_too() {
+    let dir = TempDir::new("pieces-many");
+    let mut s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    // None of them is large, or one is among small ones.
+    for sizes in [vec![3_000_000; 5], vec![1000, 20_000_000, 1000]] {
+        let id = pictures(&mut s, &sizes, 1);
+        erase_watching_the_log(&s, &dir.0, &[id]);
+        s.enforce(&Retention::default(), 2).unwrap();
+        assert!(ids(&s, "").is_empty() && !trace(&dir.0, "SEGRETO"));
+    }
+    // The first ones leave a gap, where the others are moved.
+    let many: Vec<i64> = (0..24).map(|i| pictures(&mut s, &[1_900_000 + i * 21], i as i64)).collect();
+    erase_watching_the_log(&s, &dir.0, &many);
+}
+
+/// Erases clips, and looks all the time at how large the log becomes: with a full disk
+/// there are only the 12 MB of the reserve.
+fn erase_watching_the_log(s: &Store, dir: &Path, ids: &[i64]) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (log, done) = (dir.join("history.sqlite-wal"), AtomicBool::new(false));
+    // Not what copying has left there.
+    let other = Connection::open(dir.join("history.sqlite")).unwrap();
+    other.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+    let most = std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let mut most = 0;
+            while !done.load(Relaxed) {
+                most = most.max(std::fs::metadata(&log).unwrap().len());
+            }
+            most
+        });
+        let erased = s.delete_all(ids);
+        done.store(true, Relaxed);
+        erased.unwrap();
+        watch.join().unwrap()
+    });
+    assert!((1_000_000..11_000_000).contains(&most), "{most} bytes in the log");
+}
+
+#[test]
+fn a_clip_half_erased_is_gone_whatever_happens_to_it() {
+    let dir = TempDir::new("half");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let large = add(&mut s, uti::PNG, &b"SEGRETO".repeat(3_000_000), "Safari", 1);
+    let small = text(&mut s, "resta", 2);
+    let r = Retention { max_bytes: Some(1000), ..Default::default() };
+    assert_eq!(s.enforce_some(&r, 1000).unwrap(), Some(0), "one step is not enough");
+    let gone = |s: &Store| {
+        assert_eq!(ids(s, ""), [small]);
+        assert!(s.clip(large).unwrap().is_none() && s.representations(large).unwrap().is_empty());
+        assert_eq!((s.usage().unwrap(), s.unread_image().unwrap()), ((1, 5), None));
+    };
+    gone(&s);
+    // The one who had it in front may still try.
+    s.set_pinned(large, true).unwrap();
+    s.touch(large, 5000).unwrap();
+    s.set_name(large, "SEGRETO").unwrap();
+    let (c, k) = clip(uti::TEXT, b"cambiato", "Note");
+    assert!(!s.rewrite(large, &c, k).unwrap());
+    gone(&s);
+    // It goes to the end also after a restart, and with no limits any more.
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    gone(&s);
+    s.enforce(&Retention::default(), 2000).unwrap();
+    gone(&s);
+    drop(s);
+    assert!(!trace(&dir.0, "SEGRETO") && std::fs::metadata(&path).unwrap().len() < 200_000);
+}
+
+#[test]
+fn what_is_too_old_leaves_its_room_to_the_others() {
+    let mut s = Store::in_memory().unwrap();
+    s.enforce(&Retention::default(), 9 * DAY).unwrap();
+    let old = text(&mut s, &"t".repeat(600), 1);
+    let image = add(&mut s, uti::PNG, &[7; 600], "Safari", DAY);
+    let r = Retention { image_days: Some(7), max_bytes: Some(1000), ..Default::default() };
+    // Until the clock is believed, the image stays, and it counts.
+    let trusted = 10 * DAY + 1;
+    assert_eq!(s.enforce(&r, trusted).unwrap(), 1);
+    assert_eq!(ids(&s, ""), [old], "not {image}");
+}
+
+#[test]
+fn a_cleared_text_that_is_still_open_becomes_a_new_clip() {
+    let mut s = Store::in_memory().unwrap();
+    let (open, twin) = (text(&mut s, "aperto", 1), text(&mut s, "gemello", 2));
+    s.set_name(twin, "Un nome cancellato").unwrap();
+    s.start_clearing().unwrap();
+    let (c, k) = clip(uti::TEXT, b"gemello", "Note");
+    assert!(!s.rewrite(open, &c, k).unwrap());
+    // What is still there gives nothing to the others either.
+    let new = text(&mut s, "nuovo", 3);
+    assert!(s.rewrite(new, &c, k).unwrap());
+    assert!(s.clip(new).unwrap().unwrap().name.is_none());
+    while s.clear_some().unwrap() {}
+    assert_eq!((ids(&s, ""), s.text(new, 100).unwrap().as_deref()), (vec![new], Some("gemello")));
 }
 
 #[test]
