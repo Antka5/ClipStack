@@ -975,6 +975,23 @@ fn the_contents_are_saved_also_without_what_was_known_of_them() {
 }
 
 #[test]
+fn what_was_being_cleared_is_not_set_aside() {
+    let dir = TempDir::new("rescue-clearing");
+    let path = dir.0.join("history.sqlite");
+    filled(&path);
+    let mut s = Store::open(&path).unwrap();
+    s.start_clearing().unwrap();
+    let new = text(&mut s, "nuovo", 400_000);
+    drop(s);
+    ruin(&path, [root(&path, "thumbs")]);
+    let pages = std::fs::metadata(&path).unwrap().len() / 4096;
+    ruin(&path, pages / 2..pages / 2 + 10);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert!(found.kept.is_none() && s.is_clearing());
+    assert_eq!(ids(&s, ""), [9, 4, new]);
+}
+
+#[test]
 fn damage_is_noticed_when_it_is_met() {
     let dir = TempDir::new("noticed");
     let path = dir.0.join("history.sqlite");

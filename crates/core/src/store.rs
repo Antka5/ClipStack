@@ -222,7 +222,10 @@ impl Store {
         let partial = path.with_extension("recovering.sqlite");
         let found = remove_with_log(&partial).and_then(|()| {
             let mut new = Store::open(&partial)?;
-            let found = rescue(path, &mut new.db, now)?;
+            let mut found = rescue(path, &mut new.db, now)?;
+            // Clearing deletes the damaged files too: none may stay behind with what was cleared.
+            new.resume_erasing()?;
+            found.all |= new.is_clearing();
             settings.map_or(Ok(()), |s| new.save_settings(s))?;
             // All of it in one file, which can be moved.
             new.empty_log_left()?;
