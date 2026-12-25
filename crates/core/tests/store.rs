@@ -1091,7 +1091,7 @@ fn damaged_histories_go_after_thirty_days() {
     // Not even these believe a clock that jumps.
     s.enforce(&Retention::default(), now + 365 * DAY).unwrap();
     drop(s);
-    assert_eq!(names(&dir.0), [&recent, "history.damaged-by-hand", "history.sqlite"]);
+    assert_eq!(names(&dir.0), [&recent, "history.damaged-by-hand", "history.sqlite", "reserve"]);
 }
 
 #[test]
@@ -1146,6 +1146,194 @@ fn saving_waits_for_another_copy_of_the_app() {
     busy(&mut |s| assert!(s.rewrite(id, &c, k).unwrap()));
     busy(&mut |s| s.save_settings(&Settings::default()).unwrap());
     busy(&mut |s| assert!(!s.insert(&c, k, None, 2).unwrap().new));
+}
+
+/// Whether something of this is in any file of the folder.
+fn trace(dir: &Path, words: &str) -> bool {
+    let has = |f: &String| std::fs::read(dir.join(f)).unwrap().windows(words.len()).any(|w| w == words.as_bytes());
+    names(dir).iter().any(has)
+}
+
+#[test]
+fn a_cleared_history_is_empty_at_once_and_erased_little_by_little() {
+    let dir = TempDir::new("steps");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    for i in 1..=250 {
+        text(&mut s, &format!("SEGRETO {i}"), i);
+    }
+    let image = add(&mut s, uti::PNG, b"SEGRETO in una immagine", "Safari", 251);
+    let (first, second) = (text(&mut s, "fissato", 252), text(&mut s, "fissato anche lui", 253));
+    s.pin_all(&[first, second], true).unwrap();
+    s.start_clearing().unwrap();
+    assert_eq!((ids(&s, ""), ids(&s, "segreto")), (vec![first, second], vec![]));
+    assert_eq!((s.usage().unwrap().0, s.unread_image().unwrap()), (2, None));
+    assert!(s.clear_some().unwrap() && s.clip(image).unwrap().is_none());
+    assert!(trace(&dir.0, "SEGRETO"), "not all of it in a step");
+
+    // What is copied meanwhile stays, also if it was there before.
+    let new = text(&mut s, "nuovo", 300);
+    let again = text(&mut s, "SEGRETO 7", 301);
+    assert!(again > new);
+    assert_eq!((s.clip(again).unwrap().unwrap().copies, s.text(again, 100).unwrap().unwrap()), (1, "SEGRETO 7".into()));
+    // After a restart it goes on, and nobody sees the others come back.
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert!(s.is_clearing());
+    assert_eq!(ids(&s, ""), [first, second, again, new]);
+    // A clip that is not pinned any more is not one of those.
+    s.set_pinned(first, false).unwrap();
+    assert!(!s.is_clearing());
+    assert_eq!(ids(&s, ""), [second, again, new, first]);
+    s.delete(again).unwrap();
+    assert!(!trace(&dir.0, "SEGRETO"));
+}
+
+#[test]
+fn clearing_can_be_given_up() {
+    let mut s = Store::in_memory().unwrap();
+    let id = text(&mut s, "uno", 1);
+    s.start_clearing().unwrap();
+    s.stop_clearing().unwrap();
+    assert_eq!(ids(&s, ""), [id]);
+    assert!(!s.clear_some().unwrap());
+    assert_eq!(s.clear().unwrap(), 1);
+}
+
+#[test]
+fn a_large_clip_is_erased_in_pieces() {
+    let dir = TempDir::new("pieces");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let blob = b"SEGRETO-DA-CANCELLARE".repeat(1_500_000);
+    let large = add(&mut s, uti::PNG, &blob, "Safari", 1);
+    let small = text(&mut s, "resta", 2);
+    s.release_memory();
+    let log = || std::fs::metadata(dir.0.join("history.sqlite-wal")).unwrap().len();
+    let mut steps = 0;
+    while s.erase_some(&[large]).unwrap() == 0 {
+        // Its place in the log is used again and again.
+        assert!(log() < 9_000_000, "{} bytes in the log", log());
+        steps += 1;
+    }
+    assert!(steps > 3 && s.clip(large).unwrap().is_none());
+    s.delete_all(&[]).unwrap();
+    assert!(!trace(&dir.0, "SEGRETO") && std::fs::metadata(&path).unwrap().len() < 200_000);
+
+    // Copied again halfway, it is whole.
+    let large = add(&mut s, uti::PNG, &blob, "Safari", 3);
+    s.erase_some(&[large]).unwrap();
+    assert_eq!(add(&mut s, uti::PNG, &blob, "Safari", 4), large);
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert!(s.representations(large).unwrap()[0].data == blob);
+    // Stopped halfway, it does not come back full of zeros.
+    s.erase_some(&[large]).unwrap();
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(ids(&s, ""), [small]);
+    assert!(!trace(&dir.0, "SEGRETO"));
+}
+
+#[test]
+fn limits_are_applied_in_steps_to_what_is_still_old() {
+    let mut s = Store::in_memory().unwrap();
+    let all: Vec<i64> = (1..=250).map(|i| text(&mut s, &format!("riga {i:03}"), i)).collect();
+    let r = Retention { max_bytes: Some(80), ..Default::default() };
+    assert_eq!(s.enforce_some(&r, 1000).unwrap(), Some(100));
+    // One that is used in the meantime, and one that is pinned.
+    s.touch(all[150], 900).unwrap();
+    s.set_pinned(all[160], true).unwrap();
+    assert_eq!(s.enforce_some(&r, 1000).unwrap(), Some(100));
+    // With other limits it is all looked at again.
+    let r = Retention { max_bytes: Some(400), ..Default::default() };
+    assert_eq!(s.enforce_some(&r, 1000).unwrap(), None);
+    assert_eq!(ids(&s, "").len(), 50);
+    assert!(ids(&s, "").starts_with(&[all[160], all[150]]));
+}
+
+/// A small disk of its own, that nobody sees. Gone with the test.
+struct Disk(TempDir);
+
+impl Disk {
+    fn new(name: &str) -> Disk {
+        let dir = TempDir::new(name);
+        let (image, place) = (dir.0.join("disk.dmg"), dir.0.join("disk"));
+        std::fs::create_dir(&place).unwrap();
+        let hdiutil = |args: &[&str], last: &Path| {
+            let done = std::process::Command::new("/usr/bin/hdiutil").args(args).arg(last).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        };
+        hdiutil(&["create", "-quiet", "-size", "120m", "-fs", "APFS", "-volname", "Copylatch test"], &image);
+        let place = place.to_str().unwrap();
+        hdiutil(&["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", place], &image);
+        Disk(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.0.join("disk").join(name)
+    }
+
+    /// Leaves no space at all.
+    fn fill(&self) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(self.path("others")).unwrap();
+        let mut size = 1_000_000;
+        while size >= 1 {
+            while file.write_all(&vec![1; size]).is_ok() {}
+            size /= 10;
+        }
+        let _ = file.sync_all();
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let detach = |how: &[&str]| {
+            let mut command = std::process::Command::new("/usr/bin/hdiutil");
+            command.args(["detach", "-quiet"]).args(how).arg(self.path("")).status().is_ok_and(|s| s.success())
+        };
+        let _ = detach(&[]) || detach(&["-force"]);
+    }
+}
+
+#[test]
+fn a_full_disk_can_be_cleared_also_after_a_restart() {
+    let disk = Disk::new("full");
+    let path = disk.path("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    s.enforce(&Retention::default(), 1).unwrap();
+    assert_eq!(std::fs::metadata(disk.path("reserve")).unwrap().len(), 12_000_000);
+    for i in 1..=1000 {
+        text(&mut s, &format!("SEGRETO {i} {}", "lorem ipsum ".repeat(300)), i);
+    }
+    let large = add(&mut s, uti::PNG, &b"SEGRETO grande".repeat(1_800_000), "Safari", 2000);
+    let pinned = text(&mut s, "fissato", 2001);
+    s.set_pinned(pinned, true).unwrap();
+    disk.fill();
+    let (c, k) = clip(uti::TEXT, "una copia ".repeat(1000).as_bytes(), "Note");
+    let refused = |s: &mut Store| s.insert(&c, k, None, 3000).is_err();
+    // The log may have a little room of its own.
+    assert!((0..5000).any(|_| refused(&mut s)), "the disk is full");
+    assert!(disk.path("reserve").exists(), "copies do not use the reserve");
+    drop(s);
+    // Closing has left some space, and somebody else takes it.
+    disk.fill();
+
+    let mut s = Store::open(&path).expect("it opens");
+    assert!(!disk.path("reserve").exists());
+    assert!(refused(&mut s), "what is left is for erasing");
+    s.delete(large).expect("the largest one goes");
+    let before = std::fs::metadata(&path).unwrap().len();
+    s.clear().expect("and all the others");
+    assert_eq!(ids(&s, ""), [pinned]);
+    let after = std::fs::metadata(&path).unwrap().len();
+    assert!(after < 300_000 && before > 4_000_000, "{before} {after}");
+    assert!(!trace(&disk.0.0.join("disk"), "SEGRETO"));
+    assert!(!refused(&mut s), "and copies are saved again");
+    std::fs::remove_file(disk.path("others")).unwrap();
+    s.enforce(&Retention::default(), 2).unwrap();
+    assert!(disk.path("reserve").exists());
 }
 
 /// A folder as the app leaves it, to be removed with `keep`. Returns what is left.

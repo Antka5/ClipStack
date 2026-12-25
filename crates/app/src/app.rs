@@ -63,6 +63,12 @@ const SHOW_NOTIFICATION: f64 = 5.0;
 const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long erasing may keep the app busy at once. One or two clips take less.
+const ERASE_FOR: Duration = Duration::from_millis(50);
+/// Seconds left to everything else before it goes on.
+const ERASE_PAUSE: f64 = 0.02;
+/// How long quitting waits for a history that is being cleared. The next launch goes on.
+const ERASE_LAST: Duration = Duration::from_secs(5);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
@@ -187,6 +193,8 @@ pub struct Ivars {
     /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
     pressed: Cell<Option<(u32, Instant)>>,
     purged: Cell<i64>,
+    /// The limits are being applied, one step at a time.
+    purging: Cell<bool>,
     asked: Cell<bool>,
     pastes: Cell<u32>,
     permission_requests: Cell<u32>,
@@ -240,7 +248,10 @@ define_class!(
             if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
-            self.erase_if_due(Instant::now());
+            // The panel is not to be slowed down. Closing it goes on.
+            if self.ivars().panel.borrow().is_none() {
+                self.erase_if_due(Instant::now());
+            }
             self.ivars().updates.check_if_due();
             self.ivars().reader.read_others_if_idle();
         }
@@ -344,6 +355,7 @@ define_class!(
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
+            self.finish_erasing();
             self.ivars().queue.stop();
             self.end_notification();
             self.ivars().updates.leave();
@@ -395,9 +407,18 @@ define_class!(
             // Something else may have closed, with the panel still open.
             if self.ivars().panel.borrow().is_none() {
                 self.finish_deleting();
+                self.erase_if_due(Instant::now());
             }
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
+        }
+
+        #[unsafe(method(eraseMore:))]
+        fn erase_more(&self, _: Option<&AnyObject>) {
+            // While somebody is at the panel nothing must slow it down: closing it goes on.
+            if self.ivars().panel.borrow().is_none() {
+                self.erase_if_due(Instant::now());
+            }
         }
 
         #[unsafe(method(unflash:))]
@@ -575,6 +596,7 @@ impl App {
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
             purged: Cell::new(0),
+            purging: Cell::default(),
             asked: Cell::new(false),
             pastes: Cell::new(0),
             permission_requests: Cell::new(0),
@@ -1021,8 +1043,8 @@ impl App {
         if self.ivars().troubles.has(Trouble::Settings) {
             self.save_settings();
         }
-        let limits = Retention::from(&*self.ivars().settings.borrow());
-        check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
+        self.ivars().purging.set(true);
+        self.erase();
         // Files made for the other apps are only needed for a moment. Those on the
         // pasteboard may be pasted at any time.
         let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());
@@ -1527,7 +1549,7 @@ impl App {
         if self.with_panel(|_| ()).is_none() {
             // Nowhere to undo it from.
             self.ivars().to_erase.borrow_mut().extend(ids);
-            return self.erase_deleted();
+            return self.erase();
         }
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
@@ -1541,29 +1563,86 @@ impl App {
         });
     }
 
-    /// Those that cannot be erased stay out of the list, and it tries again later: with
-    /// the next panel that closes, or after a while.
-    fn erase_deleted(&self) {
-        let ids: Vec<i64> = self.ivars().to_erase.borrow().iter().copied().collect();
+    /// Erases what was deleted, cleared or is over the limits, for a moment. What is left
+    /// goes on by itself, with room in between for everything else.
+    fn erase(&self) {
+        if self.erase_for(ERASE_FOR) {
+            // SAFETY: the selector exists and takes one object argument. It cancels only a
+            // request made by this object.
+            unsafe {
+                NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(eraseMore:), None);
+                self.performSelector_withObject_afterDelay(sel!(eraseMore:), None, ERASE_PAUSE);
+            }
+        }
+    }
+
+    /// Nobody will be there later. What is deleted would come back, so it is waited for.
+    fn finish_erasing(&self) {
+        // The limits can wait.
+        self.ivars().purging.set(false);
+        let start = Instant::now();
+        while self.erase_for(Duration::ZERO)
+            && (!self.ivars().to_erase.borrow().is_empty() || start.elapsed() < ERASE_LAST)
+        {}
+    }
+
+    /// One step at least. Returns whether there is more. What cannot be erased stays out of
+    /// the list, and it tries again later: with the next panel that closes, or after a while.
+    fn erase_for(&self, longest: Duration) -> bool {
+        let v = self.ivars();
+        let start = Instant::now();
+        loop {
+            let deleting = !v.to_erase.borrow().is_empty() || v.store.borrow().is_clearing();
+            let more = if deleting { self.erase_step() } else { self.purge_step() };
+            if deleting {
+                self.set_trouble(Trouble::Erasing, more.is_none());
+                if more.is_none() {
+                    v.erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
+                }
+            }
+            if more != Some(true) || start.elapsed() >= longest {
+                return more == Some(true);
+            }
+        }
+    }
+
+    /// Nothing if it did not work.
+    fn erase_step(&self) -> Option<bool> {
+        let v = self.ivars();
+        let mut ids: Vec<i64> = v.to_erase.borrow().iter().copied().collect();
+        // Always the same one first, or two large ones would take turns and never end.
+        ids.sort_unstable_by(|a, b| b.cmp(a));
         if ids.is_empty() {
-            return;
+            let more = check("cannot clear the history", v.store.borrow().clear_some())?;
+            return Some(more || v.purging.get());
         }
-        self.ivars().queue.forget(&ids);
-        let erased = check("cannot delete a clip", self.ivars().store.borrow().delete_all(&ids)).is_some();
-        if erased {
-            self.ivars().to_erase.borrow_mut().clear();
-        } else {
-            self.ivars().erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
+        v.queue.forget(&ids);
+        let gone = check("cannot delete a clip", v.store.borrow().erase_some(&ids))?;
+        v.to_erase.borrow_mut().retain(|id| !ids[..gone].contains(id));
+        let gone: HashSet<String> = ids[..gone].iter().map(i64::to_string).collect();
+        self.remove_dragged(|f| gone.contains(&*f.file_name().to_string_lossy()));
+        Some(gone.len() < ids.len() || v.store.borrow().is_clearing() || v.purging.get())
+    }
+
+    fn purge_step(&self) -> Option<bool> {
+        let v = self.ivars();
+        // The oldest clips may be waiting to be pasted, or room may be made by an undo.
+        if !v.purging.get() || v.queue.left() > 0 || self.can_undo() {
+            return Some(false);
         }
-        self.set_trouble(Trouble::Erasing, !erased);
-        let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
-        self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
+        let limits = Retention::from(&*v.settings.borrow());
+        let step = check("cannot apply the limits", v.store.borrow().enforce_some(&limits, system::now()));
+        let more = step.is_some_and(|s| s.is_some());
+        v.purging.set(more);
+        Some(more)
     }
 
     /// Not every time: with a locked file each try can take seconds.
     pub fn erase_if_due(&self, now: Instant) {
-        if now >= self.ivars().erase_after.get() {
-            self.erase_deleted();
+        let v = self.ivars();
+        let busy = !v.to_erase.borrow().is_empty() || v.store.borrow().is_clearing() || v.purging.get();
+        if busy && now >= v.erase_after.get() {
+            self.erase();
         }
     }
 
@@ -1631,7 +1710,9 @@ impl App {
         let deleted = self.deleted();
         self.ivars().undo.borrow_mut().clear();
         self.ivars().to_erase.replace(deleted);
-        self.erase_deleted();
+        if !self.ivars().to_erase.borrow().is_empty() {
+            self.erase();
+        }
     }
 
     /// Empties the history, keeping what is pinned.
@@ -1640,9 +1721,16 @@ impl App {
         self.finish_deleting();
         self.ivars().queue.stop();
         self.end_notification();
-        let cleared = self.ivars().store.borrow().clear();
+        // It can fail for the damaged files alone.
+        let started = self.store().start_clearing();
+        // If the first step works, the others will.
+        let first = self.store().clear_some();
+        if first.is_err() {
+            check("cannot stop clearing the history", self.store().stop_clearing());
+        }
         self.remove_dragged(|_| true);
-        if let Err(why) = cleared {
+        self.erase();
+        if let Err(why) = started.and(first.map(drop)) {
             eprintln!("copylatch: cannot clear the history: {why}");
             self.alert(&not_cleared(self.mtm(), &why.to_string()));
         }
@@ -2110,10 +2198,11 @@ impl App {
 
     /// Closes the history and deletes what is not to be kept, just before quitting
     /// for good. From here on nothing is written to the disk.
-    pub fn erase(&self, keep: Keep) -> Result<(), String> {
+    pub fn erase_data(&self, keep: Keep) -> Result<(), String> {
         // Closing is when the panel saves where it was just moved.
         self.close_panel();
         self.finish_deleting();
+        self.finish_erasing();
         let nowhere = Store::in_memory().map_err(|e| e.to_string())?;
         self.ivars().store.replace(nowhere).remove(&self.ivars().dir, keep)
     }

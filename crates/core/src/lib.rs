@@ -2,6 +2,7 @@
 //! is stored, how it is searched and when it expires.
 
 pub mod classify;
+mod erasing;
 pub mod query;
 pub mod reading;
 mod rescue;

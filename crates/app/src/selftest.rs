@@ -293,6 +293,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
+            ("clearing", &|| clearing(mtm, &board, &dir)),
             ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
             ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
@@ -5649,6 +5650,77 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     drop((prefs, page));
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// A large history is cleared a little at a time, and nobody notices.
+fn clearing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let history = dir.join("history.sqlite");
+    // From outside, or it would take a thousand looks at the pasteboard.
+    let fill = |many: usize, size: usize| {
+        let mut store = Store::open(&history).expect("the history");
+        for i in 0..many {
+            let data = format!("riga {i} {}", "parola ".repeat(size / 7)).into_bytes();
+            let c =
+                Capture { reps: vec![Representation { item: 0, uti: uti::TEXT.into(), data }], ..Capture::default() };
+            let (c, kind) = c.normalize().expect("a text");
+            store.insert(&c, kind, None, system::now()).expect("stored");
+        }
+    };
+    let on_disk = || {
+        let count = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(&history)
+            .arg("PRAGMA busy_timeout = 5000; SELECT COUNT(*) FROM clips")
+            .output()
+            .expect("a number");
+        String::from_utf8_lossy(&count.stdout).lines().last().and_then(|l| l.parse::<usize>().ok()).expect("a number")
+    };
+    fill(3000, 5000);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"fissato")]]);
+    app().toggle_pin(&[newest()]);
+    let start = std::time::Instant::now();
+    app().clear();
+    let took = start.elapsed().as_millis();
+    let left = on_disk();
+    check!("a cleared history is empty at once", titles("") == ["fissato"]);
+    check!(format!("without erasing all of it before going on ({took} ms, {left} left)"), left > 1);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nuovo")]]);
+    app().open_panel(false);
+    spin(mtm, 0.2);
+    let before = on_disk();
+    spin(mtm, 0.3);
+    check!("it waits for who is at the panel", on_disk() == before && before > 2);
+    check!("who sees only what is there", app().with_panel(|p| p.count()) == Some(2));
+    app().close_panel();
+    let done = (0..20).any(|_| wait(mtm, &|| !app().store().is_clearing()));
+    check!("then it goes on to the end by itself", done && on_disk() == 2);
+    check!("and what was copied meanwhile stays", titles("") == ["fissato", "nuovo"]);
+
+    // Something stops it halfway.
+    let warns = || app().troubles().fault().is_some();
+    fill(300, 100);
+    app().store().start_clearing().expect("started");
+    meddle(dir, "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    check!("what cannot be erased is said, and does not come back", warns() && titles("") == ["fissato"]);
+    meddle(dir, "DROP TRIGGER refuse");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    let done = wait(mtm, &|| !app().store().is_clearing());
+    check!("then it is tried again", done && !warns() && on_disk() == 1);
+
+    // A lower limit.
+    fill(1500, 5000);
+    app().apply(Settings { max_mb: 1, ..app().settings() });
+    app().purge();
+    let done = (0..20).any(|_| wait(mtm, &|| app().store().usage().is_ok_and(|u| u.1 <= 1_005_000)));
+    check!("a lower limit is applied in the same way", done && titles("").len() > 150);
+    app().apply(Settings::default());
+    unpin_all();
+    app().clear();
 }
 
 /// Puts noise where a table or an index of the history begins, as a bad disk would.

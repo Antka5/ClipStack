@@ -12,6 +12,15 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **SQLite is the only copy of the history.** The list keeps an identifier per clip and nothing else. Titles, icons and thumbnails are read when a row appears. `secure_delete` overwrites removed data and incremental vacuum returns the space to the disk. If somebody else is reading at that moment, what was deleted stays in SQLite's log: nobody waits, and it is emptied when the panel closes or at the next check of the limits, even after a restart.
 
+**Erasing goes in steps.** Each byte is written about three times: zeros in the log, zeros in the history, and what comes after moved into the gap. In one go, clearing 700 MB of pictures stopped the app for more than four seconds and took as much free space again. Now a step takes at most 100 clips or 8 MB and empties the log before the next one: about 50 ms, a tenth of a second at worst, with a pause in between for everything else.
+
+- **For the user it has already happened.** The settings keep the last clip that was cleared, and nobody finds the ones before it any more, also after a restart, which goes on from there. Copied again meanwhile, one of those is a new clip.
+- **Nothing is slower for it.** While the panel is open it waits. Quitting waits for clips that were deleted, because they would come back, and at most five seconds for a history being cleared.
+- **A clip larger than a step is first overwritten in pieces**, then taken away. Stopped halfway it does not come back full of zeros.
+- **Limits work in the same way**: what is over them is found once, and looked at again before it goes.
+
+**A full disk can still be cleared.** That is when one looks for something to delete, and deleting needs a little space first. Without any, SQLite cannot even open the history. So 12 MB are kept in a file called `reserve`, made of real bytes, only where at least 48 MB are free. Opening and erasing give it up when there is no other way. Until it is there again, copies are refused with less than 24 MB left: they would take the space, and then nothing could be erased.
+
 **A clock can be wrong.** After a flat battery, or in a virtual machine, a date years ahead would make every clip too old, and there is no way back. So the settings keep the time of the last check of the limits. If it is in the future, more than 30 days ago or not there yet, limits by age wait until the new date has held for a day, also from one launch to the next. If the date is put right meanwhile, nothing was lost. After a month of holiday, old clips stay a day longer. The limit on space does not wait.
 
 **A damaged history gives back what can be read.** Nobody should have to know what a database is on the worst day, so Copylatch makes a new history by itself and says it afterwards.
@@ -173,7 +182,7 @@ All the files of the history can be read only by the user, whatever happens to t
 - **Without the permission to paste, everything says "copy".** That is what happens, also when pasting is turned on. The settings open at the right page the first time in each launch, because macOS may show no dialog and does not tell.
 - **What Copylatch pastes makes no sound.** The text appears where one is looking. Only the icon blinks.
 - **What was not done leaves the footer after four seconds.** There is nothing to press, and until then it covers the notice of what can be undone, which comes back.
-- **A history that cannot be cleared is an alert**, and nothing more: Copylatch does not clear it later by itself.
+- **A history that cannot be cleared is an alert**, and nothing more: Copylatch does not clear it later by itself. If the first step works and a later one does not, the clips stay out of the list and it tries again, as with those deleted one by one.
 - **Settings that cannot be saved are used all the same**, and written as soon as the disk takes them. If somebody is in the settings window, an alert says it there. Otherwise it waits for them to come back, unless it has worked by then.
 - **An empty panel must not look like a lost history.** One that cannot be read says so. An alert says what became of a damaged one.
 - **At login no window opens by itself.** Somebody may already be typing. A login less than three minutes ago is taken for one of those, because macOS opens the app in the same way in every case. The damaged history is then explained in place of the first panel, and a shortcut that belongs to another app is only written in the settings. With a history that cannot be opened Copylatch quits in silence, and whoever opens it by hand because the icon is not there reads why.

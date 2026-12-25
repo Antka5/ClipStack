@@ -49,7 +49,7 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
             let _ = login::set(true);
         }
     })?;
-    if let Err(why) = app().erase(keep) {
+    if let Err(why) = app().erase_data(keep) {
         explain(tr().not_all_deleted, &left(&why, keep));
     }
     if let Some(id) = id {

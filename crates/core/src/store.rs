@@ -1,22 +1,23 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
+use crate::erasing::{Expired, RESERVE, WIPING, give_reserve};
 use crate::{
     Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, rescue::rescue, text,
 };
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const DAY_MS: i64 = 86_400_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 /// More than this between two checks of the limits, and the clock may be wrong.
 const LONGEST_GAP_MS: i64 = 30 * DAY_MS;
 /// How long a damaged history is kept.
-const DAMAGED_MS: i64 = 30 * DAY_MS;
+pub(crate) const DAMAGED_MS: i64 = 30 * DAY_MS;
 /// An image that could not be read this many times is left alone.
 const MAX_TRIES: u32 = 3;
 
@@ -76,10 +77,15 @@ CREATE TABLE texts(
 ];
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     /// Whether what was deleted may still be in the log, because somebody was reading,
     /// now or in the last run.
-    log_left: Cell<bool>,
+    pub(crate) log_left: Cell<bool>,
+    /// The last clip of those being cleared, or 0.
+    pub(crate) clearing: Cell<i64>,
+    /// How much of a large content is already zeros: its row, and the bytes.
+    pub(crate) wiped: Cell<Option<(i64, i64)>>,
+    pub(crate) expired: RefCell<Option<Expired>>,
     /// Something could not be read or written because the file is damaged.
     damaged: Cell<bool>,
 }
@@ -181,7 +187,8 @@ impl Store {
         for (_, file) in files(path) {
             let _ = std::fs::set_permissions(file, Permissions::from_mode(0o600));
         }
-        Store::prepare(Connection::open(path)?)
+        let open = || Store::prepare(Connection::open(path)?);
+        open().or_else(|e| if give_reserve(path, &e) { open() } else { Err(e) })
     }
 
     pub fn in_memory() -> Result<Store> {
@@ -239,7 +246,11 @@ impl Store {
 
     /// False once the app has given its folder back, to be uninstalled.
     pub fn is_on_disk(&self) -> bool {
-        self.db.path().is_some_and(|p| !p.is_empty())
+        self.path().is_some()
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.db.path().filter(|p| !p.is_empty()).map(Path::new)
     }
 
     /// Whether the file turned out to be damaged since it was opened. It can be only a part
@@ -249,7 +260,7 @@ impl Store {
     }
 
     /// Remembers that the file is damaged, if that is the error.
-    fn noting<T>(&self, r: Result<T>) -> Result<T> {
+    pub(crate) fn noting<T>(&self, r: Result<T>) -> Result<T> {
         r.inspect_err(|e| self.damaged.set(self.damaged.get() || is_damage(e)))
     }
 
@@ -266,7 +277,16 @@ impl Store {
         )?;
         upgrade(&mut db)?;
         db.set_prepared_statement_cache_capacity(12);
-        Ok(Store { db, log_left: Cell::new(true), damaged: Cell::default() })
+        let store = Store {
+            db,
+            log_left: Cell::new(true),
+            clearing: Cell::default(),
+            wiped: Cell::default(),
+            expired: RefCell::default(),
+            damaged: Cell::default(),
+        };
+        store.resume_erasing()?;
+        Ok(store)
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
@@ -280,7 +300,14 @@ impl Store {
     fn try_insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
+        if self.is_full() {
+            return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
+        }
+        self.wiped.set(None);
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // For whoever has cleared the history, what is still there is not.
+        let cleared = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
+        tx.execute(cleared, params![&print[..], self.clearing.get()])?;
         let old: Option<i64> =
             tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
         let id = match old {
@@ -349,6 +376,7 @@ impl Store {
     fn try_rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
+        self.wiped.set(None);
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another clip with that same text leaves its pin and its name, and goes.
         tx.execute(
@@ -388,7 +416,8 @@ impl Store {
         if !q.terms.is_empty() {
             sql.push_str(" JOIN search s ON s.clip = c.id LEFT JOIN texts t ON t.clip = c.id");
         }
-        sql.push_str(" WHERE 1");
+        sql.push_str(" WHERE (c.pin IS NOT NULL OR c.id > ?)");
+        args.push(Box::new(self.clearing.get()));
         for t in &q.terms {
             args.push(Box::new(t.clone()));
             let n = args.len();
@@ -505,9 +534,10 @@ impl Store {
             .prepare_cached(
                 "SELECT c.id FROM clips c LEFT JOIN texts t ON t.clip = c.id
                  WHERE c.kind = ?1 AND t.text IS NULL AND COALESCE(t.tries, 0) < ?2
+                   AND (c.pin IS NOT NULL OR c.id > ?3)
                  ORDER BY COALESCE(t.tries, 0), c.last_at DESC, c.id DESC LIMIT 1",
             )?
-            .query_row(params![Kind::Image as i64, MAX_TRIES], |r| r.get(0))
+            .query_row(params![Kind::Image as i64, MAX_TRIES, self.clearing.get()], |r| r.get(0))
             .optional()
     }
 
@@ -600,6 +630,10 @@ impl Store {
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
+        self.pin_all(&[id], pinned)
+    }
+
+    fn pin(&self, id: i64, pinned: bool) -> Result<()> {
         let sql = if pinned {
             "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL"
         } else {
@@ -619,7 +653,9 @@ impl Store {
 
     /// The first one goes above the others, under what is pinned already.
     pub fn pin_all(&self, ids: &[i64], pinned: bool) -> Result<()> {
-        self.each(ids, |id| self.set_pinned(*id, pinned))
+        // The one that loses its pin would look like one of those being cleared.
+        while !pinned && self.clear_some()? {}
+        self.each(ids, |id| self.pin(*id, pinned))
     }
 
     /// Puts a pinned clip in the place of another one. The ones in between make room
@@ -640,25 +676,11 @@ impl Store {
         self.delete_all(&[id])
     }
 
-    pub fn delete_all(&self, ids: &[i64]) -> Result<()> {
-        let deleted = self.each(ids, |id| self.db.execute("DELETE FROM clips WHERE id = ?1", [id]).map(drop));
-        self.noting(deleted.and_then(|()| self.reclaim()))
-    }
-
     /// Changes several clips at once: all of them, or none if something goes wrong.
-    fn each<T>(&self, all: impl IntoIterator<Item = T>, change: impl FnMut(T) -> Result<()>) -> Result<()> {
+    pub(crate) fn each<T>(&self, all: impl IntoIterator<Item = T>, change: impl FnMut(T) -> Result<()>) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         all.into_iter().try_for_each(change)?;
         tx.commit()
-    }
-
-    /// Empties the history, keeping what is pinned. Damaged histories go too.
-    pub fn clear(&self) -> Result<usize> {
-        // First, and whatever happens to the rest: it works also with a full disk.
-        let damaged = self.delete_damaged(i64::MAX);
-        let n = self.db.execute("DELETE FROM clips WHERE pin IS NULL", [])?;
-        self.reclaim()?;
-        damaged.map(|()| n)
     }
 
     /// Deletes the histories set aside before a moment, with their `-wal` and `-shm`.
@@ -675,7 +697,7 @@ impl Store {
     /// Whether to believe the clock when it says that something is old. After a jump, or
     /// the first time, only once the new date has held for a day. One that is put right
     /// is believed at once, because the last check stays the one before the jump.
-    fn trusts_clock(&self, now: i64) -> Result<bool> {
+    pub(crate) fn trusts_clock(&self, now: i64) -> Result<bool> {
         let since = |key: &str| {
             self.db
                 .query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -700,54 +722,10 @@ impl Store {
         Ok(false)
     }
 
-    /// Applies the limits and returns how many clips were removed.
-    pub fn enforce(&self, r: &Retention, now: i64) -> Result<usize> {
-        let r = self.try_enforce(r, now);
-        self.noting(r)
-    }
-
-    fn try_enforce(&self, r: &Retention, now: i64) -> Result<usize> {
-        let mut n = 0;
-        let trusted = self.trusts_clock(now)?;
-        let ages = [
-            (Kind::Text, r.text_days),
-            (Kind::Link, r.text_days),
-            (Kind::Image, r.image_days),
-            (Kind::File, r.file_days),
-        ];
-        for (kind, days) in ages {
-            if let Some(d) = days.filter(|_| trusted) {
-                n += self.db.execute(
-                    "DELETE FROM clips WHERE pin IS NULL AND kind = ?1 AND last_at < ?2",
-                    [kind as i64, now - i64::from(d) * DAY_MS],
-                )?;
-            }
-        }
-        if let Some(max) = r.max_bytes {
-            // Newest first, keep adding sizes: what goes over the limit is out.
-            n += self.db.execute(
-                "DELETE FROM clips WHERE id IN (SELECT id FROM (
-                    SELECT id, SUM(bytes) OVER (ORDER BY last_at DESC, id DESC) AS total
-                    FROM clips WHERE pin IS NULL) WHERE total > ?1)",
-                [i64::try_from(max).unwrap_or(i64::MAX)],
-            )?;
-        }
-        if n > 0 {
-            self.reclaim()?;
-        } else {
-            self.empty_log_left()?;
-        }
-        if trusted {
-            self.delete_damaged(now - DAMAGED_MS)?;
-        }
-        Ok(n)
-    }
-
     /// Clips stored and bytes they take.
     pub fn usage(&self) -> Result<(u64, u64)> {
-        self.db.query_row("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM clips", [], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-        })
+        let sql = "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM clips WHERE pin IS NOT NULL OR id > ?1";
+        self.db.query_row(sql, [self.clearing.get()], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -773,18 +751,17 @@ impl Store {
     pub fn remove(self, dir: &Path, keep: Keep) -> std::result::Result<(), String> {
         let file = self.db.path().and_then(|p| Path::new(p).file_name()).map(|n| n.to_owned());
         // Both are in one file, so when one stays the other is deleted from inside.
-        let unwanted = match (keep.history, keep.settings) {
-            (true, true) => return Ok(()),
-            (false, true) => Some("DELETE FROM clips"),
-            (true, false) => Some("DELETE FROM settings"),
-            (false, false) => None,
-        };
-        if let Some(sql) = unwanted {
-            self.db.execute(sql, []).and_then(|_| self.reclaim()).map_err(|e| e.to_string())?;
+        match (keep.history, keep.settings) {
+            (true, settings) => self.finish_clearing(settings),
+            (false, true) => self.delete_every_clip(),
+            (false, false) => Ok(()),
         }
+        .map_err(|e| e.to_string())?;
         self.db.close().map_err(|(_, e)| e.to_string())?;
         if keep.history {
-            return remove_if_there(&dir.join(SETTINGS_COPY)).map_err(|e| e.to_string());
+            let unwanted = [Some(RESERVE), (!keep.settings).then_some(SETTINGS_COPY)];
+            let removed = unwanted.into_iter().flatten().try_for_each(|name| remove_if_there(&dir.join(name)));
+            return removed.map_err(|e| e.to_string());
         }
         // One file that cannot be deleted must not save the others.
         let mut failed = None;
@@ -803,6 +780,23 @@ impl Store {
         failed.map_or(Ok(()), |e| Err(e.to_string()))
     }
 
+    /// What was cleared is not a part of the history to keep.
+    fn finish_clearing(&self, settings: bool) -> Result<()> {
+        while self.clear_some()? {}
+        if settings {
+            return Ok(());
+        }
+        self.db.execute("DELETE FROM settings", [])?;
+        self.reclaim()
+    }
+
+    fn delete_every_clip(&self) -> Result<()> {
+        let ids = self.db.prepare("SELECT id FROM clips ORDER BY id DESC")?.query_map([], |r| r.get(0))?.collect();
+        self.delete_all(&Result::<Vec<i64>>::from(ids)?)?;
+        while self.clear_some()? {}
+        Ok(())
+    }
+
     /// Hands SQLite's caches back. Called when the panel closes.
     pub fn release_memory(&self) {
         self.db.flush_prepared_statement_cache();
@@ -810,20 +804,9 @@ impl Store {
         let _ = self.db.execute_batch("PRAGMA shrink_memory");
     }
 
-    /// Gives freed space back to the disk right away.
-    fn reclaim(&self) -> Result<()> {
-        // incremental_vacuum frees one page per step, so it must be run to the end.
-        let mut st = self.db.prepare_cached("PRAGMA incremental_vacuum")?;
-        let mut rows = st.query([])?;
-        while rows.next()?.is_some() {}
-        drop(rows);
-        self.log_left.set(true);
-        self.empty_log_left()
-    }
-
     /// Empties the log, if a deletion left something in it. When somebody else is using
     /// the history it does not wait: the next call tries again.
-    fn empty_log_left(&self) -> Result<()> {
+    pub(crate) fn empty_log_left(&self) -> Result<()> {
         if !self.log_left.get() {
             return Ok(());
         }
@@ -854,11 +837,16 @@ fn remove_with_log(path: &Path) -> Result<()> {
     ["", "-wal", "-shm"].iter().try_for_each(|end| remove_if_there(&with_end(path, end)))
 }
 
-fn remove_if_there(file: &Path) -> Result<()> {
+pub(crate) fn remove_if_there(file: &Path) -> Result<()> {
     match std::fs::remove_file(file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(disk_error(e)),
         _ => Ok(()),
     }
+}
+
+/// Another file in the same folder.
+pub(crate) fn sibling(path: &Path, name: &str) -> PathBuf {
+    path.with_file_name(name)
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {
@@ -880,7 +868,7 @@ fn is_damage(e: &rusqlite::Error) -> bool {
 }
 
 /// What macOS says about a file, as one of the errors of the history.
-fn disk_error(e: std::io::Error) -> rusqlite::Error {
+pub(crate) fn disk_error(e: std::io::Error) -> rusqlite::Error {
     let code = match e.kind() {
         std::io::ErrorKind::StorageFull => rusqlite::ffi::SQLITE_FULL,
         _ => rusqlite::ffi::SQLITE_IOERR,
@@ -910,6 +898,8 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
 
 /// Writes the contents of a clip.
 pub(crate) fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
+    // The new ones are whole, whatever was being done to the old ones.
+    db.execute("DELETE FROM settings WHERE key = ?1 AND value = ?2", params![WIPING, id.to_string()])?;
     let mut row = db.prepare_cached("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)")?;
     for (seq, r) in c.reps.iter().enumerate() {
         row.execute(params![id, r.item, seq as i64, r.uti, r.data])?;
