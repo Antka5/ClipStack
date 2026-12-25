@@ -66,7 +66,7 @@ jobs:
           - name: Behaviour and installing
             steps: --until commands
             screenshots: screenshots-first
-          - name: Behaviour, second half
+          - name: Behaviour and languages
             steps: --from commands
             screenshots: screenshots
     steps:
@@ -75,6 +75,9 @@ jobs:
       - run: cargo build --release --locked -p copylatch --features self-test
       - name: Behaviour
         run: target/release/copylatch --self-test --visible ${{ matrix.steps }} screenshots
+      - name: Languages
+        if: matrix.screenshots == 'screenshots'
+        run: target/release/copylatch --self-test --visible --languages screenshots/languages
       - name: Opening at login
         if: matrix.screenshots == 'screenshots-first'
         run: ./scripts/test-login.sh target/release/copylatch
@@ -120,27 +123,19 @@ jobs:
           if-no-files-found: ignore
 
   memory:
-    name: Languages and memory
+    name: Memory
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
       - run: cargo build --release --locked -p copylatch --features self-test
-      - name: Languages
-        run: target/release/copylatch --self-test --visible --languages screenshots/languages
       - name: Memory
         run: target/release/copylatch --self-test --visible --memory
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: screenshots-languages
-          path: screenshots
-          if-no-files-found: ignore
 
   # The rules of the repository ask for a check with this name. It passes only if both
   # parts did, or if both were left out because the same files had already passed.
