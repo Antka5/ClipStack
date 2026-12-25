@@ -51,11 +51,11 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace, NSDragOperation,
     NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageView,
-    NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider,
-    NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight, NSStringDrawing,
-    NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextSelectionDataSource, NSTextView,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSEventType, NSFont, NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext,
+    NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem,
+    NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight,
+    NSStringDrawing, NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextSelectionDataSource,
+    NSTextView, NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
     NSAccessibilityImageRole, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole,
@@ -210,6 +210,7 @@ pub fn run(mtm: MainThreadMarker) {
         buttons(mtm);
         looks(mtm, &board);
         aligning(mtm, &board);
+        grouping(mtm, &board, &dir);
         moving(mtm, &dir);
         colors(mtm, &board);
         marking(mtm, &board);
@@ -5886,6 +5887,174 @@ fn aligning(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings::default());
 }
 
+/// How high the blocks of selected clips are, from the top, along a line this far from the
+/// left side of the panel. In points, and as they come out on the screen.
+fn selected_along(window: &Retained<NSWindow>, x: f64, dir: &Path) -> Vec<f64> {
+    let path = dir.join("list.png");
+    let data = shoot(std::slice::from_ref(window), &path).then(|| std::fs::read(&path).ok()).flatten();
+    let picture = data.and_then(|d| NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&d))).expect("a picture");
+    let (scale, wide) = (window.backingScaleFactor(), picture.pixelsWide() as f64);
+    // The shadow is as wide on the left as on the right.
+    let column = ((wide - window.frame().size.width * scale) / 2.0 + x * scale) as isize;
+    let blue = |y: isize| {
+        let color = picture.colorAtX_y(column, y).and_then(|c| c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()));
+        color.is_some_and(|c| c.blueComponent() - c.redComponent() > 0.4)
+    };
+    let mut parts = Vec::new();
+    for y in 0..picture.pixelsHigh() {
+        match (blue(y), y > 0 && blue(y - 1)) {
+            (true, false) => parts.push(1.0 / scale),
+            (true, true) => *parts.last_mut().expect("it has begun") += 1.0 / scale,
+            _ => {}
+        }
+    }
+    // A filter can have the same color, but no row is as low.
+    parts.retain(|height| *height > 24.0);
+    parts
+}
+
+/// What is together in the list looks so: the clips of a section, those chosen one after
+/// the other, and what goes on beyond the edges.
+fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let window = || app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let page = || window().contentView().expect("contents");
+    let scroll = || find::<NSScrollView>(&page()).remove(0);
+    let look = Look { tint: Tint::Blue, ..Look::default() };
+    let usual = Settings { position: PanelPosition::Center, look, ..Settings::default() };
+    app().store().clear().expect("cleared");
+    (1..=6).for_each(|i| text(&format!("nota {i}")));
+    let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    app().toggle_pin(&[pin]);
+
+    // The rows are a title, a pinned clip, another title and five clips.
+    let mut wrong = Vec::new();
+    for lines in Look::LINES {
+        for text_size in Look::TEXT_SIZES {
+            app().apply(Settings { look: Look { lines, text_size, ..Look::default() }, ..usual.clone() });
+            app().open_panel(false);
+            wait(mtm, &|| clips(&page()).len() >= 2);
+            let title = |row: isize| {
+                let view = list().viewAtColumn_row_makeIfNecessary(0, row, true).expect("a title");
+                let label = find::<NSTextField>(&view).remove(0);
+                let whole = label.cell().is_some_and(|c| c.cellSize().width <= label.frame().size.width);
+                (list().rectOfRow(row).size.height, label.frame(), label.font().expect("a font"), whole)
+            };
+            let ((first, at, font, whole), (second, below, _, whole_too)) = (title(0), title(2));
+            // SAFETY: AppKit font weight constant.
+            let weight = unsafe { NSFontWeightSemibold };
+            let bold = NSFont::systemFontOfSize_weight(11.0 * (f64::from(text_size) / 100.0), weight);
+            // As far from the clips under it, and with more room above.
+            let good = second == first + 6.0 && at.origin == below.origin && at.max().y <= first && *font == *bold;
+            let good = good && whole && whole_too;
+            if !good {
+                wrong.push(format!("{lines} lines at {text_size}%: {first} and {second} points, {at:?}, {below:?}"));
+            }
+            app().close_panel();
+        }
+    }
+    check!("titles stand out, and are further from the clips above than from their own", wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+
+    app().apply(usual.clone());
+    let click = |row: isize| app().with_panel(|p| p.click(row, command));
+    // Just inside the edge of the rows, where round corners leave something out, and further
+    // in, where nothing does.
+    let blocks = || {
+        spin(mtm, 0.2);
+        [8.5, 17.0].map(|x| selected_along(&window(), x, dir))
+    };
+    let row = 38.0;
+    // One part for each block, as high as it is, but for its two round ends.
+    let are = |wanted: &[f64]| {
+        let [edge, whole] = blocks();
+        let round = |seen: f64, all: f64| (all - 14.0..all - 4.0).contains(&seen);
+        let good = whole == wanted && edge.len() == wanted.len() && edge.iter().zip(wanted).all(|(s, w)| round(*s, *w));
+        if !good {
+            println!("     {edge:?} at the edge, {whole:?} inside, not {wanted:?}");
+        }
+        good
+    };
+    app().open_panel(false);
+    app().with_panel(|p| p.point_at_row(3));
+    check!("a selected clip has round corners", are(&[row]));
+    [4, 6, 5].iter().for_each(|r| _ = click(*r));
+    check!("chosen clips that touch are one block", are(&[4.0 * row]));
+    click(1);
+    check!("a title between them keeps them apart", are(&[row, 4.0 * row]));
+    click(5);
+    check!("without one in the middle there are two", are(&[row, 2.0 * row, row]));
+    press(mtm, 35, "p", command);
+    // Pinned, they are at the top: a title, the four of them, a title and the other two.
+    check!("they are one again when the list changes", are(&[4.0 * row]));
+    press(mtm, 53, "\u{1b}", none);
+    app().with_panel(|p| p.point_at_row(2));
+    check!("and one alone is round again", are(&[row]));
+    app().close_panel();
+
+    // One pixel, as wide as the panel, where the list ends. At the top and at the bottom.
+    let edges = || {
+        let (all, list) = (page().bounds(), scroll().frame());
+        let pixel = 1.0 / window().backingScaleFactor();
+        let lines = page().subviews().iter().map(|v| (v.frame(), v)).collect::<Vec<_>>();
+        let there = |y: f64| {
+            let line = NSRect::new(NSPoint::new(0.0, y), NSSize::new(all.size.width, pixel));
+            lines.iter().find(|(f, _)| *f == line).map(|(_, v)| v.clone())
+        };
+        [there(list.max().y), there(list.origin.y - pixel)]
+    };
+    let shown = || edges().map(|e| e.is_some_and(|v| v.alphaValue() == 1.0 && !v.isHidden()));
+    let moving = || edges().iter().flatten().any(|v| fading(v));
+    let real = reduce_motion(false);
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    check!(
+        "a list with nothing more to show has no lines",
+        edges().iter().all(Option::is_some) && shown() == [false; 2]
+    );
+    check!("and the panel is as high as its clips", {
+        list().frame().size.height == scroll().contentView().bounds().size.height
+            && list().rectOfRow(list().numberOfRows() - 1).max().y == list().frame().size.height
+    });
+    app().close_panel();
+    (7..=20).for_each(|i| text(&format!("nota {i}")));
+    app().open_panel(false);
+    check!("a long one has a line at the bottom, from the start", shown() == [false, true] && !moving());
+    spin(mtm, 0.1);
+    check!("which stays", shown() == [false, true] && !moving());
+    app().with_panel(|p| p.step(10));
+    app().with_panel(|p| p.step(3));
+    check!("another one comes at the top as the list goes down", shown() == [true, true] && moving());
+    app().with_panel(|p| p.step(10));
+    check!("the one at the bottom goes at the end", shown() == [true, false]);
+    app().with_panel(|p| p.select_first());
+    check!("and the one at the top at the beginning", shown() == [false, true]);
+    app().with_panel(|p| p.type_text("nota 12"));
+    spin(mtm, 0.1);
+    check!("a search with few results has none", shown() == [false; 2]);
+    press(mtm, 53, "\u{1b}", none);
+    spin(mtm, 0.1);
+    check!("they are back with the whole list", shown() == [false, true]);
+    let (usual_frame, more) = (window().frame(), 400.0);
+    let high = NSSize::new(usual_frame.size.width + 60.0, usual_frame.size.height + more);
+    window().setFrame_display(NSRect::new(usual_frame.origin, high), true);
+    check!("a panel with room for all has none, wherever its edges are", {
+        edges().iter().all(Option::is_some) && shown() == [false; 2]
+    });
+    window().setFrame_display(usual_frame, true);
+    check!("until it is small again", shown() == [false, true]);
+    // The fades above have to end first.
+    wait(mtm, &|| !moving());
+    reduce_motion(true);
+    app().with_panel(|p| p.step(10));
+    app().with_panel(|p| p.step(3));
+    check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
+    app().close_panel();
+    answer_reduce_motion(real);
+    app().apply(Settings::default());
+}
+
 /// The panel with a clip of every kind, in rows of every height.
 fn row_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().store().clear().expect("cleared");
@@ -6196,7 +6365,7 @@ fn look(b: &IconButton) -> (i64, i64) {
 
 /// Whether a button is on its way to that look. How the fade goes on is up to
 /// macOS, which is in no hurry with windows that no one sees.
-fn fading(b: &IconButton) -> bool {
+fn fading(b: &NSView) -> bool {
     let layer = b.layer().expect("a layer");
     // SAFETY: a method of CALayer, with its type.
     let fades: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![&*layer, animationKeys] };

@@ -6,7 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, SearchField, Sizes, rect};
+use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect};
 use crate::voice;
 use block2::RcBlock;
 use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
@@ -607,7 +607,7 @@ define_class!(
         #[unsafe(method(tableView:heightOfRow:))]
         fn height(&self, _: &NSTableView, row: NSInteger) -> f64 {
             match self.entry(row) {
-                Some(Entry::Header(_)) => self.ivars().sizes.header,
+                Some(Entry::Header(_)) => self.ivars().sizes.section(row == 0),
                 _ => self.ivars().sizes.row,
             }
         }
@@ -917,7 +917,8 @@ impl Panel {
             .entries
             .borrow()
             .iter()
-            .map(|e| if matches!(e, Entry::Header(_)) { v.sizes.header } else { v.sizes.row })
+            .enumerate()
+            .map(|(row, e)| if matches!(e, Entry::Header(_)) { v.sizes.section(row == 0) } else { v.sizes.row })
             .sum();
         let list = content.clamp(MIN_LIST, MAX_LIST);
         let size = NSSize::new(WIDTH, Sizes::LIST + list + FOOTER + MARGIN);
@@ -986,7 +987,7 @@ impl Panel {
         page.addSubview(&group);
 
         let area = rect(MARGIN, FOOTER + MARGIN, WIDTH - 2.0 * MARGIN, list);
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), area);
+        let scroll = ListScroll::new(mtm, area);
         scroll.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewHeightSizable);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
@@ -1032,6 +1033,7 @@ impl Panel {
             center.addObserver_selector_name_object(self, sel!(listScrolled:), Some(scrolled), Some(&scroll));
         }
         page.addSubview(&scroll);
+        scroll.add_edges(&page);
         // Scroll bars that always show, as with a mouse, take some of the width.
         t.sizeLastColumnToFit();
 
@@ -1090,7 +1092,7 @@ impl Panel {
         self.end_notice();
         let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
-        let shortest = v.sizes.header + 2.0 * v.sizes.row;
+        let shortest = v.sizes.section(true) + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
         self.update_footer();
         self.update_empty();
@@ -1437,16 +1439,7 @@ impl Panel {
         let v = self.ivars();
         let width = v.table.frame().size.width;
         match self.entry(row)? {
-            Entry::Header(s) => {
-                let (height, scale) = (v.sizes.header, v.sizes.scale);
-                let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, width, height));
-                let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
-                // Short enough to never need all the width. Labels keep two points free on
-                // each side.
-                l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
-                cell.addSubview(&l);
-                Some(Retained::into_super(cell))
-            }
+            Entry::Header(s) => Some(views::section_title(mtm, s.title(), &v.sizes, width, row == 0)),
             Entry::Clip { id, nth } => {
                 let clip = app().store().clip(id).ok().flatten()?;
                 // SAFETY: only ClipCells are created with this identifier.

@@ -13,12 +13,12 @@ use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
-    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling,
-    NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu,
-    NSMenuItem, NSSearchField, NSSearchFieldCell, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment,
-    NSTextContainer, NSTextField, NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSWindingRule, NSWorkspace,
+    NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSDeviceRGBColorSpace, NSEvent,
+    NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
+    NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode,
+    NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell,
+    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -40,7 +40,7 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 #[derive(Clone, Copy)]
 pub struct Sizes {
     pub row: f64,
-    pub header: f64,
+    header: f64,
     /// Compared with the usual text.
     pub scale: f64,
     lines: u32,
@@ -66,6 +66,9 @@ impl Sizes {
     /// footer. So what is drawn in them ends where ⌘1 to ⌘9 do, 20 points from the side.
     pub const CALENDAR: f64 = 40.0;
     pub const GEAR: f64 = 41.0;
+    /// Above the title of a section, but the first one: with it, the title is closer to its
+    /// own clips than to those before. It is not part of the title.
+    const ABOVE: f64 = 6.0;
 
     /// The search, the filters and the list, from the top of the panel.
     pub const SEARCH: f64 = 8.0;
@@ -101,6 +104,11 @@ impl Sizes {
     /// there. Both keep two points free before the first letter.
     pub fn text(&self) -> f64 {
         Self::LEFT + self.tile + if self.lines == 1 { 6.0 } else { 8.0 }
+    }
+
+    /// How high the title of a section is, with the space above it.
+    pub fn section(&self, first: bool) -> f64 {
+        self.header + if first { 0.0 } else { Self::ABOVE }
     }
 
     /// The room for what an icon has around its body, on each side.
@@ -667,21 +675,28 @@ impl IconButton {
             0.0
         };
         let opacity = if pressed || hovered || v.active.get() { 1.0 } else { 0.85 };
-        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let seconds = if still { 0.0 } else { seconds };
-        if let Some(layer) = self.layer().filter(|_| seconds == 0.0) {
-            // SAFETY: stops the fades under way, or they would go on over the new look.
-            let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
-        }
-        NSAnimationContext::beginGrouping();
-        let context = NSAnimationContext::currentContext();
-        context.setDuration(seconds);
-        context.setAllowsImplicitAnimation(seconds > 0.0);
-        let paint = StackBlock::new(|| fill(self, Some(&ink(back, back)), 7.0));
-        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
-        self.setAlphaValue(opacity);
-        NSAnimationContext::endGrouping();
+        fade(self, seconds, || {
+            let paint = StackBlock::new(|| fill(self, Some(&ink(back, back)), 7.0));
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+            self.setAlphaValue(opacity);
+        });
     }
+}
+
+/// Changes how a view looks, a little at a time. At once with Reduce Motion.
+fn fade(view: &NSView, seconds: f64, change: impl FnOnce()) {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    let seconds = if still { 0.0 } else { seconds };
+    if let Some(layer) = view.layer().filter(|_| seconds == 0.0) {
+        // SAFETY: stops the fades under way, or they would go on over the new look.
+        let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
+    }
+    NSAnimationContext::beginGrouping();
+    let context = NSAnimationContext::currentContext();
+    context.setDuration(seconds);
+    context.setAllowsImplicitAnimation(seconds > 0.0);
+    change();
+    NSAnimationContext::endGrouping();
 }
 
 /// An icon with no border, which lights up under the mouse.
@@ -1023,6 +1038,7 @@ define_class!(
             let paint = StackBlock::new(|| {
                 let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
                 fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
+                self.round_ends();
                 if self.ivars().order.get().is_some() {
                     let badge = &self.ivars().badge;
                     fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
@@ -1123,6 +1139,19 @@ impl ClipCell {
         self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
+    }
+
+    /// Selected rows that touch are one block: only its ends have round corners.
+    fn round_ends(&self) {
+        // SAFETY: asked and used at once, while the row is there.
+        let row = unsafe { self.superview() }.and_then(|v| v.downcast::<ClipRow>().ok());
+        let (above, below) = row.map_or((false, false), |r| (r.isPreviousRowSelected(), r.isNextRowSelected()));
+        // As CALayer numbers them: two at the bottom, then two at the top.
+        let corners: usize = if below { 0 } else { 0b0011 } | if above { 0 } else { 0b1100 };
+        if let Some(layer) = self.layer() {
+            // SAFETY: a property of CALayer, with its type.
+            let _: () = unsafe { msg_send![&*layer, setMaskedCorners: corners] };
+        }
     }
 
     /// Takes the title away until the clip is shown again, and says where its first
@@ -1320,6 +1349,21 @@ define_class!(
         /// The clip shows it. Without this, macOS would add a selection of its own.
         #[unsafe(method(drawSelectionInRect:))]
         fn draw_selection(&self, _: NSRect) {}
+
+        // The table says so at every change. The corners of the clip depend on it.
+        #[unsafe(method(setPreviousRowSelected:))]
+        fn set_previous(&self, on: bool) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setPreviousRowSelected: on] };
+            self.subviews().iter().for_each(|v| v.setNeedsDisplay(true));
+        }
+
+        #[unsafe(method(setNextRowSelected:))]
+        fn set_next(&self, on: bool) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setNextRowSelected: on] };
+            self.subviews().iter().for_each(|v| v.setNeedsDisplay(true));
+        }
     }
 );
 
@@ -1327,6 +1371,132 @@ impl ClipRow {
     pub fn new(mtm: MainThreadMarker) -> Retained<ClipRow> {
         // SAFETY: plain initializer.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// The title of a section, over its clips. All that is in it stays in the lowest
+/// `Sizes::header` points: what is above them is only space.
+pub fn section_title(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f64, first: bool) -> Retained<NSView> {
+    let frame = rect(0.0, 0.0, width, sizes.section(first));
+    let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
+    let l = label(mtm, name, 0.0, &NSColor::secondaryLabelColor());
+    // SAFETY: AppKit font weight constant.
+    let weight = unsafe { NSFontWeightSemibold };
+    l.setFont(Some(&NSFont::systemFontOfSize_weight(11.0 * sizes.scale, weight)));
+    // As wide as the name, so something else can come after it. Labels keep two points free
+    // on each side, which `intrinsicContentSize` leaves out.
+    let wide = l.cell().map_or(0.0, |c| c.cellSize().width).ceil().min(width - Sizes::LEFT);
+    l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, wide, sizes.detail));
+    cell.addSubview(&l);
+    Retained::into_super(cell)
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed and Edge has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchEdge"]
+    #[ivars = Cell<bool>]
+    /// A line of one pixel where a list is cut, there only while it goes on beyond. The
+    /// value says whether it is over the list or under it.
+    struct Edge;
+
+    unsafe impl NSObjectProtocol for Edge {}
+
+    impl Edge {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let paint = StackBlock::new(|| fill(self, Some(&NSColor::separatorColor()), 0.0));
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+        }
+
+        /// On another screen a pixel can be larger or smaller. The side towards the list
+        /// stays where it is.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn screen_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            let (f, pixel) = (self.frame(), self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).height);
+            let y = if self.ivars().get() { f.origin.y } else { f.max().y - pixel };
+            self.setFrame(rect(f.origin.x, y, f.size.width, pixel));
+        }
+    }
+);
+
+impl Edge {
+    fn new(mtm: MainThreadMarker, over: bool) -> Retained<Edge> {
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Edge> =
+            unsafe { msg_send![super(Self::alloc(mtm).set_ivars(Cell::new(over))), initWithFrame: NSRect::ZERO] };
+        this.setWantsLayer(true);
+        this.setAlphaValue(0.0);
+        this
+    }
+
+    fn show(&self, on: bool) {
+        let opacity = if on { 1.0 } else { 0.0 };
+        if self.alphaValue() == opacity {
+            return;
+        }
+        // The panel opens with everything in its place.
+        let seen = self.window().is_some_and(|w| w.isVisible());
+        let seconds = if on { FADE_IN } else { FADE_OUT };
+        fade(self, if seen { seconds } else { 0.0 }, || self.setAlphaValue(opacity));
+    }
+}
+
+pub struct EdgesIvars {
+    over: Retained<Edge>,
+    under: Retained<Edge>,
+}
+
+define_class!(
+    // SAFETY: NSScrollView may be subclassed and ListScroll has no Drop.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchListScroll"]
+    #[ivars = EdgesIvars]
+    /// Shows where its list goes on, above and below.
+    pub struct ListScroll;
+
+    unsafe impl NSObjectProtocol for ListScroll {}
+
+    impl ListScroll {
+        /// Called whenever the list scrolls, or it or the room for it changes size.
+        #[unsafe(method(reflectScrolledClipView:))]
+        fn scrolled(&self, clip: &NSClipView) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), reflectScrolledClipView: clip] };
+            let Some(list) = self.documentView() else { return };
+            let (all, seen) = (list.bounds(), self.documentVisibleRect());
+            // Less than half a point is only rounding. Pulled beyond its ends, it has no more.
+            self.ivars().over.show(seen.origin.y - all.origin.y > 0.5);
+            self.ivars().under.show(all.max().y - seen.max().y > 0.5);
+        }
+    }
+);
+
+impl ListScroll {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<ListScroll> {
+        let ivars = EdgesIvars { over: Edge::new(mtm, true), under: Edge::new(mtm, false) };
+        // SAFETY: NSScrollView's designated initializer.
+        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: frame] }
+    }
+
+    /// Puts the lines right outside the list, as wide as the view that holds both.
+    pub fn add_edges(&self, page: &NSView) {
+        use NSAutoresizingMaskOptions as Follow;
+        let (list, width) = (self.frame(), page.bounds().size.width);
+        let v = self.ivars();
+        v.over.setFrame(rect(0.0, list.max().y, width, 1.0));
+        v.over.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin);
+        v.under.setFrame(rect(0.0, list.origin.y - 1.0, width, 1.0));
+        v.under.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMaxYMargin);
+        page.addSubview(&v.over);
+        page.addSubview(&v.under);
     }
 }
 
