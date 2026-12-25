@@ -5442,12 +5442,14 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
         spin(mtm, 0.05);
         QUIT.take()
     };
+    // Where it has to happen, a slow Mac can take longer.
+    let quits = || wait(mtm, &|| QUIT.take());
     let discard = |e: &Editor| press_in(mtm, e.window(), 51, "\u{7f}", command);
     let keep = |e: &Editor| press_in(mtm, e.window(), 53, "\u{1b}", NSEventModifierFlags::empty());
 
     let (one, two) = (edit(0), edit(1));
     ask();
-    check!("texts left as they were do not stop anybody", quit() && !one.asks() && !two.asks());
+    check!("texts left as they were do not stop anybody", quits() && !one.asks() && !two.asks());
     [&one, &two].iter().for_each(|e| e.text().setString(ns_string!("cambiato")));
     check!("quitting waits for the changed ones", ask() == NSApplicationTerminateReply::TerminateLater && !quit());
     check!("which ask, all of them", one.asks() && two.asks());
@@ -5459,7 +5461,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     discard(&one);
     check!("with one answer it still waits", !one.window().isVisible() && two.asks() && !quit());
     press_in(mtm, two.window(), 1, "s", command);
-    check!("with the last it quits, and what was saved is there", quit() && titles("") == ["uno", "cambiato"]);
+    check!("with the last it quits, and what was saved is there", quits() && titles("") == ["uno", "cambiato"]);
     drop((one, two));
     spin(mtm, 0.6);
 
@@ -5520,7 +5522,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     TOO_SOON.set(false);
     ns.terminate(None);
     check!("a text used while macOS waits is pasted, and then it quits", {
-        app().times_pasted() == pasted + 1 && quit() && !TOO_SOON.get()
+        app().times_pasted() == pasted + 1 && quits() && !TOO_SOON.get()
     });
     drop(e);
     spin(mtm, 0.6);
@@ -5539,7 +5541,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and Copylatch waits for it", !quit() && two.asks());
     press_in(mtm, two.window(), 36, "\r", command);
     spin(mtm, 0.2);
-    check!("which can be pasted after that", quit() && !TOO_SOON.get() && !two.window().isVisible());
+    check!("which can be pasted after that", quits() && !TOO_SOON.get() && !two.window().isVisible());
     drop((one, two));
     spin(mtm, 0.6);
     app().apply(Settings { paste_directly: false, ..app().settings() });
@@ -5552,7 +5554,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.1);
     check!("an update asks too, and lets one go on", !quit() && e.window().isVisible() && !e.asks());
     e.window().close();
-    check!("then it restarts once the text is closed", quit());
+    check!("then it restarts once the text is closed", quits());
     drop(e);
     spin(mtm, 0.6);
 
@@ -5615,7 +5617,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
             let _: () = msg_send![app(), leaving: &*news];
         }
     };
-    let restarts = quit();
+    let restarts = quits();
     leave();
     leave();
     check!("only when it does, and once", restarts && u.left_behind.get() == 1);
@@ -5882,7 +5884,9 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     };
     // The time is that of the key, however late a slow Mac hears it.
     let delete_at = |when: f64| {
-        [none, command].map(|flags| keyboard_at(mtm, when, NSEventType::KeyDown, 51, "\u{7f}", flags, false));
+        for flags in [none, command] {
+            keyboard_at(mtm, when, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
+        }
     };
     // The middle of a row, that far from the left of the list.
     let on_row = |row: isize, x: f64| {
