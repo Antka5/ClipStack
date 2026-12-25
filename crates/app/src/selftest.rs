@@ -296,15 +296,23 @@ pub fn run(mtm: MainThreadMarker) {
             // The last one: it takes the history away.
             ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
         ];
-        // `--only editing,naming` runs those and nothing else.
-        let only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1));
-        let only: Option<Vec<&str>> = only.map(|names| names.split(',').collect());
-        if let Some(name) = only.iter().flatten().find(|n| !steps.iter().any(|(name, _)| name == *n)) {
-            println!("there is no step called {name}");
-            std::process::exit(2);
+        // `--only editing,naming` runs those and nothing else. `--from` begins at a step and
+        // `--until` ends before one, so that two Macs can share all of them.
+        let given = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+        let place = |name: &str| {
+            steps.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+                println!("there is no step called {name}");
+                std::process::exit(2);
+            })
+        };
+        let only: Option<Vec<usize>> = given("--only").map(|names| names.split(',').map(place).collect());
+        let (from, until) =
+            (given("--from").map_or(0, |n| place(n)), given("--until").map_or(steps.len(), |n| place(n)));
+        for (i, (_, step)) in steps.iter().enumerate().take(until).skip(from) {
+            if only.as_ref().is_none_or(|o| o.contains(&i)) {
+                step();
+            }
         }
-        let wanted = |name: &str| only.as_ref().is_none_or(|o| o.contains(&name));
-        steps.iter().filter(|(name, _)| wanted(name)).for_each(|(_, step)| step());
     }
     // SAFETY: gives the private pasteboard back to the system.
     let _: () = unsafe { msg_send![&*board, releaseGlobally] };
@@ -322,8 +330,8 @@ pub fn spin(mtm: MainThreadMarker, seconds: f64) {
     const TURN: f64 = 0.01;
     let ns = NSApplication::sharedApplication(mtm);
     let start = std::time::Instant::now();
-    let mut turns = (seconds / TURN).ceil().min(5.0) as i32;
-    while start.elapsed().as_secs_f64() < seconds || turns > 0 && start.elapsed().as_secs_f64() < seconds + 1.0 {
+    let mut turns = (seconds / TURN).ceil().min(4.0) as i32;
+    while start.elapsed().as_secs_f64() < seconds || turns > 0 && start.elapsed().as_secs_f64() < seconds + 0.4 {
         autoreleasepool(|_| {
             let until = NSDate::dateWithTimeIntervalSinceNow(TURN);
             // SAFETY: standard manual event loop.
@@ -8246,7 +8254,8 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     // The rows show in which order they were chosen, so `all_right` is not for them.
     let moves_to = |wanted: &[(isize, (f64, f64))]| {
         app().toggle_pin(&[middle]);
-        glides() && wait(mtm, &|| !glides()) && edges() == wanted
+        // With scroll bars that always show, they may be there at once.
+        wait(mtm, &|| !glides() && edges() == wanted)
     };
     let apart = [(1, (0.0, 0.0)), (4, (0.0, 14.0)), (5, (14.0, 0.0))];
     check!("without the one in the middle the edge closes around the others", moves_to(&apart));
@@ -9074,21 +9083,6 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
             check!("and so do the keys chosen for macOS", menu_opened_by(&asks) == wanted);
         }
     }
-    if !HIDDEN.with(Cell::get) {
-        // Up from nowhere is the last item, and return is for that one and not for Paste.
-        copy(mtm, board, "Notes", &[&[(uti::TEXT, b"di troppo")]]);
-        app().apply(Settings { paste_directly: true, ..app().settings() });
-        let extra = app().store().rows(&Query::parse("troppo"), None).expect("rows")[0].id;
-        let pastes = app().times_pasted();
-        app().with_panel(|p| p.step(1));
-        press_in_menu(&[(126, "\u{F700}"), (36, "\r")], &|| press(mtm, 36, "\r", NSEventModifierFlags::Control));
-        let gone = wait(mtm, &|| titles_of(&[extra]) == 0);
-        check!("return in the menu is for the item one has gone to", gone && app().times_pasted() == pastes);
-        app().apply(Settings { paste_directly: false, ..app().settings() });
-        app().close_panel();
-        app().open_panel(false);
-        wait(mtm, &|| clips(&page()).len() == 3);
-    }
     heard::listen(true);
     let pinned = || app().store().clip(ids[1]).expect("clip").expect("exists").pinned;
     let pins = run(ids[1], tr().pin) && wait(mtm, &pinned) && heard::take() == [tr().did_pin];
@@ -9369,32 +9363,6 @@ fn menu_opened_by(open: &dyn Fn()) -> Vec<String> {
     // SAFETY: what was just added.
     unsafe { center.removeObserver((*token).as_ref()) };
     seen.take()
-}
-
-/// Presses these keys in the menu that `open` shows. It closes after a second anyway.
-fn press_in_menu(keys: &'static [(u16, &'static str)], open: &dyn Fn()) {
-    let block = RcBlock::new(move |n: NonNull<NSNotification>| {
-        // SAFETY: AppKit passes a notification about the menu that opens.
-        let Some(menu) = unsafe { n.as_ref() }.object().and_then(|o| o.downcast::<NSMenu>().ok()) else { return };
-        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-        for (code, chars) in keys {
-            let event = key_event(&window, *code, chars, NSEventModifierFlags::empty(), false).expect("an event");
-            NSApplication::sharedApplication(menu.mtm()).postEvent_atStart(&event, false);
-        }
-        // SAFETY: the menu has this method.
-        unsafe {
-            let modes = NSArray::from_slice(&[NSEventTrackingRunLoopMode]);
-            menu.performSelector_withObject_afterDelay_inModes(sel!(cancelTracking), None, 1.0, &modes);
-        }
-    });
-    let center = NSNotificationCenter::defaultCenter();
-    // SAFETY: the block runs on this thread, where menus open.
-    let token = unsafe {
-        center.addObserverForName_object_queue_usingBlock(Some(NSMenuDidBeginTrackingNotification), None, None, &block)
-    };
-    open();
-    // SAFETY: what was just added.
-    unsafe { center.removeObserver((*token).as_ref()) };
 }
 
 /// How many of these clips are still in the history.

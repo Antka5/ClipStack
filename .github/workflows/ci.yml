@@ -53,21 +53,34 @@ jobs:
           if [ "$marks" -gt 0 ]; then echo same=true >> "$GITHUB_OUTPUT"; fi
 
   app:
-    name: Behaviour and installing
+    name: ${{ matrix.name }}
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    # Two Macs share the steps of the test: all of them on one take a quarter of an hour.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Behaviour and installing
+            steps: --until commands
+            screenshots: screenshots-first
+          - name: Behaviour, second half
+            steps: --from commands
+            screenshots: screenshots
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p copylatch --features self-test
       - name: Behaviour
-        run: target/release/copylatch --self-test --visible screenshots
+        run: target/release/copylatch --self-test --visible ${{ matrix.steps }} screenshots
       - name: Opening at login
+        if: matrix.screenshots == 'screenshots-first'
         run: ./scripts/test-login.sh target/release/copylatch
       # From here on, the same steps as release.yml.
       - name: Bundle without signing
+        if: matrix.screenshots == 'screenshots-first'
         run: |
           ./scripts/bundle.sh --unsigned
           tar -cf "$RUNNER_TEMP/unsigned.tar" -C dist Copylatch.app
@@ -75,6 +88,7 @@ jobs:
       # The real certificate is only for releases. This one lasts a day and shows
       # that signing works before a tag depends on it.
       - name: Make a throwaway certificate
+        if: matrix.screenshots == 'screenshots-first'
         run: |
           cd "$RUNNER_TEMP"
           printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=v3' 'prompt=no' '[dn]' \
@@ -84,12 +98,14 @@ jobs:
           /usr/bin/openssl pkcs12 -export -inkey test.key -in test.crt -passout pass:test -out test.p12
           SIGNING_P12=$(base64 -i test.p12) SIGNING_PASSWORD=test "$GITHUB_WORKSPACE/scripts/load-certificate.sh"
       - name: Sign
+        if: matrix.screenshots == 'screenshots-first'
         run: |
           mkdir dist
           tar -xf "$RUNNER_TEMP/unsigned.tar" -C dist
           ./scripts/sign.sh
           codesign -d -r- dist/Copylatch.app 2>&1 | grep 'certificate leaf'
       - name: Install from the disk image
+        if: matrix.screenshots == 'screenshots-first'
         run: |
           hdiutil attach dist/Copylatch-*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image"
           test "$(readlink "$RUNNER_TEMP/image/Applications")" = /Applications
@@ -99,7 +115,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: screenshots
+          name: ${{ matrix.screenshots }}
           path: screenshots
           if-no-files-found: ignore
 
