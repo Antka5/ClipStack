@@ -249,6 +249,8 @@ print("screen: \(mode.width) x \(mode.height) points, \(mode.pixelWidth) x \(mod
 // Whatever an app does only once is done here, before measuring.
 apps.forEach { $0.start() }
 pause(5)
+// The first time, Copylatch opens by itself.
+if copylatch.isOpen() { press(53) }
 maccy.quit()
 // The most it allows, instead of the 200 it starts with, and no question about updates.
 shell("/usr/bin/defaults", "write", maccy.id, "historySize", "-int", "\(max(200, clips))")
