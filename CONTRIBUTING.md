@@ -59,7 +59,10 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 
 `./scripts/test-login.sh target/release/copylatch` tries opening at login, with made-up apps that it removes at the end. macOS shows a banner when they are added.
 
-`./scripts/make-demo.sh` records the animation of the README again. Run it when the panel changes. It covers part of the screen for about ten seconds.
+Two more things need a screen of their own, so they have a workflow each. Start them from the Actions tab, or by pushing a branch:
+
+- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. Run it when the panel changes, look at what it made and put it in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
+- **Compare memory**, `compare/anything`: measures Copylatch and Maccy side by side with `scripts/compare-memory.swift`, for [docs/comparison.md](docs/comparison.md). It takes about half an hour.
 
 ## Languages
 

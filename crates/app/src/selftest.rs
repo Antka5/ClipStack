@@ -346,7 +346,7 @@ pub fn spin(mtm: MainThreadMarker, seconds: f64) {
 
 /// Waits for something to happen, and not for a fixed time that a busy computer may
 /// not make.
-fn wait(mtm: MainThreadMarker, what: &dyn Fn() -> bool) -> bool {
+pub fn wait(mtm: MainThreadMarker, what: &dyn Fn() -> bool) -> bool {
     (0..60).any(|_| {
         what() || {
             spin(mtm, 0.05);
@@ -478,7 +478,7 @@ fn key_event(
 }
 
 /// What `draw` draws, as `kind` data.
-fn drawing(width: isize, height: isize, kind: NSBitmapImageFileType, draw: impl FnOnce()) -> Vec<u8> {
+pub fn drawing(width: isize, height: isize, kind: NSBitmapImageFileType, draw: impl FnOnce()) -> Vec<u8> {
     autoreleasepool(|_| {
         // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
         let rep = unsafe {
