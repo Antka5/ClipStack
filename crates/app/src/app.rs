@@ -4,6 +4,7 @@ use crate::alone;
 use crate::editor::{self, Editor};
 use crate::incoming::{self, Answer, Copy, Progress, Reply, Request};
 use crate::login;
+use crate::maccy::Import;
 use crate::panel::{Change, Panel};
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
@@ -184,6 +185,7 @@ pub struct Ivars {
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
     reader: Reader,
+    imports: Import,
     shares: Shares,
     readings: RefCell<Vec<Reading>>,
     answers: (Sender<Reply>, Receiver<Reply>),
@@ -445,6 +447,9 @@ define_class!(
             }
         }
 
+        #[unsafe(method(sayImport:))]
+        fn say_import(&self, _: Option<&AnyObject>) { self.ivars().imports.say(self) }
+
         #[unsafe(method(saySettings:))]
         fn say_settings(&self, _: Option<&AnyObject>) {
             // Somebody who has gone elsewhere sees the icon, and it may work again by now.
@@ -542,7 +547,7 @@ pub fn notification(clip: &Clip) -> String {
 
 /// The key or the card number in a copy. Also one that comes only with a format, or in the
 /// address of a link.
-fn secret_in(capture: &Capture, kind: Kind) -> Option<Secret> {
+pub fn secret_in(capture: &Capture, kind: Kind) -> Option<Secret> {
     if !matches!(kind, Kind::Text | Kind::Link) {
         return None;
     }
@@ -572,7 +577,7 @@ fn secret_of(r: &Representation) -> Option<Secret> {
 
 /// Where a copy comes from is not what the user wanted: with a key in it, it is not saved.
 /// For a picture or a file the address next to it, and what else is written there, is that too.
-fn leave_out_pages(capture: &mut Capture, kind: Kind) {
+pub fn leave_out_pages(capture: &mut Capture, kind: Kind) {
     capture.source_url.take_if(|page| secrets::find(page).is_some());
     if matches!(kind, Kind::Image | Kind::File) {
         capture.reps.retain(|r| is_image(&r.uti) || r.uti == uti::FILE_URL || secret_of(r).is_none());
@@ -701,6 +706,7 @@ impl App {
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
+            imports: Import::default(),
             shares: Shares::new(),
             readings: RefCell::default(),
             answers: channel(),
@@ -1304,7 +1310,7 @@ impl App {
     }
 
     /// Shows a message and waits. Nothing in self-tests, where nobody would answer.
-    fn alert(&self, alert: &NSAlert) {
+    pub fn alert(&self, alert: &NSAlert) {
         #[cfg(feature = "self-test")]
         crate::selftest::alerted(&alert.messageText().to_string());
         if self.ivars().live {
@@ -2164,6 +2170,7 @@ impl App {
         self.ivars().queue.stop();
         self.end_notification();
         self.stop_reading(|r| !r.asks);
+        self.ivars().imports.stop();
         // It can fail for the damaged files alone.
         let started = self.store().start_clearing();
         // If the first step works, the others will.
@@ -2681,8 +2688,8 @@ impl App {
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
         self.draw_icon();
-        self.with_panel(Panel::update_footer);
         self.with_panel(Panel::update_empty);
+        self.with_panel(Panel::update_footer);
     }
 
     pub fn resume_if_due(&self) {
@@ -2708,6 +2715,7 @@ impl App {
     pub fn erase_data(&self, keep: Keep) -> Result<(), String> {
         // Closing is when the panel saves where it was just moved.
         self.close_panel();
+        self.ivars().imports.stop();
         self.finish_deleting();
         self.finish_erasing();
         check("cannot forget the hidden clips", self.store().forget_hidden());
@@ -2718,6 +2726,36 @@ impl App {
     /// The folder of the history and the settings.
     pub fn dir(&self) -> &Path {
         &self.ivars().dir
+    }
+
+    // MARK: The history of Maccy
+
+    pub fn imports(&self) -> &Import {
+        &self.ivars().imports
+    }
+
+    pub fn history_file(&self) -> PathBuf {
+        self.ivars().dir.join(HISTORY)
+    }
+
+    pub fn store_mut(&self) -> std::cell::RefMut<'_, Store> {
+        self.ivars().store.borrow_mut()
+    }
+
+    /// It has begun, has gone on or is `over`. Whoever is choosing a clip meanwhile finds the
+    /// others where they were.
+    pub fn import_changed(&self, over: bool) {
+        self.with_panel(|p| {
+            if over || p.is_empty() {
+                p.reload()
+            }
+        });
+        if let Some(p) = self.ivars().prefs.borrow().as_ref() {
+            p.refresh();
+        }
+        if over {
+            self.ivars().reader.look_again();
+        }
     }
 
     // MARK: Menu bar
