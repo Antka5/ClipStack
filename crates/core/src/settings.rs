@@ -201,12 +201,14 @@ impl Settings {
     }
 
     /// These settings, changed by those of a file. What the file does not have, or
-    /// has wrong, stays as it is. Nothing if there is not a single setting in it.
+    /// has wrong, stays as it is. Nothing if there is not a single setting in it. The
+    /// ignored apps are added to those already here: a file made for something else
+    /// must not let the passwords of an app into the history.
     pub fn updated(&self, file: &HashMap<String, String>) -> Option<Settings> {
         let mut now = self.clone();
         let mut known = false;
         for (key, _) in self.portable_pairs() {
-            let Some(value) = file.get(key) else { continue };
+            let Some(value) = file.get(key).filter(|_| key != "ignored_apps") else { continue };
             let mut pairs: HashMap<String, String> = now.to_pairs().into_iter().map(|(k, v)| (k.into(), v)).collect();
             pairs.insert(key.into(), value.clone());
             let next = Settings::from_pairs(&pairs);
@@ -215,6 +217,14 @@ impl Settings {
                 now = next;
                 known = true;
             }
+        }
+        if let Some(theirs) = file.get("ignored_apps") {
+            for app in theirs.lines().filter(|l| !l.is_empty()) {
+                if !now.ignored_apps.iter().any(|a| a == app) {
+                    now.ignored_apps.push(app.into());
+                }
+            }
+            known = true;
         }
         known.then_some(now)
     }
@@ -406,8 +416,21 @@ mod tests {
         };
         let file: HashMap<_, _> = there.portable_pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let here = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), ..Default::default() };
-        let expected = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), paused_until: 0, ..there };
-        assert_eq!(here.updated(&file), Some(expected));
+        // Those of this Mac stay, and the others come after them.
+        let ignored_apps = [here.ignored_apps.clone(), there.ignored_apps.clone()].concat();
+        let kept = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), paused_until: 0, ..there };
+        assert_eq!(here.updated(&file), Some(Settings { ignored_apps, ..kept }));
+    }
+
+    #[test]
+    fn a_file_never_shortens_the_list_of_ignored_apps() {
+        let here = Settings { ignored_apps: vec!["a.b".into(), "c.d".into()], ..Default::default() };
+        let after = |list: &str| here.updated(&file(&[("ignored_apps", list)])).map(|s| s.ignored_apps.join(" "));
+        assert_eq!(after("").as_deref(), Some("a.b c.d"));
+        assert_eq!(after("c.d").as_deref(), Some("a.b c.d"));
+        assert_eq!(after("e.f\nc.d\ne.f\n").as_deref(), Some("a.b c.d e.f"));
+        let none = Settings { ignored_apps: vec![], ..Default::default() };
+        assert_eq!(none.updated(&file(&[("ignored_apps", "")])), Some(none));
     }
 
     #[test]
@@ -415,8 +438,6 @@ mod tests {
         let here = Settings { sound: true, text_days: 30, ignored_apps: vec!["a.b".into()], ..Default::default() };
         let expected = Settings { notify: true, ..here.clone() };
         assert_eq!(here.updated(&file(&[("notify", "1"), ("from_the_future", "x")])), Some(expected));
-        // Emptying the list is a choice too.
-        assert_eq!(here.updated(&file(&[("ignored_apps", "")])).map(|s| s.ignored_apps), Some(vec![]));
         // What belongs to the other Mac is not taken even when it is there.
         assert_eq!(here.updated(&file(&[("skipped_version", "9.9.9"), ("last_update_check", "1")])), None);
         assert_eq!(here.updated(&file(&[])), None);

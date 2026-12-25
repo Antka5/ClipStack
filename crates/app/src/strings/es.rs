@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Ajustes",
     export: "Exportar…",
     import: "Importar…",
-    import_note: "Los ajustes del archivo sustituyen a los actuales. Los nuevos límites del historial se aplican tras unos minutos.",
+    import_note: "Los ajustes del archivo sustituyen a los actuales y las apps de las que no se guarda se añaden a las tuyas. Los nuevos límites del historial se aplican tras unos minutos.",
+    import_question: "¿Importar todo lo que hay en este archivo?",
+    turns_off: |name| format!("El archivo desactiva “{name}”."),
+    turns_on: |name| format!("El archivo activa “{name}”."),
+    import_rest: "Importar el resto",
+    import_all: "Importar todo",
     not_settings: "Este archivo no contiene ajustes de Copylatch",
     settings_not_exported: "No se han exportado los ajustes",
     sounds: SoundNames {

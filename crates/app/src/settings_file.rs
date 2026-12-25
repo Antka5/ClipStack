@@ -4,13 +4,17 @@
 //! alone, and two things that macOS keeps for us: the language and opening at login.
 //! Never anything about the clips.
 
-use crate::app::app;
+use crate::app::{add_answers, app};
 use crate::login;
 use crate::strings::{self, Language, tr};
 use copylatch_core::Settings;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSAlert, NSModalResponseOK, NSOpenPanel, NSSavePanel};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse, NSModalResponseOK, NSOpenPanel,
+    NSSavePanel,
+};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions, NSString, ns_string,
 };
@@ -50,7 +54,7 @@ pub fn import() {
     let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
     match read(Path::new(&path.to_string())) {
         Ok(pairs) => {
-            if let Err((title, why)) = apply(&pairs) {
+            if let Err((title, why)) = import_pairs(&pairs, |alert| alert.runModal()) {
                 tell(title, &why);
             }
         }
@@ -66,6 +70,50 @@ fn tell(title: &str, detail: &str) {
 }
 
 // MARK: The change
+
+/// Takes the settings of a file, but not in silence those that protect less: people
+/// share these files for how the app looks. `ask` shows the question and waits.
+pub fn import_pairs(
+    pairs: &Pairs,
+    ask: impl FnOnce(&NSAlert) -> NSModalResponse,
+) -> Result<(), (&'static str, String)> {
+    let old = app().settings();
+    // Without anything of ours in it, `apply` says so.
+    let new = old.updated(pairs).unwrap_or_else(|| old.clone());
+    let updates_off = old.check_updates && !new.check_updates;
+    let paste_on = !old.paste_directly && new.paste_directly;
+    if !updates_off && !paste_on {
+        return apply(pairs);
+    }
+    let answer = ask(&question(app().main_thread(), updates_off, paste_on));
+    if answer == NSAlertSecondButtonReturn {
+        return apply(pairs);
+    }
+    if answer != NSAlertFirstButtonReturn {
+        return Ok(());
+    }
+    let mut rest = pairs.clone();
+    // As they are here, and not left out: there may be nothing else in the file.
+    if updates_off {
+        rest.insert("check_updates".into(), "1".into());
+    }
+    if paste_on {
+        rest.insert("paste_directly".into(), "0".into());
+    }
+    apply(&rest)
+}
+
+/// Names what the file changes for the worse. Return leaves that out, and Escape all.
+pub fn question(mtm: MainThreadMarker, updates_off: bool, paste_on: bool) -> Retained<NSAlert> {
+    let t = tr();
+    let changes = [updates_off.then(|| (t.turns_off)(t.daily_check)), paste_on.then(|| (t.turns_on)(t.paste_directly))];
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(t.import_question));
+    alert.setInformativeText(&NSString::from_str(&changes.into_iter().flatten().collect::<Vec<_>>().join("\n")));
+    alert.addButtonWithTitle(&NSString::from_str(t.import_rest));
+    add_answers(&alert, t.import_all, t.cancel, false);
+    alert
+}
 
 /// Takes the settings of a file. An error is what to tell the user: the file has
 /// none, or macOS refused one of them and the others have changed all the same.

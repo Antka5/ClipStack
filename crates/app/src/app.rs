@@ -164,6 +164,8 @@ pub struct Ivars {
     leaving: Cell<Option<Leaving>>,
     /// ⌘V is about to be pressed, in the app behind.
     pasting: Cell<bool>,
+    /// The process in front when a clip was last chosen.
+    chosen_in: Cell<Option<i32>>,
     /// A new version is in place and waits for this one to quit.
     restarting: Cell<bool>,
     beeps: Cell<u32>,
@@ -319,9 +321,10 @@ define_class!(
         #[unsafe(method(pressPaste:))]
         fn press_paste(&self, _: Option<&AnyObject>) {
             self.ivars().pasting.set(false);
-            if self.ivars().live {
-                self.ivars().pressed.set(Some((1, Instant::now())));
-                system::press_paste();
+            if self.in_front() == self.ivars().chosen_in.get() {
+                self.press_in_front();
+            } else {
+                self.not_pasted();
             }
             if self.ivars().leaving.get().is_some() && self.changed_texts().is_empty() {
                 self.leave();
@@ -550,6 +553,7 @@ impl App {
             erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
+            chosen_in: Cell::new(None),
             purged: Cell::new(0),
             asked: Cell::new(false),
             pastes: Cell::new(0),
@@ -1086,6 +1090,7 @@ impl App {
     /// not: then the panel stays, and there is nothing to paste.
     pub fn use_clip(&self, id: i64, plain: bool, paste: bool) -> bool {
         let v = self.ivars();
+        v.chosen_in.set(self.in_front());
         let Some(reps) = check("cannot read a clip", v.store.borrow().representations(id)) else { return false };
         if reps.is_empty() {
             return false;
@@ -1102,6 +1107,7 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
+        self.ivars().chosen_in.set(self.in_front());
         let Some(reps) = self.together(ids) else { return false };
         if !self.put(&reps, false, ids, paste) {
             return false;
@@ -1285,6 +1291,7 @@ impl App {
     /// is a new clip: the other one stays as it was. False if macOS did not take it.
     pub fn use_text(&self, id: Option<i64>, text: &str) -> bool {
         let v = self.ivars();
+        v.chosen_in.set(self.in_front());
         let Some((capture, kind)) = self.changed(id, text) else { return false };
         if !self.write(&capture.reps, false) {
             self.refused();
@@ -1398,6 +1405,34 @@ impl App {
         let store = self.store();
         let text = check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?;
         text.or_else(|| pasteboard::unformatted(check("cannot read a clip", store.representations(id))?))
+    }
+
+    /// The process that gets the keys. Not the window: an app may have a panel that takes
+    /// the keyboard without coming to the front.
+    fn in_front(&self) -> Option<i32> {
+        #[cfg(feature = "self-test")]
+        if !self.ivars().live {
+            return crate::selftest::in_front();
+        }
+        NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
+    }
+
+    fn press_in_front(&self) {
+        #[cfg(feature = "self-test")]
+        crate::selftest::pressed_paste();
+        if self.ivars().live {
+            self.ivars().pressed.set(Some((1, Instant::now())));
+            system::press_paste();
+        }
+    }
+
+    /// Another app came in front after the choice, and what was chosen is not for it. It is
+    /// on the pasteboard, so this is heard as the copy it is.
+    fn not_pasted(&self) {
+        voice::say(|| tr().did_copy.into());
+        if self.ivars().settings.borrow().sound {
+            self.play_sound();
+        }
     }
 
     /// Pastes what was just copied, for those who want so.
@@ -1741,6 +1776,7 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
+        v.chosen_in.set(self.in_front());
         if !v.queue.start(ids, plain) {
             self.refused();
             return false;
