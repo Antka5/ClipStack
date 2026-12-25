@@ -90,10 +90,15 @@ pub fn is_remote(types: &[String]) -> bool {
     types.iter().any(|t| t == REMOTE)
 }
 
-/// The words of a clip that came with no plain text, from its formatted one.
-pub fn unformatted(reps: &[Representation]) -> Option<String> {
-    let formatted = reps.iter().filter(|r| [uti::HTML, uti::RTF].contains(&r.uti.as_str())).cloned().collect();
-    let capture = Capture { reps: formatted, ..Default::default() };
+/// Whether a browser says which page it comes from.
+pub fn has_page(types: &[String]) -> bool {
+    types.iter().any(|t| t == uti::CHROMIUM_SOURCE)
+}
+
+/// The words of an item that came with no plain text, from its formatted one.
+fn unformatted(item: &[&Representation]) -> Option<String> {
+    let formatted = item.iter().filter(|r| [uti::HTML, uti::RTF].contains(&r.uti.as_str()));
+    let capture = Capture { reps: formatted.map(|r| (*r).clone()).collect(), ..Default::default() };
     capture.markup_text().or_else(|| {
         let rtf = NSData::with_bytes(&capture.first(uti::RTF)?.data);
         // SAFETY: nobody asks for the attributes of the document.
@@ -103,24 +108,29 @@ pub fn unformatted(reps: &[Representation]) -> Option<String> {
     })
 }
 
-/// What is used of a clip. With `plain` only its text, if it has any, also when that is
-/// only inside the formatted one.
+/// The plain text of each item that has one, also when it is only inside the formatted
+/// one. The words around a picture or a file are not what was copied.
+pub fn texts(reps: &[Representation]) -> Vec<(u32, String)> {
+    let text = |item: &[Representation]| {
+        let all: Vec<&Representation> = item.iter().collect();
+        let plain = all.iter().find(|r| r.uti == uti::TEXT).map(|r| String::from_utf8_lossy(&r.data).into_owned());
+        let other = || all.iter().any(|r| r.uti == uti::FILE_URL || is_image(&r.uti));
+        Some((item[0].item, plain.or_else(|| if other() { None } else { unformatted(&all) })?))
+    };
+    reps.chunk_by(|a, b| a.item == b.item).filter_map(text).collect()
+}
+
+/// What is used of a clip. With `plain` only its texts, if there are any.
 fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
     if !plain {
         return Cow::Borrowed(reps);
     }
-    let texts: Vec<_> = reps.iter().filter(|r| r.uti == uti::TEXT).cloned().collect();
-    if !texts.is_empty() {
-        return Cow::Owned(texts);
-    }
-    // The words around a picture or a file are not what was copied.
-    if reps.iter().any(|r| r.uti == uti::FILE_URL || is_image(&r.uti)) {
+    let texts = texts(reps);
+    if texts.iter().all(|(_, text)| text.is_empty()) {
         return Cow::Borrowed(reps);
     }
-    match unformatted(reps).filter(|t| !t.is_empty()) {
-        Some(text) => Cow::Owned(vec![Representation { item: 0, uti: uti::TEXT.into(), data: text.into_bytes() }]),
-        None => Cow::Borrowed(reps),
-    }
+    let text = |(item, text): (u32, String)| Representation { item, uti: uti::TEXT.into(), data: text.into_bytes() };
+    Cow::Owned(texts.into_iter().map(text).collect())
 }
 
 /// Replaces the pasteboard contents. False if macOS did not take the new ones.
@@ -183,5 +193,29 @@ pub fn promise(
 pub fn fill(item: &NSPasteboardItem, reps: &[Representation], plain: bool, nth: u32) {
     for r in wanted(reps, plain).iter().filter(|r| r.item == nth) {
         item.setData_forType(&NSData::with_bytes(&r.data), &NSString::from_str(&r.uti));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_item_gives_its_own_plain_text() {
+        let rep = |item, uti: &str, data: &[u8]| Representation { item, uti: uti.into(), data: data.into() };
+        let plain = |reps: &[Representation]| -> Vec<(u32, String, String)> {
+            let text = |r: &Representation| String::from_utf8_lossy(&r.data).into_owned();
+            wanted(reps, true).iter().map(|r| (r.item, r.uti.clone(), text(r))).collect()
+        };
+        let text = |item, text: &str| (item, uti::TEXT.to_string(), text.to_string());
+        let (html, rtf) = (rep(0, uti::HTML, b"<b>uno</b>"), rep(1, uti::RTF, br"{\rtf1\ansi {\b due}}"));
+        let both = [rep(2, uti::TEXT, b"tre"), rep(2, uti::HTML, b"<i>tre</i>")];
+        let all = [&[html.clone(), rtf.clone()][..], &both].concat();
+        assert_eq!(plain(&all[..2]), [text(0, "uno"), text(1, "due")]);
+        assert_eq!(plain(&all), [text(0, "uno"), text(1, "due"), text(2, "tre")]);
+        // The page around a picture is not a text that was copied.
+        let picture = [html, rep(0, uti::PNG, b"png")];
+        assert_eq!(*wanted(&picture, true), picture);
+        assert_eq!(wanted(&all, false).len(), 4);
     }
 }

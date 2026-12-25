@@ -160,6 +160,8 @@ thread_local! {
     static PRESSED: Cell<u32> = const { Cell::new(0) };
     /// It quit with ⌘V still to be pressed.
     static TOO_SOON: Cell<bool> = const { Cell::new(false) };
+    /// What another app does while a copy is being stored.
+    static STORING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
@@ -200,6 +202,19 @@ pub fn refuses() -> bool {
     let times = REFUSES.get();
     REFUSES.set(times.saturating_sub(1));
     times > 0
+}
+
+/// What macOS fails to say of the copies: one of the questions, and about which item.
+static UNSEEN: Mutex<Option<(&str, isize)>> = Mutex::new(None);
+
+pub fn fails_to_look(what: &str, nth: isize) -> bool {
+    UNSEEN.lock().is_ok_and(|u| *u == Some((what, nth)))
+}
+
+pub fn storing() {
+    if let Some(happens) = STORING.take() {
+        happens();
+    }
 }
 
 pub fn patience() -> f64 {
@@ -795,7 +810,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CopylatchSlowApp"]
-    /// Hands over a password when asked, and says only then that it is one: with the
+    /// Hands over a password when asked, and only then says that it is one: with the
     /// marker for a text, with the address of the page for HTML. Asked for an address, it
     /// gives nothing. For RTF, another copy takes the place of its own.
     struct SlowApp;
@@ -810,15 +825,13 @@ define_class!(
                 uti::HTML => (uti::CHROMIUM_SOURCE, PASSWORD_PAGE),
                 _ => ("org.nspasteboard.ConcealedType", &b""[..]),
             };
+            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
             if kind.to_string() == uti::RTF {
-                item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
                 return write_items(board.expect("a pasteboard"), &[&[(uti::TEXT, b"arrivata dopo")]]);
             }
-            // Whoever is reading goes on as soon as it has the contents.
             if let Some(b) = board {
                 b.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(marker));
             }
-            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
         }
     }
 );
@@ -969,16 +982,20 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CopylatchGiver"]
-    #[ivars = (f64, String)]
-    /// Hands over what it promised after so many seconds.
+    #[ivars = (f64, String, bool)]
+    /// Hands over what it promised after so many seconds. It may say only then that it is
+    /// there for a moment.
     struct Giver;
 
     unsafe impl NSObjectProtocol for Giver {}
 
     unsafe impl NSPasteboardItemDataProvider for Giver {
         #[unsafe(method(pasteboard:item:provideDataForType:))]
-        fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
-            let (seconds, text) = self.ivars();
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            let (seconds, text, passing) = self.ivars();
+            if let Some(b) = board.filter(|_| *passing) {
+                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.TransientType"));
+            }
             std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
             item.setData_forType(&NSData::with_bytes(text.as_bytes()), kind);
         }
@@ -1019,7 +1036,7 @@ fn give(mtm: MainThreadMarker, args: &[String]) {
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
     let item = NSPasteboardItem::new();
-    let giver = Giver::alloc(mtm).set_ivars((seconds.parse().expect("a number"), text.clone()));
+    let giver = Giver::alloc(mtm).set_ivars((seconds.parse().expect("a number"), text.clone(), kind == "passing"));
     // SAFETY: NSObject's designated initializer.
     let giver: Retained<Giver> = unsafe { msg_send![super(giver), init] };
     let promise = |kinds: &[&str]| {
@@ -1033,7 +1050,7 @@ fn give(mtm: MainThreadMarker, args: &[String]) {
         item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(kind));
     };
     match kind.as_str() {
-        "text" => promise(&[uti::TEXT]),
+        "text" | "passing" => promise(&[uti::TEXT]),
         // The page comes late, and the text is there.
         "page" => {
             promise(&[uti::CHROMIUM_SOURCE]);
@@ -1171,6 +1188,79 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     drop(slow);
     check!("nobody waits any more", wait_long(mtm, &|| app().pending() == 0));
     PATIENCE.set(3.0);
+
+    skip();
+    let program = OtherApp::copies(board, "passing", 0.0, "di passaggio");
+    look();
+    check!("a text that turns out to be there for a moment does not end the pause", quiet() && app().paused());
+    drop(program);
+    text("segreto");
+    check!("the next one is still left out", soon(&|| !app().paused()) && titles("segreto").is_empty());
+    check!("nobody is left", quiet());
+
+    // The thread has answered, and nobody has listened yet.
+    let answered = || {
+        look();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let add = |kind: &str, data: &[u8]| {
+        board.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(kind));
+    };
+    skip();
+    text("di passaggio");
+    answered();
+    add("org.nspasteboard.TransientType", b"");
+    check!("not even when it says so after the last look", quiet() && app().paused());
+    pause(false);
+
+    text("hunter7");
+    answered();
+    add(uti::CHROMIUM_SOURCE, PASSWORD_PAGE);
+    check!("nor is a password stored if its page comes after the last look", quiet() && titles("hunter").is_empty());
+    text("da una pagina");
+    answered();
+    add(uti::CHROMIUM_SOURCE, b"https://example.com/tardi");
+    let newest = || app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id);
+    let page = |id: i64| app().store().clip(id).expect("clip").and_then(|c| c.source_url);
+    check!(
+        "an ordinary page is, with its address",
+        quiet() && titles("pagina") == ["da una pagina"] && {
+            newest().and_then(page).as_deref() == Some("https://example.com/tardi")
+        }
+    );
+
+    for unseen in [("count", 0), ("item", 2), ("formats", 2), ("flags", 2)] {
+        *UNSEEN.lock().expect("a lock") = Some(unseen);
+        copy_only(board, &[&[(uti::TEXT, b"meta visibile")], &[(uti::TEXT, b"meta nascosta")]]);
+        look();
+        let read = quiet();
+        *UNSEEN.lock().expect("a lock") = None;
+        check!(format!("a copy that cannot be looked at whole is not stored: {}", unseen.0), {
+            read && titles("meta").is_empty()
+        });
+    }
+
+    // While one is being stored, somebody copies in an app to be ignored, now in front.
+    app().apply(Settings { ignored_apps: vec!["com.apple.mail".into()], ..app().settings() });
+    text("lunga da scrivere");
+    answered();
+    let other = app().board().retain();
+    STORING.set(Some(Box::new(move || write_items(&other, &[&[(uti::TEXT, b"riservata")]]))));
+    look();
+    check!("a copy is stored while another one comes", titles("")[0] == "lunga da scrivere");
+    autoreleasepool(|_| app().check_pasteboard(origin("Mail")));
+    check!("which belongs to the app that is there then", quiet() && titles("riservata").is_empty());
+
+    text("da riusare");
+    let id = soon(&|| titles("")[0] == "da riusare").then(newest).flatten().expect("a clip");
+    let copies = || app().store().clip(id).expect("clip").expect("exists").copies;
+    skip();
+    text("saltata");
+    answered();
+    app().use_clip(id, false, false);
+    check!("a clip chosen before the answer is not taken for a copy", {
+        soon(&|| !app().paused()) && quiet() && copies() == 1 && titles("saltata").is_empty()
+    });
 
     let old: Vec<u8> =
         [0xff, 0xfe].into_iter().chain("in UTF-16, però".encode_utf16().flat_map(u16::to_le_bytes)).collect();

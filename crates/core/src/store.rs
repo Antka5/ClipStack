@@ -213,11 +213,18 @@ impl Store {
             tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
         let id = match old {
             Some(id) => {
+                // Not every copy takes as long to read, so one made later may be there first.
+                // What it says of the clip is newer. More than a minute is a clock put right.
+                let older = tx.execute(
+                    "UPDATE clips SET copies = copies + 1 WHERE id = ?1 AND ?2 >= last_at - 60000 AND ?2 < last_at",
+                    [id, now],
+                )?;
+                if older > 0 {
+                    tx.commit()?;
+                    return Ok(Inserted { id, new: false });
+                }
                 tx.execute(
-                    // A picture may be stored after a copy made later. It does not take back
-                    // the same clip, which has moved on.
-                    "UPDATE clips SET last_at = CASE WHEN ?2 BETWEEN last_at - 60000 AND last_at THEN last_at
-                     ELSE ?2 END, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
+                    "UPDATE clips SET last_at = ?2, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
                      app_folded = ?6, source_url = COALESCE(?7, source_url) WHERE id = ?1",
                     params![
                         id,

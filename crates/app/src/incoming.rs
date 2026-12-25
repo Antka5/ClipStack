@@ -82,6 +82,8 @@ pub struct Copy {
     pub capture: Capture,
     pub kind: Kind,
     pub thumb: Option<Thumbnail>,
+    /// Whether the address of its page was there. A browser may write it last.
+    pub has_page: bool,
 }
 
 impl Copy {
@@ -120,16 +122,18 @@ pub enum Answer {
 pub fn ask(r: &Request) -> Answer {
     Answer::IsACopy(autoreleasepool(|_| {
         let Some(board) = Board::open(r) else { return false };
-        let items = board.items();
-        let is = marked_password(&items)
-            || board.page(&items).is_none()
-            || items.iter().any(|i| !matches!(board.data(i, uti::TEXT, MAX_BYTES), Data::Bytes(d) if d.is_empty()));
+        let Some(items) = board.items() else { return false };
+        let is = if items.iter().any(Item::is_private) {
+            items.iter().any(Item::is_password)
+        } else {
+            board.page(&items).is_none()
+                || items.iter().any(|i| !matches!(board.data(i, uti::TEXT, MAX_BYTES), Data::Bytes(d) if d.is_empty()))
+        };
+        // A program may say only now that it is there for a moment.
+        let Some(items) = board.look_again() else { return false };
+        let is = if items.iter().any(Item::is_private) { items.iter().any(Item::is_password) } else { is };
         is && board.is_the_same()
     }))
-}
-
-fn marked_password(items: &[Item]) -> bool {
-    items.iter().any(|i| uti::PASSWORD.into_iter().any(|t| i.offers(t)))
 }
 
 /// Reads a copy and makes it ready. The page is checked first, so what is already known as
@@ -137,18 +141,20 @@ fn marked_password(items: &[Item]) -> bool {
 pub fn read(r: &Request) -> Answer {
     let read = autoreleasepool(|_| contents(r));
     r.progress.reach(Progress::READ);
-    let capture = match read {
-        Ok(capture) => capture,
+    let (capture, has_page) = match read {
+        Ok(read) => read,
         Err(why) => return why,
     };
     let Some((capture, kind)) = capture.normalize() else { return Answer::Nothing };
-    let copy = if kind == Kind::Image { prepare(capture) } else { Copy { capture, kind, thumb: None } };
+    let copy =
+        if kind == Kind::Image { prepare(capture, has_page) } else { Copy { capture, kind, thumb: None, has_page } };
     Answer::Copy(Box::new(copy))
 }
 
-fn contents(r: &Request) -> Result<Capture, Answer> {
+/// The copy, and whether the address of its page was there.
+fn contents(r: &Request) -> Result<(Capture, bool), Answer> {
     let board = Board::open(r).ok_or(Answer::OnPurpose)?;
-    let items = board.items();
+    let items = board.items().ok_or(Answer::OnPurpose)?;
     if items.iter().any(Item::is_private) {
         return Err(Answer::OnPurpose);
     }
@@ -179,7 +185,7 @@ fn contents(r: &Request) -> Result<Capture, Answer> {
                 Data::TooLarge => {
                     capture.reps.into_iter().for_each(|r| free(r.data));
                     // Only a copy that would have been saved is worth a word.
-                    return Err(if board.is_ours() { Answer::TooLarge } else { Answer::OnPurpose });
+                    return Err(if board.still_public().is_some() { Answer::TooLarge } else { Answer::OnPurpose });
                 }
             };
             if is_image(t) {
@@ -194,10 +200,15 @@ fn contents(r: &Request) -> Result<Capture, Answer> {
     }
     // An app may add the marker right after the contents, as browsers do with the page: a
     // password must not get through because we were quicker.
-    if !board.is_ours() || !(files == 0 || r.files || capture.is_picture_file()) {
+    let page = board.still_public().ok_or(Answer::OnPurpose)?;
+    if !(files == 0 || r.files || capture.is_picture_file()) {
         return Err(Answer::OnPurpose);
     }
-    Ok(capture)
+    let has_page = page.is_some();
+    if let Some(page) = page {
+        capture.reps[0].data = page;
+    }
+    Ok((capture, has_page))
 }
 
 fn free(data: Vec<u8>) {
@@ -209,7 +220,7 @@ fn free(data: Vec<u8>) {
 }
 
 /// Converts to PNG when needed and makes the thumbnail.
-fn prepare(mut capture: Capture) -> Copy {
+fn prepare(mut capture: Capture, has_page: bool) -> Copy {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             r.uti = uti::PNG.into();
@@ -222,7 +233,7 @@ fn prepare(mut capture: Capture) -> Copy {
         height: s.height,
     });
     system::trim_memory();
-    Copy { capture, kind: Kind::Image, thumb }
+    Copy { capture, kind: Kind::Image, thumb, has_page }
 }
 
 /// One of the things copied together, and the formats it has.
@@ -242,6 +253,10 @@ impl Item {
 
     fn is_private(&self) -> bool {
         marked(&self.kinds)
+    }
+
+    fn is_password(&self) -> bool {
+        uti::PASSWORD.into_iter().any(|t| self.has(t))
     }
 }
 
@@ -282,11 +297,17 @@ impl Board {
         (board.named.changeCount() == r.count).then_some(board)
     }
 
-    fn items(&self) -> Vec<Item> {
+    /// Everything that is there, or nothing: what cannot be looked at may be the part that
+    /// says that the copy is private.
+    fn items(&self) -> Option<Vec<Item>> {
         let mut count = 0;
         // SAFETY: fills a number.
-        unsafe { PasteboardGetItemCount(self.raw, &mut count) };
-        (1..=count as isize).filter_map(|n| self.item(n)).collect()
+        let error = unsafe { PasteboardGetItemCount(self.raw, &mut count) };
+        let items = if fails("count", 0, error) { None } else { (1..=count as isize).map(|n| self.item(n)).collect() };
+        if items.is_none() && self.is_the_same() {
+            eprintln!("copylatch: cannot look at a copy, which is not saved");
+        }
+        items
     }
 
     fn item(&self, nth: isize) -> Option<Item> {
@@ -297,19 +318,26 @@ impl Board {
         // SAFETY: the first fills an identifier, which is not an object. The second gives a
         // list to be released, or an error.
         let kinds = unsafe {
-            if PasteboardGetItemIdentifier(self.raw, nth, &mut id) != 0
-                || PasteboardCopyItemFlavors(self.raw, id, &mut kinds) != 0
+            if fails("item", nth, PasteboardGetItemIdentifier(self.raw, nth, &mut id))
+                || fails("formats", nth, PasteboardCopyItemFlavors(self.raw, id, &mut kinds))
             {
                 return None;
             }
             Retained::from_raw(kinds)?
         };
-        let given = |kind: &NSString| {
+        let mut given = Vec::new();
+        for kind in kinds.iter() {
             let mut flags = 0;
             // SAFETY: fills a number, and asks nothing to the other app.
-            unsafe { PasteboardGetItemFlavorFlags(self.raw, id, kind, &mut flags) == 0 && flags & TRANSLATED == 0 }
-        };
-        Some(Item { id, kinds: kinds.iter().filter(|k| given(k)).map(|k| k.to_string()).collect() })
+            let error = unsafe { PasteboardGetItemFlavorFlags(self.raw, id, &*kind, &mut flags) };
+            if fails("flags", nth, error) {
+                return None;
+            }
+            if flags & TRANSLATED == 0 {
+                given.push(kind.to_string());
+            }
+        }
+        Some(Item { id, kinds: given })
     }
 
     /// The contents in a format, up to `most` bytes. The other app may take its time.
@@ -360,14 +388,34 @@ impl Board {
         self.named.changeCount() == self.count
     }
 
-    /// The same, and nothing says that it is private. The count comes last: a marker added
-    /// late does not change it, and what was seen before is of this copy.
-    fn is_ours(&self) -> bool {
+    fn look_again(&self) -> Option<Vec<Item>> {
         // SAFETY: a valid pasteboard.
         unsafe { PasteboardSynchronize(self.raw) };
-        let items = self.items();
-        !items.iter().any(Item::is_private) && self.page(&items).is_some() && self.is_the_same()
+        self.items()
     }
+
+    /// The address of the page, if there is one, as long as the copy is the same and nothing
+    /// says that it is private. The count comes last: a marker added late does not change
+    /// it, and what was seen before is of this copy.
+    fn still_public(&self) -> Option<Option<Vec<u8>>> {
+        let items = self.look_again()?;
+        if items.iter().any(Item::is_private) {
+            return None;
+        }
+        let page = self.page(&items)?;
+        let has_page = items.iter().any(|i| i.offers(uti::CHROMIUM_SOURCE));
+        self.is_the_same().then(|| has_page.then_some(page))
+    }
+}
+
+/// Whether macOS gave an error about this item.
+fn fails(what: &str, nth: isize, error: i32) -> bool {
+    #[cfg(feature = "self-test")]
+    if crate::selftest::fails_to_look(what, nth) {
+        return true;
+    }
+    let _ = (what, nth);
+    error != 0
 }
 
 /// `external` is as it travels between computers: its first two bytes may say the order of

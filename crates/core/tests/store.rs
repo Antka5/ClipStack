@@ -1,5 +1,7 @@
 use copylatch_core::{
-    Capture, Keep, Kind, Query, Representation, Retention, Settings, Store, Together, store::Thumbnail, uti,
+    Capture, Keep, Kind, Query, Representation, Retention, Settings, Store, Together,
+    store::{Inserted, Thumbnail},
+    uti,
 };
 use rusqlite::{Connection, params};
 use std::os::unix::fs::PermissionsExt;
@@ -1009,4 +1011,25 @@ fn a_copy_stored_late_does_not_move_a_clip_back() {
     s.insert(&one.0, one.1, None, 100_000_000).unwrap();
     s.insert(&one.0, one.1, None, 11_000).unwrap();
     assert_eq!(s.clip(1).unwrap().unwrap().last_at, 11_000);
+}
+
+#[test]
+fn an_older_copy_stored_late_is_only_counted() {
+    let mut s = Store::in_memory().unwrap();
+    let (mut rich, kind) = clip(uti::TEXT, b"uno", "Nuova");
+    rich.reps.push(Representation { item: 0, uti: uti::HTML.into(), data: b"<b>uno</b>".into() });
+    rich.source_url = Some("https://example.com/nuova".into());
+    let id = s.insert(&rich, kind, None, 10_000).unwrap().id;
+    let bytes = s.clip(id).unwrap().unwrap().bytes;
+    let (mut plain, kind) = clip(uti::TEXT, b"uno", "Vecchia");
+    plain.source_url = Some("https://example.com/vecchia".into());
+    assert_eq!(s.insert(&plain, kind, None, 9_000).unwrap(), Inserted { id, new: false });
+    let c = s.clip(id).unwrap().unwrap();
+    assert_eq!((c.last_at, c.copies, c.bytes), (10_000, 2, bytes));
+    assert_eq!((c.app_name.as_deref(), c.source_url), (Some("Nuova"), rich.source_url.clone()));
+    assert_eq!(s.representations(id).unwrap(), rich.reps);
+    // A newer one says it all again.
+    s.insert(&plain, kind, None, 11_000).unwrap();
+    assert_eq!(s.clip(id).unwrap().unwrap().app_name.as_deref(), Some("Vecchia"));
+    assert!(!s.is_formatted(id).unwrap());
 }

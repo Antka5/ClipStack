@@ -82,8 +82,9 @@ pub fn app() -> &'static App {
 struct Reading {
     /// The change count of the pasteboard. No two copies have the same.
     count: isize,
-    /// When it was copied, by the clock.
+    /// When it was copied, by the clock, and where.
     at: i64,
+    origin: Origin,
     since: Instant,
     progress: Progress,
     /// It is not to be stored: the question is whether it is the copy to leave out.
@@ -426,12 +427,13 @@ extern "C" fn may_not_notify(_: *mut c_void) {
 }
 
 extern "C" fn copies_ready(_: *mut c_void) {
-    app().take_answers();
-    // It was waiting for one of them. If yet another copy has come, that one is from the
+    // One was waiting for the answer. If yet another copy has come, that one is from the
     // app in front.
     if app().ivars().next.borrow().is_some() {
         let front = app().ivars().front.borrow().clone();
         app().check_pasteboard(front);
+    } else {
+        app().take_answers();
     }
 }
 
@@ -660,8 +662,10 @@ impl App {
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
         v.queue.check();
-        self.take_answers();
+        // Storing a large copy takes a while, and `origin` is of this moment. What changes
+        // meanwhile is for the next look, which knows where it comes from.
         let count = v.board.changeCount();
+        self.take_answers();
         // Also when what is there now will not be saved, or not even looked at.
         if v.unsaved_at.get() != count {
             Trouble::PASSING.into_iter().for_each(|t| self.set_trouble(t, false));
@@ -674,7 +678,7 @@ impl App {
         }
         // Still empty, it may be about to be filled, which does not change the count.
         let types = pasteboard::types(&v.board);
-        if types.is_empty() {
+        if types.is_empty() || v.board.changeCount() != count {
             return;
         }
         let next = v.next.take().filter(|(n, ..)| *n == count);
@@ -686,13 +690,23 @@ impl App {
         v.seen.set(count);
         if skipping {
             match pasteboard::is_a_copy(&types) {
-                Some(true) => self.pause_until(0),
+                Some(true) => self.end_skipping(),
                 Some(false) => {}
                 None => self.start_reading(count, origin, at, &types, true),
             }
         } else if !pasteboard::marked(&types) && !origin.id.as_ref().is_some_and(|id| self.ignores(id)) {
             self.start_reading(count, origin, at, &types, false);
         }
+    }
+
+    /// The copy to leave out has come. What was put on the pasteboard after it is not part
+    /// of the pause, and what we wrote ourselves is still ours.
+    fn end_skipping(&self) {
+        let v = self.ivars();
+        let (seen, next) = (v.seen.get(), v.next.take());
+        self.pause_until(0);
+        v.seen.set(seen);
+        *v.next.borrow_mut() = next;
     }
 
     /// Whether the last copy may still be the one to leave out. An app that does not answer
@@ -722,12 +736,20 @@ impl App {
         let request = Request {
             board: v.board.name().to_string(),
             count,
-            origin,
+            origin: origin.clone(),
             pictures: settings.save_images,
             files: settings.save_files,
             progress: progress.clone(),
         };
-        v.readings.borrow_mut().push(Reading { count, at, since: Instant::now(), progress, asks, wanted: true });
+        v.readings.borrow_mut().push(Reading {
+            count,
+            at,
+            origin,
+            since: Instant::now(),
+            progress,
+            asks,
+            wanted: true,
+        });
         let send = v.answers.0.clone();
         std::thread::spawn(move || {
             let answer = if asks { incoming::ask(&request) } else { incoming::read(&request) };
@@ -791,20 +813,26 @@ impl App {
         match answer {
             Answer::Copy(copy) => {
                 // The marker may have come after the last look of the thread.
-                let private = is_last && pasteboard::marked(&pasteboard::types(&v.board));
-                if reading.wanted && !private {
-                    let Copy { capture, kind, thumb } = &*copy;
+                let types = if is_last { pasteboard::types(&v.board) } else { Vec::new() };
+                let private = pasteboard::marked(&types);
+                // So may the address of the page, which only a thread can read.
+                let new_page = !copy.has_page && pasteboard::has_page(&types);
+                if reading.wanted && !private && !new_page {
+                    let Copy { capture, kind, thumb, .. } = &*copy;
                     self.keep(capture, *kind, thumb.as_ref(), reading.at, count, false);
                 }
                 copy.free();
+                if reading.wanted && !private && new_page {
+                    self.start_reading(count, reading.origin, reading.at, &types, false);
+                }
             }
             Answer::TooLarge if reading.wanted && is_last => self.left_out(Trouble::TooLarge, count),
             Answer::IsACopy(true) if reading.wanted => {
-                let next = v.next.take();
-                self.pause_until(0);
-                // What was copied after it is to be saved.
-                v.seen.set(count);
-                *v.next.borrow_mut() = next;
+                // The program may have said only now that it was there for a moment.
+                let passing = is_last && pasteboard::is_a_copy(&pasteboard::types(&v.board)) == Some(false);
+                if !passing {
+                    self.end_skipping();
+                }
             }
             _ => {}
         }
@@ -812,6 +840,8 @@ impl App {
 
     /// `pasted` is for a text that we are also pasting.
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize, pasted: bool) {
+        #[cfg(feature = "self-test")]
+        crate::selftest::storing();
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
         let stored = check("cannot store a clip", stored);
         self.set_trouble(Trouble::Copy, stored.is_none());
@@ -1547,8 +1577,12 @@ impl App {
 
     fn plain_text(&self, id: i64) -> Option<String> {
         let store = self.store();
-        let text = check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?;
-        text.or_else(|| pasteboard::unformatted(&check("cannot read a clip", store.representations(id))?))
+        if check("cannot read a clip", store.is_formatted(id))? {
+            let texts = pasteboard::texts(&check("cannot read a clip", store.representations(id))?);
+            let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
+            return (!texts.is_empty()).then(|| texts.join("\n"));
+        }
+        check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?
     }
 
     /// The process that gets the keys. Not the window: an app may have a panel that takes
