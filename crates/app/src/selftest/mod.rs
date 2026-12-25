@@ -23,6 +23,7 @@ use crate::maccy;
 use clips::{choosing, deleting, selecting, undoing};
 use copies::{behaviour, hiding, odd_copies, pausing, skipping, slow_apps};
 use editing::{dates, editing, in_the_search, leaving, naming, writing};
+use footer::answering;
 use helpers::{GIVER, Hand, by_hand, give};
 pub use helpers::{copy, drawing, press, spin, wait};
 use history::{being_alone, clearing, failing, importing, old_name, recovering};
@@ -51,6 +52,9 @@ pub static HELPER: AtomicU32 = AtomicU32::new(0);
 
 /// How many times several clips were looked up in the history to know what they are.
 pub static SUMS: AtomicU32 = AtomicU32::new(0);
+
+/// How many times one clip was looked up to know what its keys do.
+pub static TRAITS: AtomicU32 = AtomicU32::new(0);
 
 /// Milliseconds that the clock of the hidden clips is ahead.
 pub static LATER: AtomicI64 = AtomicI64::new(0);
@@ -137,6 +141,7 @@ macro_rules! check {
 mod clips;
 mod copies;
 mod editing;
+mod footer;
 mod helpers;
 mod history;
 mod look;
@@ -359,6 +364,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("steering", &|| steering(mtm, &board)),
             ("in_turn", &|| in_turn(mtm, &board, &dir)),
             ("commands", &|| commands(mtm, &board)),
+            ("answering", &|| answering(mtm, &board, &dir, shots.as_deref())),
             ("holding", &|| holding(mtm, &board)),
             ("buttons", &|| buttons(mtm)),
             ("looks", &|| looks(mtm, &board)),

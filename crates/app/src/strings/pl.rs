@@ -325,6 +325,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared: "Nie cała historia została wymazana",
     copy_refused: "macOS nie przyjął tej kopii",
     text_not_saved: "Tekst nie został zachowany",
+    change_not_saved: "Zmiana nie została zachowana",
     history_damaged: "Historia była uszkodzona",
     history_recovered: |clips| format!("Copylatch odzyskał wszystko: {clips}."),
     history_partly: |clips, day| {

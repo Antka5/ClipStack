@@ -7,7 +7,7 @@ use crate::panel::{Panel, glass, keys_of, numbers, picture};
 use crate::pasteboard::{self, MAX_BYTES};
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
-use copylatch_core::{Clip, Kind, Sum, Together, text};
+use copylatch_core::{Clip, Hidden, Kind, Sum, Together, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
@@ -335,6 +335,22 @@ impl Preview {
         }
     }
 
+    /// Writes how long the hidden clip on show still has, which is its last fact. The text
+    /// stays where it was scrolled to, and the buttons under the mouse.
+    pub fn count_down(&self) {
+        let shown = self.shown.borrow();
+        let Some((id, column)) = shown.as_ref().and_then(|s| s.id.zip(s.columns.last())) else { return };
+        let hidden = app().store().clip(id).ok().flatten().and_then(|c| c.hidden);
+        let value = column.subviews().lastObject().and_then(|v| v.downcast::<NSTextField>().ok());
+        if let Some((hidden, value)) = hidden.zip(value) {
+            let left = NSString::from_str(&time_left(&hidden));
+            if value.stringValue() != left {
+                value.setStringValue(&left);
+                value.setToolTip(Some(&left));
+            }
+        }
+    }
+
     /// Whether this clip is on show, with a picture that should not have that size.
     pub fn differs(&self, id: i64, large: bool) -> bool {
         self.shown.borrow().as_ref().is_some_and(|s| s.id == Some(id) && s.grows && s.large != large)
@@ -546,6 +562,10 @@ fn paths(id: i64) -> Vec<String> {
     capture.files().into_iter().take(100).map(short).collect()
 }
 
+fn time_left(hidden: &Hidden) -> String {
+    (tr().minutes)(views::minutes_left(hidden))
+}
+
 fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(app) = &c.app_name {
@@ -556,7 +576,8 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     }
     out.push((tr().copied, views::full_date(c.last_at)));
     if let Some(hidden) = &c.hidden {
-        out.push((tr().time_left, (tr().minutes)(views::minutes_left(hidden))));
+        // The last one: `count_down` looks for it there.
+        out.push((tr().time_left, time_left(hidden)));
         return out;
     }
     if c.copies > 1 {

@@ -317,6 +317,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared: "No se ha borrado todo el historial",
     copy_refused: "macOS no ha aceptado esta copia",
     text_not_saved: "No se ha guardado el texto",
+    change_not_saved: "No se ha guardado el cambio",
     history_damaged: "El historial estaba dañado",
     history_recovered: |clips| format!("Copylatch lo ha recuperado todo: {clips}."),
     history_partly: |clips, day| {

@@ -475,7 +475,7 @@ pub(super) fn commands(mtm: MainThreadMarker, board: &NSPasteboard) {
     let escape = || press(mtm, 53, "\u{1b}", none);
     let t = tr();
     let first = format!("↩ {}    ↑↓ {}", t.key_copy, t.key_choose);
-    let one = format!("↩ {}    ⇧↩ {}    ⌘P {}", t.key_copy, t.key_plain, t.key_pin);
+    let one = format!("↩ {}    ⌘P {}    ⌘⌫ {}", t.key_copy, t.key_pin, t.key_delete);
     let together = format!("↩ {}    ⌥↩ {}    ⌘⌫ {}", t.key_copy, t.key_one_by_one, t.key_delete);
     let apart = format!("⌥↩ {}    ⌘P {}    ⌘⌫ {}", t.key_one_by_one, t.key_pin, t.key_delete);
     let name = format!("↩ {}    ⎋ {}", t.key_save, t.key_cancel);

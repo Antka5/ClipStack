@@ -616,7 +616,7 @@ pub(super) fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Pat
         }
     }
     ns.setAppearance(NSAppearance::appearanceNamed(ns_string!("NSAppearanceNameAqua")).as_deref());
-    ids.iter().for_each(|id| app().rename(*id, ""));
+    ids.iter().for_each(|id| _ = app().rename(*id, ""));
     by_hand(|| {
         let texts =
             ["https://example.com/calendar", "Via Garibaldi 12, second floor", "IT60 X054 2811 1010 0000 0123 456"];

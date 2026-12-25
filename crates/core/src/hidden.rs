@@ -163,6 +163,11 @@ impl Store {
         self.db.prepare_cached(sql)?.query_row([id], |r| r.get(0))
     }
 
+    /// False when there is certainly none, without asking the database.
+    pub fn may_hold_hidden(&self) -> bool {
+        self.holds.get()
+    }
+
     /// Whoever has just used these clips may need them again.
     pub fn hold_longer(&self, ids: &[i64], clock: i64) -> Result<()> {
         if !self.holds.get() {

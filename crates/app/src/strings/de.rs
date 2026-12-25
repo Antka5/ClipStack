@@ -325,6 +325,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared: "Nicht der ganze Verlauf wurde gelöscht",
     copy_refused: "macOS hat diese Kopie nicht angenommen",
     text_not_saved: "Der Text wurde nicht gesichert",
+    change_not_saved: "Die Änderung wurde nicht gesichert",
     history_damaged: "Der Verlauf war beschädigt",
     history_recovered: |clips| format!("Copylatch hat alles wiederhergestellt: {clips}."),
     history_partly: |clips, day| {

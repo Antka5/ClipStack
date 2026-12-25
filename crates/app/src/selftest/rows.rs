@@ -695,7 +695,9 @@ pub(super) fn folding(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&
     heard::take();
     press(mtm, 35, "p", command);
     let next = selected().expect("a clip");
-    check!("after a pin, the clip that is selected now", said(&[format!("{}. {}", t.did_pin, read(&next))]));
+    check!("after a pin, the clip that is selected now", {
+        said(&[format!("{}. {}. {}", t.did_pin, t.undo_hint, read(&next))])
+    });
     heard::listen(false);
 
     // Nothing but pinned clips.

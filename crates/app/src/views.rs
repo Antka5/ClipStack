@@ -1337,6 +1337,8 @@ pub struct CellIvars {
     sizes: Sizes,
     /// The clip on show.
     id: Cell<i64>,
+    /// It has a time to live, which its second line says.
+    expires: Cell<bool>,
     /// Its place in the list, for the first nine.
     nth: Cell<Option<usize>>,
     /// Return would use it, and says so in place of the number.
@@ -1452,6 +1454,7 @@ impl ClipCell {
         let this = Self::alloc(mtm).set_ivars(CellIvars {
             sizes,
             id: Cell::new(0),
+            expires: Cell::new(false),
             nth: Cell::new(None),
             next: Cell::new(false),
             order: Cell::new(None),
@@ -1503,6 +1506,7 @@ impl ClipCell {
     pub fn show(&self, width: f64, clip: &Clip, front: Front, nth: Option<usize>, now: i64) {
         let v = self.ivars();
         v.id.set(clip.id);
+        v.expires.set(clip.hidden.is_some());
         let front = clip_color(clip).map_or(front, Front::Color);
         let icon = if let Front::Icon(icon) = &front { Some(&**icon) } else { None };
         v.icon.setImage(icon);
@@ -1518,6 +1522,19 @@ impl ClipCell {
         self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
+    }
+
+    /// Writes how long a hidden clip still has. The rest of the row stays as it is.
+    pub fn count_down(&self) {
+        let v = self.ivars();
+        if !v.expires.get() {
+            return;
+        }
+        let Some(clip) = app().store().clip(v.id.get()).ok().flatten() else { return };
+        let now = NSString::from_str(&clip_subtitle(&clip, system::now()));
+        if v.subtitle.stringValue() != now {
+            v.subtitle.setStringValue(&now);
+        }
     }
 
     /// Selected rows that touch are one block: only its ends have round corners. With
