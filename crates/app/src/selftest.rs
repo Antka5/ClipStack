@@ -7144,6 +7144,8 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     let still = still && !glides() && all_right();
     text("sesto");
     check!("and so are the rows", still && !glides() && all_right() && ends());
+    // Clearing the history would leave the pinned ones to the next tests.
+    start(0);
     app().close_panel();
     answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     MOTION.set(false);
