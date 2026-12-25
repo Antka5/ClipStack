@@ -112,6 +112,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Desafixado",
     did_delete: "Apagado",
     did_restore: "Restaurado",
+    did_resume: "As cópias voltaram a ser salvas",
     undo_hint: "⌘Z para desfazer",
 
     general: "Geral",

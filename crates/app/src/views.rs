@@ -1252,7 +1252,7 @@ define_class!(
         // asks only then, so nothing is prepared for the others.
         #[unsafe(method_id(accessibilityLabel))]
         fn spoken(&self) -> Option<Retained<NSString>> {
-            voice::describe(self.ivars().id.get()).map(|s| NSString::from_str(&s))
+            self.words().map(|s| NSString::from_str(&s))
         }
 
         /// The label has it all: no stop at the icon and at each text.
@@ -1315,6 +1315,15 @@ impl ClipCell {
             this.addSubview(part);
         }
         this
+    }
+
+    /// What the arrows read, and the keys that use the clip.
+    fn words(&self) -> Option<String> {
+        let clip = voice::describe(self.ivars().id.get())?;
+        Some(match self.ivars().nth.get() {
+            Some(nth) => format!("{clip}, ⌘{nth}"),
+            None => clip,
+        })
     }
 
     /// After a change of the colors, or of how strong they have to be.

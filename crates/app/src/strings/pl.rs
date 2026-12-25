@@ -122,6 +122,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Odpięto",
     did_delete: "Usunięto",
     did_restore: "Przywrócono",
+    did_resume: "Kopie są znowu zachowywane",
     undo_hint: "⌘Z, aby cofnąć",
 
     general: "Ogólne",

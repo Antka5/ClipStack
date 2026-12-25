@@ -112,6 +112,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "固定を解除しました",
     did_delete: "削除しました",
     did_restore: "復元しました",
+    did_resume: "コピーは再び保存されます",
     undo_hint: "⌘Zで取り消せます",
 
     general: "一般",

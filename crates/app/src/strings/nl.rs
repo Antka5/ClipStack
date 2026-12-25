@@ -112,6 +112,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Losgemaakt",
     did_delete: "Verwijderd",
     did_restore: "Teruggezet",
+    did_resume: "Kopieën worden weer bewaard",
     undo_hint: "⌘Z om te herstellen",
 
     general: "Algemeen",

@@ -273,6 +273,7 @@ pub fn run(mtm: MainThreadMarker) {
         marking(mtm, &board);
         speaking(mtm, &board, &dir);
         exploring(mtm, &board);
+        telling(mtm, &board);
         names(mtm);
         settings_pages(mtm);
         if let Some(shots) = shots {
@@ -5083,9 +5084,20 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("a copy that cannot be saved is a warning", warns() && titles("") == ["uno", "due"]);
     check!("in the menu and in the tip", menu() == [tr().copy_not_saved] && said(tr().copy_not_saved));
     check!("it is heard, also with VoiceOver", app().beeps() == beeps + 1 && heard::take() == [tr().copy_not_saved]);
-    heard::listen(false);
     text("perso anche questo");
-    check!("only once", app().beeps() == beeps + 1 && warns());
+    check!("only once", app().beeps() == beeps + 1 && warns() && heard::take().is_empty());
+    allow();
+    refuse("INSERT ON settings");
+    app().apply(Settings { max_mb: 250, ..usual() });
+    app().apply(usual());
+    check!("something else that breaks is said too, with no other sound", {
+        app().beeps() == beeps + 1 && heard::take() == [tr().settings_not_saved]
+    });
+    allow();
+    app().apply(usual());
+    check!("what works again is not", warns() && heard::take().is_empty());
+    heard::listen(false);
+    refuse("INSERT ON clips");
     open();
     check!("the bottom of the panel says so", footer() == tr().copy_not_saved);
     pause(true);
@@ -5107,10 +5119,12 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     text(&large);
     check!("a copy over the limit is a line in the menu", menu() == [too_large.as_str()] && said(&too_large));
     check!("not a warning", !warns() && app().beeps() == beeps && too_large.contains("100"));
+    heard::listen(true);
     open();
-    check!("the panel says it when it opens", footer() == too_large);
+    check!("the panel says it when it opens", footer() == too_large && heard::take() == [too_large.as_str()]);
     open();
-    check!("once", footer() != too_large && !menu().is_empty());
+    check!("once", footer() != too_large && !menu().is_empty() && heard::take().is_empty());
+    heard::listen(false);
     text("quattro");
     check!("and the next copy is the end of it", menu().is_empty());
     text(&large);
@@ -5159,9 +5173,13 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         open();
         app().with_panel(|p| p.select_first());
         let (beeps, pasted) = (app().beeps(), app().times_pasted());
+        heard::listen(true);
         REFUSES.set(1);
         keys();
         REFUSES.set(0);
+        let told = heard::take().iter().filter(|s| *s == tr().copy_refused).count();
+        heard::listen(false);
+        check!("which is said once", told == 1);
         check!(format!("{what}, refused by macOS, leaves the panel open"), is_open() && footer() == tr().copy_refused);
         check!("with a beep and no paste", app().beeps() == beeps + 1 && app().times_pasted() == pasted);
         check!("and the clips stay where they were", titles("") == before && app().still_to_paste().is_none());
@@ -5303,6 +5321,7 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("they are saved as soon as it works", !warns() && menu().is_empty() && on_disk().max_mb == 500);
     app().open_settings();
     let alerts = |in_use: bool, change: &dyn Fn()| {
+        heard::listen(true);
         ALERTS.take();
         IN_USE.set(in_use);
         change();
@@ -5315,9 +5334,11 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         app().apply(usual());
     };
     check!("somebody who is changing them is told", alerts(true, &fail) == [tr().settings_not_saved]);
+    check!("by the alert, which VoiceOver reads by itself", heard::take().is_empty());
     allow();
     text("sette");
     check!("not somebody who has gone elsewhere", alerts(false, &fail).is_empty() && warns());
+    check!("who hears it", heard::take() == [tr().settings_not_saved]);
     allow();
     text("otto");
     let and_then_works = || {
@@ -5341,6 +5362,7 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         }
     };
     check!("and so is who comes back to them", alerts(true, &back) == [tr().settings_not_saved]);
+    heard::listen(false);
     allow();
     text("nove");
     if let Some(p) = app().prefs() {
@@ -8063,7 +8085,7 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     press(mtm, 6, "z", command);
     check!("and so does having them back", said(&[&format!("{}, {}", t.did_restore, found(2))]));
     press(mtm, 35, "p", command);
-    check!("pinning them is said once", said(&[t.did_pin]));
+    check!("pinning them is said once, with how many they are", said(&[&format!("{}, {}", t.did_pin, found(2))]));
     press(mtm, 53, "\u{1b}", none);
     app().with_panel(|p| p.select_first());
     press(mtm, 125, "\u{F701}", NSEventModifierFlags::Option | command);
@@ -8116,8 +8138,10 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
     let label =
         |c: &AnyObject| asked(c, "AXDescription").map(|l| l.downcast::<NSString>().expect("a text").to_string());
     let labels: Vec<_> = cells.iter().filter_map(|c| label(c)).collect();
-    let wanted: Vec<_> = [ids[2], ids[0], ids[1]].iter().filter_map(|id| voice::describe(*id)).collect();
-    check!("each clip is one stop, which says what it is", labels == wanted && labels[0].ends_with(tr().is_pinned));
+    let wanted = [ids[2], ids[0], ids[1]].into_iter().filter_map(voice::describe);
+    let wanted: Vec<_> = wanted.enumerate().map(|(n, clip)| format!("{clip}, ⌘{}", n + 1)).collect();
+    let pinned = labels[0].contains(tr().is_pinned);
+    check!("each clip is one stop, which says what it is and its keys", labels == wanted && pinned);
     let inside = cells.iter().filter(|c| label(c).is_some()).map(|c| asked_all(c, "AXChildren").len());
     check!("with nothing else inside", inside.sum::<usize>() == 0);
     let titles = cells.iter().filter(|c| label(c).is_none()).flat_map(|c| asked_all(c, "AXChildren"));
@@ -8194,6 +8218,172 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and one of them is on", role && on == [false, false, true, false, false]);
     app().close_panel();
     spin(mtm, 0.05);
+    app().apply(Settings::default());
+}
+
+/// What can be seen and would not be heard: how often a clip was copied, its keys, the end
+/// of a pause, a name, an empty panel, and what an action was about.
+fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let command = NSEventModifierFlags::Command;
+    let t = tr();
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let down = || press(mtm, 125, "\u{F701}", none);
+    let open = || {
+        app().close_panel();
+        spin(mtm, 0.05);
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    let said = |what: &[&str]| {
+        let heard = heard::take();
+        if heard != what {
+            println!("     heard {heard:?}, not {what:?}");
+        }
+        heard == what
+    };
+    // What comes after a pause, on a slow Mac too, and nothing after it.
+    let then_said = |what: &str| {
+        let heard = RefCell::new(Vec::new());
+        wait(mtm, &|| {
+            heard.borrow_mut().extend(heard::take());
+            !heard.borrow().is_empty()
+        });
+        spin(mtm, voice::PAUSE + 0.3);
+        heard.borrow_mut().extend(heard::take());
+        let heard = heard.into_inner();
+        if heard != [what] {
+            println!("     heard {heard:?}, not {what:?}");
+        }
+        heard == [what]
+    };
+    app().close_panel();
+    unpin_all();
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+    heard::listen(true);
+
+    // An empty panel.
+    open();
+    let begin = (t.then_press)(&system::describe(app().settings().hotkey));
+    check!("an empty panel says how to begin", then_said(&format!("{}. {begin}", t.nothing_yet)));
+    app().pause_menu().performActionForItemAtIndex(4);
+    check!("a pause is said when it begins", said(&[t.paused]));
+    open();
+    check!("and by the empty panel", then_said(t.paused));
+
+    // The end of a pause.
+    app().icon_menu().performActionForItemAtIndex(1);
+    check!("and when somebody ends it", !app().paused() && said(&[t.did_resume]));
+    app().close_panel();
+    app().pause_until(0);
+    app().resume_if_due();
+    check!("with no pause nothing ends", said(&[]));
+    app().pause_until(system::now() + 60_000);
+    heard::take();
+    app().resume_if_due();
+    check!("nor before its time", app().paused() && said(&[]));
+    app().apply(Settings { paused_until: system::now(), ..app().settings() });
+    app().resume_if_due();
+    app().resume_if_due();
+    check!("its end is said once when the time is up", !app().paused() && said(&[t.did_resume]));
+    app().pause_menu().performActionForItemAtIndex(0);
+    check!("a pause for one copy is said", said(&[t.paused_for_next_copy]));
+    text("segreto");
+    check!("and its end, after that copy", !app().paused() && said(&[t.did_resume]));
+    text("uno");
+    check!("the copies after it say nothing", said(&[]) && titles("") == ["uno"]);
+
+    // How many times, and the keys.
+    ["due", "uno"].into_iter().for_each(text);
+    let read = |s: &str| format!("{}, {s}, Notes, {}", t.text, t.now);
+    let twice = format!("{}, {}", read("uno"), (t.copied_times)(2));
+    open();
+    down();
+    check!("the arrows say how many times a clip was copied, and not its keys", said(&[&twice]));
+    press(mtm, 35, "p", command);
+    heard::take();
+    (3..=10).for_each(|n| text(&format!("nota {n}")));
+    wait(mtm, &|| clips(&page()).len() == 10);
+    let table = find::<NSTableView>(&page()).remove(0);
+    let label = |row: isize| {
+        let cell = table.viewAtColumn_row_makeIfNecessary(0, row, true)?;
+        Some(cell.accessibilityLabel()?.to_string())
+    };
+    let labels: Vec<_> = (0..table.numberOfRows()).filter_map(label).filter(|l| l.contains("Notes")).collect();
+    let keys = |n: usize, l: &String| l.ends_with(&format!(", ⌘{}", n + 1));
+    check!("the first nine rows say theirs", labels.len() == 10 && (0..9).all(|n| keys(n, &labels[n])));
+    check!("the tenth has none", !labels[9].contains('⌘'));
+    check!("after the rest", labels[0] == format!("{twice}, {}, ⌘1", t.is_pinned));
+
+    // A name, however one leaves it.
+    open();
+    down();
+    down();
+    heard::take();
+    press(mtm, 15, "r", command);
+    write("Primo");
+    press(mtm, 48, "\t", none);
+    check!("a name is said once", said(&[&read("Primo")]));
+    press(mtm, 15, "r", command);
+    write("Secondo");
+    let window = app().with_panel(|p| p.windows().0).expect("the panel");
+    let search = find::<NSSearchField>(&page()).remove(0);
+    window.makeFirstResponder(Some(&search));
+    check!("also when the keyboard goes back to the search", then_said(&read("Secondo")));
+    press(mtm, 15, "r", command);
+    write("Terzo");
+    press(mtm, 53, "\u{1b}", none);
+    spin(mtm, 0.1);
+    check!("not when it is not kept", said(&[]));
+
+    // The actions of a row that is one of several.
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    let run = |id: i64, name: &str| {
+        let actions = app().with_panel(|p| p.spoken_actions(id)).expect("the panel is open");
+        let action = actions.iter().find(|a| a.name().to_string() == name).expect("the action");
+        // SAFETY: the block is alive as long as its action.
+        unsafe { &*action.handler() }.call(()).as_bool()
+    };
+    let pinned = |id: i64| app().store().clip(id).expect("clip").expect("exists").pinned;
+    let choose_three = || {
+        open();
+        down();
+        down();
+        (0..2).for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift));
+        heard::take();
+        app().with_panel(|p| p.chosen()).expect("the panel is open")
+    };
+    let three = choose_three();
+    check!("three clips are chosen", three == ids[1..4]);
+    check!("an action of one of them is about that one", {
+        run(three[1], t.pin) && wait(mtm, &|| pinned(three[1])) && !pinned(three[0]) && !pinned(three[2])
+    });
+    check!("and says so", said(&[t.did_pin]) && app().with_panel(|p| p.chosen()) == Some(vec![three[1]]));
+    app().toggle_pin(&[three[1]]);
+    let three = choose_three();
+    let gone = || app().deleted();
+    check!("also to delete", run(three[1], t.delete) && wait(mtm, &|| !gone().is_empty()) && gone().len() == 1);
+    check!("which is not what the keys do", heard::take()[0].starts_with(&format!("{}. ", t.did_delete)));
+    press(mtm, 6, "z", command);
+    let three = choose_three();
+    press(mtm, 8, "c", command);
+    spin(mtm, 0.05);
+    let all = format!("{}, {}", t.did_copy, (t.found)(three.len() as u64));
+    check!("copying them all says how many they are", said(&[&all]));
+    open();
+    choose_three();
+    press(mtm, 36, "\r", NSEventModifierFlags::Option);
+    spin(mtm, 0.05);
+    check!("one by one, only the first is copied", said(&[t.did_copy]));
+    app().queue().stop();
+
+    heard::listen(false);
+    app().close_panel();
+    spin(mtm, 0.05);
+    unpin_all();
+    app().store().clear().expect("cleared");
     app().apply(Settings::default());
 }
 

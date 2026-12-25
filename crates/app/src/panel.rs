@@ -714,7 +714,7 @@ define_class!(
         fn colors_changed(&self, _: Option<&AnyObject>) { self.recolor() }
 
         #[unsafe(method(sayResults:))]
-        fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.results()) }
+        fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.all_results()) }
 
         #[unsafe(method(resizePreview:))]
         fn resize_preview_action(&self, _: Option<&AnyObject>) { self.resize_preview() }
@@ -794,7 +794,7 @@ define_class!(
         fn rename_clip(&self, _: Option<&AnyObject>) { self.act(|id| self.start_naming(id)) }
 
         #[unsafe(method(stopNaming:))]
-        fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.stop_naming(true) }
+        fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.finish_naming() }
 
         #[unsafe(method(deleteClip:))]
         fn delete_clip(&self, _: Option<&AnyObject>) { self.delete() }
@@ -1245,6 +1245,10 @@ impl Panel {
         }
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        // The keyboard is in the search, and nothing would read the middle of the list.
+        if voice::on() && self.count() == 0 {
+            self.soon(sel!(sayResults:), voice::PAUSE);
+        }
     }
 
     /// The colors of the Mac, or how strong it wants them, have changed. What is on show
@@ -2288,15 +2292,24 @@ impl Panel {
         true
     }
 
+    /// Keeps the name, and says the clip with it, also if a search does not find it any more.
+    fn finish_naming(&self) -> bool {
+        let named = self.ivars().naming.borrow().as_ref().map(|n| n.clip);
+        let done = self.stop_naming(true);
+        if let Some(id) = named {
+            voice::say(|| {
+                self.forget_results();
+                voice::describe(id).unwrap_or_else(|| self.results())
+            });
+        }
+        done
+    }
+
     /// Handles a key while a name is being written. All that is not here goes to the
     /// field: no key does anything to the clip.
     fn naming_key(&self, event: &NSEvent, editor: Option<&NSTextView>) -> bool {
         match event.keyCode() {
-            36 | 76 | 48 => {
-                let done = self.stop_naming(true);
-                self.say_selected();
-                done
-            }
+            36 | 76 | 48 => self.finish_naming(),
             53 => self.stop_naming(false),
             _ if event.modifierFlags().contains(NSEventModifierFlags::Command) => {
                 let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
@@ -2796,6 +2809,13 @@ impl Panel {
         }
     }
 
+    /// The same, with all that an empty panel shows.
+    fn all_results(&self) -> String {
+        let then = &self.ivars().then;
+        let more = (self.count() == 0 && !then.isHidden()).then(|| then.stringValue().to_string());
+        [Some(self.results()), more].into_iter().flatten().collect::<Vec<_>>().join(". ")
+    }
+
     /// After a key has moved the selection. What the mouse points at says nothing.
     fn say_selected(&self) {
         voice::say(|| {
@@ -2824,7 +2844,7 @@ impl Panel {
     }
 
     /// The results of the last search are still to be read, and no longer matter.
-    fn forget_results(&self) {
+    pub fn forget_results(&self) {
         // SAFETY: cancels only a request made by this object.
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(sayResults:), None);
@@ -2837,7 +2857,8 @@ impl Panel {
         self.selected().and_then(voice::describe).unwrap_or_else(|| self.results())
     }
 
-    /// The menu of a clip, for the row where VoiceOver is.
+    /// The menu of a clip, for the row where VoiceOver is. It is about that clip also when
+    /// it is one of several chosen: ⌃↩ has the menu of them all.
     pub fn spoken_actions(&self, id: i64) -> Retained<NSArray<NSAccessibilityCustomAction>> {
         let menu = NSMenu::new(self.mtm());
         self.add_actions(&menu, id);

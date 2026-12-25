@@ -114,6 +114,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Nicht mehr fixiert",
     did_delete: "Gelöscht",
     did_restore: "Wiederhergestellt",
+    did_resume: "Kopien werden wieder gesichert",
     undo_hint: "⌘Z zum Widerrufen",
 
     general: "Allgemein",

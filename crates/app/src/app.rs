@@ -273,7 +273,6 @@ define_class!(
         fn pause(&self, item: &NSMenuItem) {
             if let Some((_, until)) = pauses(system::now()).get(item.tag() as usize) {
                 self.pause_until(*until);
-                voice::say(|| self.paused_text().unwrap_or_default());
             }
         }
 
@@ -739,12 +738,14 @@ impl App {
                 self.with_panel(|p| p.stop_saying(&what.text()));
             }
         }
-        let now = v.troubles.fault();
-        if before.is_none()
-            && let Some(fault) = now
-        {
+        if before.is_none() && v.troubles.fault().is_some() {
             self.beep();
-            voice::say(|| fault.text());
+        }
+        // Each one, because each loses something else. Who is in the settings gets an alert,
+        // which VoiceOver reads.
+        let by_alert = || what == Trouble::Settings && v.prefs.borrow().as_ref().is_some_and(|p| p.is_in_use());
+        if on && what.is_fault() && !by_alert() {
+            voice::say(|| what.text());
         }
         self.draw_icon();
         self.with_panel(Panel::update_footer);
@@ -761,7 +762,10 @@ impl App {
     fn say_too_large(&self, panel: &Panel) {
         if self.ivars().unsaid.take() {
             panel.show_passing(&Trouble::TooLarge.text());
-            voice::say(|| Trouble::TooLarge.text());
+            voice::say(|| {
+                panel.forget_results();
+                Trouble::TooLarge.text()
+            });
         }
     }
 
@@ -988,15 +992,14 @@ impl App {
         true
     }
 
-    /// These clips are on the pasteboard, or the first of them: says so, and pastes it if
-    /// asked to.
+    /// These clips are on the pasteboard: says so, and pastes them if asked to.
     fn finish_choice(&self, ids: &[i64], paste: bool) {
         self.look_at_permission();
         let pasted = paste && self.pastes();
         // Before the panel closes, or there would be no window to say it from.
-        self.say_used(pasted);
+        self.say_used(pasted, ids.len());
         self.close_panel();
-        // Once for several clips, also when the others come later.
+        // Once for several clips.
         if let Some(id) = ids.first() {
             self.signal(*id, pasted);
         }
@@ -1155,7 +1158,7 @@ impl App {
         }
         self.look_at_permission();
         let pasted = self.pastes();
-        self.say_used(pasted);
+        self.say_used(pasted, 1);
         if !self.paused() {
             self.keep(&capture, kind, None, system::now(), v.seen.get(), pasted);
         }
@@ -1197,14 +1200,14 @@ impl App {
             return false;
         }
         check("cannot update a clip", v.store.borrow().touch(id, system::now()));
-        self.say_used(false);
+        self.say_used(false, 1);
         self.close_panel();
         self.signal(id, false);
         true
     }
 
-    fn say_used(&self, pasted: bool) {
-        voice::say(|| if pasted { tr().did_paste } else { tr().did_copy }.into());
+    fn say_used(&self, pasted: bool, count: usize) {
+        voice::say(|| several_clips(if pasted { tr().did_paste } else { tr().did_copy }, count));
     }
 
     /// False if macOS did not take the contents.
@@ -1440,7 +1443,7 @@ impl App {
         let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
         self.with_panel(Panel::reload);
         if done.is_some() {
-            voice::say(|| if pinned { tr().did_unpin } else { tr().did_pin }.into());
+            voice::say(|| several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len()));
         }
     }
 
@@ -1607,7 +1610,8 @@ impl App {
             v.queue.end();
             return false;
         }
-        self.finish_choice(ids, paste);
+        // The others come later.
+        self.finish_choice(&ids[..1], paste);
         true
     }
 
@@ -1852,20 +1856,16 @@ impl App {
 
     /// When the pause ends, or that it does not. Nothing while not paused.
     pub fn paused_text(&self) -> Option<String> {
-        let until = self.ivars().settings.borrow().paused_until;
-        Some(match until {
-            0 => return None,
-            Settings::UNTIL_RESUMED => tr().paused.into(),
-            Settings::UNTIL_NEXT_COPY => tr().paused_for_next_copy.into(),
-            // From here on the time alone cannot be of another day.
-            _ if until - system::now() < 12 * HOUR_MS => (tr().paused_until)(&views::time(until)),
-            _ => tr().paused_until_tomorrow.into(),
-        })
+        pause_text(self.ivars().settings.borrow().paused_until)
     }
 
     /// Saves nothing until then. 0 is to start again. It is a setting, so it lasts
     /// also when the Mac restarts.
     pub fn pause_until(&self, until: i64) {
+        if until != 0 || self.paused() {
+            // First: that it could not be saved matters more, and would be cut short.
+            voice::say(|| pause_text(until).unwrap_or_else(|| tr().did_resume.into()));
+        }
         self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
@@ -2112,6 +2112,18 @@ impl App {
     pub fn pending(&self) -> u32 {
         self.ivars().pending.get()
     }
+}
+
+/// What is said of a pause with this end. Nothing without one.
+fn pause_text(until: i64) -> Option<String> {
+    Some(match until {
+        0 => return None,
+        Settings::UNTIL_RESUMED => tr().paused.into(),
+        Settings::UNTIL_NEXT_COPY => tr().paused_for_next_copy.into(),
+        // From here on the time alone cannot be of another day.
+        _ if until - system::now() < 12 * HOUR_MS => (tr().paused_until)(&views::time(until)),
+        _ => tr().paused_until_tomorrow.into(),
+    })
 }
 
 /// "Deleted", or "Deleted, 3 clips".

@@ -133,8 +133,9 @@ pub const STRINGS: Strings = Strings {
     cancel: "Cancel",
 
     // Only heard, with VoiceOver. A clip is read as "Link, example.com, Safari, 3 min
-    // ago, pinned", and what is done to it as "Pinned". The rest are names of parts
-    // of the panel and how many clips there are. "Deleted" is also at the bottom of the
+    // ago, copied 3 times, pinned", and what is done to it as "Pinned", or "Pinned, 3 clips".
+    // The rest are names of parts of the panel and how many clips there are. "Copies are
+    // saved again" is the end of a pause. "Deleted" is also at the bottom of the
     // panel. It is heard as "Deleted. ⌘Z to undo.", and then "Restored" with the clip.
     preview: "Preview",
     filter: "Filter",
@@ -148,6 +149,7 @@ pub const STRINGS: Strings = Strings {
     did_unpin: "Unpinned",
     did_delete: "Deleted",
     did_restore: "Restored",
+    did_resume: "Copies are saved again",
     undo_hint: "⌘Z to undo",
 
     // Settings: the pages.
