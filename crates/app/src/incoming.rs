@@ -82,8 +82,8 @@ pub struct Copy {
     pub capture: Capture,
     pub kind: Kind,
     pub thumb: Option<Thumbnail>,
-    /// Whether the address of its page was there. A browser may write it last.
-    pub has_page: bool,
+    /// The items that came with the address of their page. A browser may write it last.
+    pub paged: Vec<usize>,
 }
 
 impl Copy {
@@ -121,7 +121,7 @@ pub enum Answer {
 /// the answer is no, because the next copy may be the one that was not to be saved.
 pub fn ask(r: &Request) -> Answer {
     Answer::IsACopy(autoreleasepool(|_| {
-        let Some(board) = Board::open(r) else { return false };
+        let Some(board) = Board::of(&NSString::from_str(&r.board), r.count) else { return false };
         let Some(items) = board.items() else { return false };
         let is = if items.iter().any(Item::is_private) {
             items.iter().any(Item::is_password)
@@ -141,19 +141,20 @@ pub fn ask(r: &Request) -> Answer {
 pub fn read(r: &Request) -> Answer {
     let read = autoreleasepool(|_| contents(r));
     r.progress.reach(Progress::READ);
-    let (capture, has_page) = match read {
+    #[cfg(feature = "self-test")]
+    crate::selftest::hold_back(r.count);
+    let (capture, paged) = match read {
         Ok(read) => read,
         Err(why) => return why,
     };
     let Some((capture, kind)) = capture.normalize() else { return Answer::Nothing };
-    let copy =
-        if kind == Kind::Image { prepare(capture, has_page) } else { Copy { capture, kind, thumb: None, has_page } };
+    let copy = if kind == Kind::Image { prepare(capture, paged) } else { Copy { capture, kind, thumb: None, paged } };
     Answer::Copy(Box::new(copy))
 }
 
-/// The copy, and whether the address of its page was there.
-fn contents(r: &Request) -> Result<(Capture, bool), Answer> {
-    let board = Board::open(r).ok_or(Answer::OnPurpose)?;
+/// The copy, and the items that came with the address of their page.
+fn contents(r: &Request) -> Result<(Capture, Vec<usize>), Answer> {
+    let board = Board::of(&NSString::from_str(&r.board), r.count).ok_or(Answer::OnPurpose)?;
     let items = board.items().ok_or(Answer::OnPurpose)?;
     if items.iter().any(Item::is_private) {
         return Err(Answer::OnPurpose);
@@ -200,15 +201,28 @@ fn contents(r: &Request) -> Result<(Capture, bool), Answer> {
     }
     // An app may add the marker right after the contents, as browsers do with the page: a
     // password must not get through because we were quicker.
-    let page = board.still_public().ok_or(Answer::OnPurpose)?;
+    let (page, paged) = board.still_public().ok_or(Answer::OnPurpose)?;
     if !(files == 0 || r.files || capture.is_picture_file()) {
         return Err(Answer::OnPurpose);
     }
-    let has_page = page.is_some();
-    if let Some(page) = page {
+    if !paged.is_empty() {
         capture.reps[0].data = page;
     }
-    Ok((capture, has_page))
+    Ok((capture, paged))
+}
+
+/// Which items offer the address of their page.
+fn paged(items: &[Item]) -> Vec<usize> {
+    let offers = |(n, i): (usize, &Item)| i.offers(uti::CHROMIUM_SOURCE).then_some(n);
+    items.iter().enumerate().filter_map(offers).collect()
+}
+
+/// The same, now. It only looks at the names of the formats, so no app is kept waiting.
+/// `None` if another copy has come, or if macOS cannot say it.
+pub fn paged_now(board: &NSPasteboard, count: isize) -> Option<Vec<usize>> {
+    let board = Board::of(&board.name(), count)?;
+    let items = board.items()?;
+    board.is_the_same().then(|| paged(&items))
 }
 
 fn free(data: Vec<u8>) {
@@ -220,7 +234,7 @@ fn free(data: Vec<u8>) {
 }
 
 /// Converts to PNG when needed and makes the thumbnail.
-fn prepare(mut capture: Capture, has_page: bool) -> Copy {
+fn prepare(mut capture: Capture, paged: Vec<usize>) -> Copy {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
         if let Some(png) = images::to_png(&r.data) {
             r.uti = uti::PNG.into();
@@ -233,7 +247,7 @@ fn prepare(mut capture: Capture, has_page: bool) -> Copy {
         height: s.height,
     });
     system::trim_memory();
-    Copy { capture, kind: Kind::Image, thumb, has_page }
+    Copy { capture, kind: Kind::Image, thumb, paged }
 }
 
 /// One of the things copied together, and the formats it has.
@@ -270,31 +284,30 @@ struct Board {
 
 impl Drop for Board {
     fn drop(&mut self) {
-        // SAFETY: created in `open`, and released only here.
+        // SAFETY: created in `of`, and released only here.
         unsafe { CFRelease(self.raw) };
     }
 }
 
 impl Board {
     /// `None` if another copy has already taken the place of this one.
-    fn open(r: &Request) -> Option<Board> {
-        let name = NSString::from_str(&r.board);
-        let named = NSPasteboard::pasteboardWithName(&name);
+    fn of(name: &NSString, count: isize) -> Option<Board> {
+        let named = NSPasteboard::pasteboardWithName(name);
         // SAFETY: a constant of AppKit.
         let general = name.isEqualToString(unsafe { NSPasteboardNameGeneral });
         let clipboard = NSString::from_str("com.apple.pasteboard.clipboard");
         let mut raw = std::ptr::null_mut();
         // SAFETY: a string is also a CFString, and it fills `raw` with an object of ours.
-        let error = unsafe { PasteboardCreate(if general { &*clipboard } else { &*name }, &mut raw) };
+        let error = unsafe { PasteboardCreate(if general { &*clipboard } else { name }, &mut raw) };
         if error != 0 || raw.is_null() {
             eprintln!("copylatch: cannot open the pasteboard: {error}");
             return None;
         }
-        let board = Board { raw, named, count: r.count };
+        let board = Board { raw, named, count };
         // From here on it is about one copy. The count says which one.
         // SAFETY: a valid pasteboard.
         unsafe { PasteboardSynchronize(board.raw) };
-        (board.named.changeCount() == r.count).then_some(board)
+        board.is_the_same().then_some(board)
     }
 
     /// Everything that is there, or nothing: what cannot be looked at may be the part that
@@ -394,17 +407,16 @@ impl Board {
         self.items()
     }
 
-    /// The address of the page, if there is one, as long as the copy is the same and nothing
+    /// The address of the page and the items that offer one, as long as the copy is the same and nothing
     /// says that it is private. The count comes last: a marker added late does not change
     /// it, and what was seen before is of this copy.
-    fn still_public(&self) -> Option<Option<Vec<u8>>> {
+    fn still_public(&self) -> Option<(Vec<u8>, Vec<usize>)> {
         let items = self.look_again()?;
         if items.iter().any(Item::is_private) {
             return None;
         }
         let page = self.page(&items)?;
-        let has_page = items.iter().any(|i| i.offers(uti::CHROMIUM_SOURCE));
-        self.is_the_same().then(|| has_page.then_some(page))
+        self.is_the_same().then(|| (page, paged(&items)))
     }
 }
 

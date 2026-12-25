@@ -1599,7 +1599,7 @@ fn a_copy_stored_late_does_not_move_a_clip_back() {
     let (one, two) = (clip(uti::TEXT, b"uno", "A"), clip(uti::TEXT, b"due", "A"));
     s.insert(&one.0, one.1, None, 10_000).unwrap();
     s.insert(&two.0, two.1, None, 9_000).unwrap();
-    s.insert(&one.0, one.1, None, 8_000).unwrap();
+    s.insert_late(&one.0, one.1, None, 8_000, &[1]).unwrap();
     let ids = |s: &Store| s.rows(&Query::default(), None).unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
     assert_eq!(ids(&s), [1, 2]);
     // A clock that was years ahead and has been put right.
@@ -1614,17 +1614,18 @@ fn an_older_copy_stored_late_is_only_counted() {
     let (mut rich, kind) = clip(uti::TEXT, b"uno", "Nuova");
     rich.reps.push(Representation { item: 0, uti: uti::HTML.into(), data: b"<b>uno</b>".into() });
     rich.source_url = Some("https://example.com/nuova".into());
-    let id = s.insert(&rich, kind, None, 10_000).unwrap().id;
+    let id = s.insert(&rich, kind, None, 71_001).unwrap().id;
     let bytes = s.clip(id).unwrap().unwrap().bytes;
     let (mut plain, kind) = clip(uti::TEXT, b"uno", "Vecchia");
     plain.source_url = Some("https://example.com/vecchia".into());
-    assert_eq!(s.insert(&plain, kind, None, 9_000).unwrap(), Inserted { id, new: false });
+    // However long it took to read.
+    assert_eq!(s.insert_late(&plain, kind, None, 11_000, &[id]).unwrap(), Inserted { id, new: false });
     let c = s.clip(id).unwrap().unwrap();
-    assert_eq!((c.last_at, c.copies, c.bytes), (10_000, 2, bytes));
+    assert_eq!((c.last_at, c.copies, c.bytes), (71_001, 2, bytes));
     assert_eq!((c.app_name.as_deref(), c.source_url), (Some("Nuova"), rich.source_url.clone()));
     assert_eq!(s.representations(id).unwrap(), rich.reps);
-    // A newer one says it all again.
-    s.insert(&plain, kind, None, 11_000).unwrap();
+    // A newer one says it all again, also if the clock was put right by a second.
+    s.insert(&plain, kind, None, 70_000).unwrap();
     assert_eq!(s.clip(id).unwrap().unwrap().app_name.as_deref(), Some("Vecchia"));
     assert!(!s.is_formatted(id).unwrap());
 }
