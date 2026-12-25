@@ -127,7 +127,7 @@ thread_local! {
     static QUIT: Cell<bool> = const { Cell::new(false) };
     /// The process in front, as far as pasting is concerned. The real one is up to whoever
     /// is using this Mac.
-    static FRONT: Cell<i32> = const { Cell::new(1) };
+    static FRONT: Cell<Option<i32>> = const { Cell::new(Some(1)) };
     /// How many times ⌘V would have been pressed.
     static PRESSED: Cell<u32> = const { Cell::new(0) };
     /// It quit with ⌘V still to be pressed.
@@ -187,7 +187,7 @@ pub fn settings_in_use() -> bool {
 }
 
 pub fn in_front() -> Option<i32> {
-    Some(FRONT.get())
+    FRONT.get()
 }
 
 /// In place of pressing ⌘V.
@@ -2734,12 +2734,12 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     let pressed = |then: i32| {
         PRESSED.set(0);
         let waiting = app().is_pasting();
-        FRONT.set(then);
+        FRONT.set(Some(then).filter(|pid| *pid != 0));
         assert!(waiting && wait(mtm, &|| !app().is_pasting()), "a clip was chosen");
         PRESSED.get()
     };
 
-    FRONT.set(1);
+    FRONT.set(Some(1));
     choose(none);
     check!("⌘V is pressed in the app that was in front", pressed(1) == 1 && read() == "due");
     check!("which makes no sound", app().last_sound() == Some("dot"));
@@ -2751,6 +2751,53 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     );
     choose(none);
     check!("the next one is for the new app", pressed(2) == 1 && read() == "due");
+
+    FRONT.set(None);
+    choose(none);
+    check!("nor if nobody knows who is in front, not even both times", pressed(0) == 0 && read() == "tre");
+    FRONT.set(Some(2));
+
+    // Quicker than ⌘V. It is not lost: the panel stays, to choose it again.
+    let id = newest();
+    assert!(app().use_clip(id, false, true), "a clip to paste");
+    let (first, beeps) = (read(), app().beeps());
+    FRONT.set(Some(3));
+    let is_open = || app().with_panel(|_| ()).is_some();
+    // The loop does not turn here, so ⌘V waits however slow the Mac is.
+    let at_once = |code: u16, chars: &str, flags| {
+        let window = app().with_panel(|p| p.windows().0).expect("a panel");
+        let event = key_event(&window, code, chars, flags, false).expect("a key");
+        autoreleasepool(|_| window.sendEvent(&event));
+    };
+    // The second clip of the list, alone or with the third.
+    let refused = [none, NSEventModifierFlags::Command, NSEventModifierFlags::Option].into_iter().all(|flags| {
+        autoreleasepool(|_| app().open_panel(false));
+        app().with_panel(|p| p.select_first());
+        at_once(125, "\u{F701}", none);
+        if flags == NSEventModifierFlags::Option {
+            at_once(125, "\u{F701}", NSEventModifierFlags::Shift);
+        }
+        at_once(36, "\r", flags);
+        is_open() && read() == first && app().is_pasting()
+    });
+    check!("nothing takes the place of what is about to be pasted", refused && app().beeps() == beeps + 3);
+    check!("which is not pasted in the app of the second choice", pressed(3) == 0 && read() == first);
+    press(mtm, 36, "\r", none);
+    check!("then the second one can be chosen", !is_open() && pressed(3) == 1 && read() != first);
+
+    crate::voice::heard::listen(true);
+    let said = |then: i32| {
+        crate::voice::heard::take();
+        let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+        app().use_clips(&ids[..2], false, true);
+        let before = crate::voice::heard::take();
+        pressed(then);
+        (before.len(), crate::voice::heard::take())
+    };
+    let words = |done: &str| (0, vec![format!("{done}, {}", (tr().found)(2))]);
+    check!("pasting is said once, when it is done", said(3) == words(tr().did_paste));
+    check!("and so is copying, if nothing was pasted", said(2) == words(tr().did_copy));
+    crate::voice::heard::listen(false);
 
     let edit = || {
         autoreleasepool(|_| app().open_panel(false));
@@ -2780,10 +2827,10 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     use_text("prima di uscire");
     QUIT.set(false);
     PRESSED.set(0);
-    FRONT.set(6);
+    FRONT.set(Some(6));
     NSApplication::sharedApplication(mtm).terminate(None);
     check!("quitting does not wait for ever", PRESSED.get() == 0 && wait(mtm, &|| QUIT.take()));
-    FRONT.set(1);
+    FRONT.set(Some(1));
     app().apply(Settings::default());
     app().clear();
     spin(mtm, 0.6);
@@ -7066,6 +7113,8 @@ fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
     down(shift);
     down(none);
     check!("it also pastes, if asked to, with the formatting", rich() && app().times_pasted() == pastes + 1);
+    // Until then no other clip can be chosen.
+    wait(mtm, &|| !app().is_pasting());
     text("ancora dopo");
     shortcut(2);
     press(mtm, 36, "\r", both);
@@ -9090,8 +9139,7 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().apply(Settings { paste_directly: true, ..app().settings() });
     app().open_panel(false);
     press(mtm, 36, "\r", none);
-    spin(mtm, 0.05);
-    check!("and so is pasting", said(&[t.did_paste]));
+    check!("and so is pasting", wait(mtm, &|| !app().is_pasting()) && said(&[t.did_paste]));
     app().open_panel(false);
     press(mtm, 36, "\r", NSEventModifierFlags::Command);
     spin(mtm, 0.05);

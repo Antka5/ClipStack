@@ -1,6 +1,6 @@
 //! User preferences, saved as plain key/value pairs next to the history.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Carbon modifier flags, the ones `RegisterEventHotKey` expects.
 pub mod modifier {
@@ -219,11 +219,9 @@ impl Settings {
             }
         }
         if let Some(theirs) = file.get("ignored_apps") {
-            for app in theirs.lines().filter(|l| !l.is_empty()) {
-                if !now.ignored_apps.iter().any(|a| a == app) {
-                    now.ignored_apps.push(app.into());
-                }
-            }
+            let mut there: HashSet<&str> = self.ignored_apps.iter().map(String::as_str).collect();
+            let new = theirs.lines().filter(|l| !l.is_empty() && there.insert(l));
+            now.ignored_apps.extend(new.map(String::from));
             known = true;
         }
         known.then_some(now)
@@ -429,6 +427,11 @@ mod tests {
         assert_eq!(after("").as_deref(), Some("a.b c.d"));
         assert_eq!(after("c.d").as_deref(), Some("a.b c.d"));
         assert_eq!(after("e.f\nc.d\ne.f\n").as_deref(), Some("a.b c.d e.f"));
+        // As long as a file can be. Looking through the list for each one would take minutes.
+        let many: Vec<String> = (0..100_000).map(|n| format!("app.{n}")).collect();
+        let start = std::time::Instant::now();
+        assert_eq!(after(&many.join("\n")).map(|all| all.split(' ').count()), Some(100_002));
+        assert!(start.elapsed().as_secs() < 5);
         let none = Settings { ignored_apps: vec![], ..Default::default() };
         assert_eq!(none.updated(&file(&[("ignored_apps", "")])), Some(none));
     }
