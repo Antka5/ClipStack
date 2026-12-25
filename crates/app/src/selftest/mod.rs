@@ -22,6 +22,7 @@
 
 use crate::app::{App, app};
 use crate::maccy;
+use block2::RcBlock;
 use clips::{choosing, deleting, selecting, undoing};
 use copies::{behaviour, hiding, odd_copies, pausing, skipping, slow_apps};
 use editing::{dates, editing, in_the_search, leaving, naming, writing};
@@ -32,9 +33,13 @@ use history::{being_alone, clearing, failing, importing, old_name, recovering};
 use look::{aligning, buttons, colors, contrasts, looks, marking, recoloring};
 use memory::{measure, measure_import, measure_large, measure_reading, share_menu};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSWindow};
-use objc2_foundation::NSString;
+use objc2::runtime::{Bool, Imp, Sel};
+use objc2::{ClassType, MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification, NSPanel, NSPasteboard,
+    NSWindow, NSWindowDidBecomeKeyNotification,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use pasting::{aiming, in_turn, sharing};
 use preview::{arranging, pictures, pointing, previewing, reading};
 use rows::{folding, gliding, grouping, ordering};
@@ -42,6 +47,7 @@ use screenshots::{languages, screenshots};
 use settings::{commands, confirming, menu_bar, menus, notifying, other_keyboards, settings_pages, welcoming};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32};
@@ -178,6 +184,43 @@ pub fn hide(window: &NSWindow) -> bool {
     hidden
 }
 
+/// Whether the windows are out of sight, while somebody may be using this Mac.
+pub fn is_hidden() -> bool {
+    HIDDEN.get()
+}
+
+/// Hidden windows refuse the keyboard, whoever offers it: `makeKeyWindow`, a click, or macOS
+/// when another one closes. What is typed goes to the window that has it, also while another
+/// app is in front, so whoever is using this Mac would lose letters. `KeyPanel` has an answer
+/// of its own, and gives the same. If one gets it all the same, the tests end there.
+fn refuse_the_keyboard() {
+    extern "C-unwind" fn never(_: &NSWindow, _: Sel) -> Bool {
+        Bool::NO
+    }
+    for class in [NSWindow::class(), NSPanel::class()] {
+        let method = class.instance_method(sel!(canBecomeKeyWindow)).expect("a method");
+        // SAFETY: `Imp` stands for a function of any type, and this one has the right type.
+        unsafe {
+            method.set_implementation(std::mem::transmute::<extern "C-unwind" fn(&NSWindow, Sel) -> Bool, Imp>(never))
+        };
+    }
+    let taken = RcBlock::new(|_: NonNull<NSNotification>| give_up("a hidden window took the keyboard"));
+    // SAFETY: the names are AppKit's own, and the block needs nothing. It stays until the end.
+    unsafe {
+        // Active is also who has the keyboard while another app is in front.
+        for news in [NSWindowDidBecomeKeyNotification, NSApplicationDidBecomeActiveNotification] {
+            let center = NSNotificationCenter::defaultCenter();
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(news), None, None, &taken));
+        }
+    }
+}
+
+/// Ends the tests at once: from here on they would harm somebody.
+fn give_up(why: &str) -> ! {
+    println!("FAIL {why}: the tests stop here");
+    std::process::exit(3);
+}
+
 /// Makes macOS refuse what is put on the pasteboard, as it may do.
 pub fn refuses() -> bool {
     let times = REFUSES.get();
@@ -278,8 +321,13 @@ pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys, share) = (has("--memory"), has("--keys"), has("--share-menu"));
-    HIDDEN.with(|h| h.set(!keys && !share && !has("--demo") && !has("--listing") && !has("--visible")));
+    // The target of `--keys` has to get them.
+    let seen = ["--target", "--demo", "--listing", "--visible"].iter().any(|flag| has(flag));
+    HIDDEN.with(|h| h.set(!keys && !share && !seen));
     let ns = NSApplication::sharedApplication(mtm);
+    if is_hidden() {
+        refuse_the_keyboard();
+    }
     if has("--target") {
         return target(mtm);
     }
