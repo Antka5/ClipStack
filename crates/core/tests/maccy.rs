@@ -378,22 +378,26 @@ fn a_clip_is_read_as_it_was_at_one_moment() {
 fn it_stops_if_maccy_opens_a_history_that_nobody_was_using() {
     let m = Made::new("opened");
     (0..3).for_each(|i| _ = m.text(&format!("{i}"), i));
-    let copy = m.dir.join("copy.sqlite");
     m.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
-    std::fs::copy(m.file(), &copy).unwrap();
-    let mut other = None;
-    let mut count = 0;
-    let give = |next| {
-        if let Next::Clip(_) = next {
-            count += 1;
-            let db = Connection::open(&copy).unwrap();
-            db.execute_batch("DELETE FROM ZHISTORYITEM").unwrap();
-            other = Some(db);
-        }
-        true
-    };
-    let read = Maccy::open(&copy).unwrap().read(&Settings::default(), NOW, MOST, |_| true, give);
-    assert!(read.is_err() && count == 1);
+    // Also when it has already closed again, and its log is gone.
+    for closes in [false, true] {
+        let copy = m.dir.join(format!("copy-{closes}.sqlite"));
+        std::fs::copy(m.file(), &copy).unwrap();
+        let mut other = None;
+        let mut count = 0;
+        let give = |next| {
+            if let Next::Clip(_) = next {
+                count += 1;
+                let db = Connection::open(&copy).unwrap();
+                db.execute_batch("UPDATE ZHISTORYITEM SET ZPIN = 'b'").unwrap();
+                other = Some(db).filter(|_| !closes);
+            }
+            true
+        };
+        let read = Maccy::open(&copy).unwrap().read(&Settings::default(), NOW, MOST, |_| true, give);
+        assert!(read.is_err() && count == 1, "closes: {closes}");
+        assert_eq!(copy.with_extension("sqlite-wal").exists(), !closes);
+    }
 }
 
 #[test]
@@ -402,6 +406,7 @@ fn a_page_that_cannot_be_read_may_be_of_a_password_manager() {
     let with = |page: &[u8]| m.add(Item { parts: &[(uti::TEXT, b"x"), (uti::CHROMIUM_SOURCE, page)], ..USUAL });
     with(b"https://example.com");
     with(b"");
+    with(b"\xff");
     with(&vec![b'a'; uti::MAX_ADDRESS + 1]);
     for odd in ["NULL", "7"] {
         let id = with(b"-");
@@ -410,7 +415,7 @@ fn a_page_that_cannot_be_read_may_be_of_a_password_manager() {
         assert_eq!(m.db.execute(&sql, []).unwrap(), 1);
     }
     let (all, left) = m.read();
-    assert_eq!((all.len(), left), (1, Left { private: 4, unwanted: 0 }));
+    assert_eq!((all.len(), left), (1, Left { private: 5, unwanted: 0 }));
     assert_eq!(all[0].capture.source_url.as_deref(), Some("https://example.com"));
 }
 

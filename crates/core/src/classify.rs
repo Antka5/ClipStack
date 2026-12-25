@@ -57,10 +57,12 @@ const PASSWORD_EXTENSIONS: [&[u8]; 8] = [
     b"kmcfomidfpdkfieipokbalgegidffkal", // Enpass
 ];
 
-/// Whether a page, as in `CHROMIUM_SOURCE`, belongs to one of those extensions.
+/// Whether a page, as in `CHROMIUM_SOURCE`, belongs to one of those extensions. It may, if it
+/// is not even a text.
 pub fn keeps_passwords(page: &[u8]) -> bool {
-    let id = page.strip_prefix(b"chrome-extension://").and_then(|rest| rest.split(|b| *b == b'/').next());
-    id.is_some_and(|id| PASSWORD_EXTENSIONS.contains(&id))
+    let Ok(page) = std::str::from_utf8(page) else { return true };
+    let id = page.trim().strip_prefix("chrome-extension://").and_then(|rest| rest.split('/').next());
+    id.is_some_and(|id| PASSWORD_EXTENSIONS.contains(&id.as_bytes()))
 }
 
 /// One format of one pasteboard item.

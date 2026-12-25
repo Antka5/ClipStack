@@ -19,6 +19,7 @@ use rusqlite::{
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Core Data counts the seconds from 2001.
@@ -111,8 +112,9 @@ pub struct Left {
 pub struct Maccy {
     db: Connection,
     file: PathBuf,
-    /// Nobody was using it. SQLite does not look whether that changes.
-    still: bool,
+    /// Which file it was and when it had last changed, if nobody was using it. SQLite does not
+    /// look whether that goes on.
+    still: Option<Stamp>,
 }
 
 impl Maccy {
@@ -125,7 +127,8 @@ impl Maccy {
         // Without its log a history cannot be opened just to be read, unless SQLite is told that
         // nobody is changing it. With something in it, this would miss the last copies.
         let still = !has_log(file) && !(with_end(file, "-wal").exists() && with_end(file, "-shm").exists());
-        let db = connect(file, still).map_err(|e| why(&e))?;
+        let still = still.then(|| stamp(file));
+        let db = connect(file, still.is_some()).map_err(|e| why(&e))?;
         let maccy = Maccy { db, file: file.into(), still };
         // Everything that is needed is there, or nothing begins.
         let known = [ORDER, SIZE, ITEM, PARTS, VALUE].iter().try_for_each(|sql| maccy.db.prepare(sql).map(drop));
@@ -163,8 +166,9 @@ impl Maccy {
                 let _moment = self.db.unchecked_transaction()?;
                 self.clip(id, s, now, most, known)?
             };
-            if self.still && has_log(&self.file) {
-                // Maccy has opened, and what was read may be half of before and half of after.
+            if self.still.is_some_and(|before| has_log(&self.file) || stamp(&self.file) != before) {
+                // Maccy has opened, and may have closed again: what was read may be half of
+                // before and half of after.
                 return Err(disk_error(ErrorKind::ResourceBusy.into()));
             }
             match verdict {
@@ -313,6 +317,13 @@ fn why(e: &Error) -> Closed {
 /// Whether some copies may be only in the log.
 fn has_log(file: &Path) -> bool {
     std::fs::metadata(with_end(file, "-wal")).is_ok_and(|m| m.len() > 0)
+}
+
+/// Its number, its size, and the second and the nanosecond of its last change.
+type Stamp = Option<(u64, u64, i64, i64)>;
+
+fn stamp(file: &Path) -> Stamp {
+    std::fs::metadata(file).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
 }
 
 fn with_end(file: &Path, end: &str) -> PathBuf {
