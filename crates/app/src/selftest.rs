@@ -11532,7 +11532,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
 /// The window to change a text, on one that fills it.
 fn editors(mtm: MainThreadMarker) {
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
-    let before = settled(mtm);
+    let (before, first) = (settled(mtm), in_use());
     let cycle = || {
         autoreleasepool(|_| {
             app().open_panel(false);
@@ -11552,6 +11552,8 @@ fn editors(mtm: MainThreadMarker) {
     // What it takes while it is open is not checked: macOS may turn to the GPU for a long
     // text, until the window closes.
     println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
+    // The rest of what was left is not ours: macOS has not taken it back yet.
+    println!("     in use: {first:.1} MB before the fifteen, {:.2} MB more after them", in_use() - first);
     // Compared with what was in use before, which the large pictures have already raised.
     check!(format!("changing fifteen texts leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
@@ -11599,7 +11601,7 @@ fn measure_names(mtm: MainThreadMarker) {
 
 /// Hidden clips are only in memory, and must not stay there.
 fn measure_hidden(mtm: MainThreadMarker) {
-    let (mut made, mut hidden) = (0, true);
+    let (mut made, mut hidden, mut written) = (0, true, true);
     let mut twenty = || {
         for _ in 0..20 {
             made += 1;
@@ -11621,6 +11623,38 @@ fn measure_hidden(mtm: MainThreadMarker) {
     check!("the keys are hidden", hidden);
     check!("all of them are gone", app().store().expired_hidden(i64::MAX).is_ok_and(|ids| ids.is_empty()));
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 80 hidden clips"), growth < MAX_GROWTH_MB);
+
+    // Written by hand in a window, which keeps what it needs to undo it until it closes.
+    let mut five = || {
+        for _ in 0..5 {
+            made += 1;
+            let key = format!("{}{made:0>8}aB3dE5fG7hJ9kL1mN2pQ4rS6tU8v", "ghp_");
+            autoreleasepool(|_| {
+                app().open_panel(false);
+                app().with_panel(|p| p.type_text("numero 999"));
+                press(mtm, 14, "e", NSEventModifierFlags::Command);
+                let e = app().editors().pop().expect("an editor");
+                let text = e.text();
+                // SAFETY: what the keyboard does, in place of all there is.
+                let _: () = unsafe {
+                    text.selectAll(None);
+                    msg_send![&*text, insertText: &*NSString::from_str(&key), replacementRange: text.selectedRange()]
+                };
+                press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
+            });
+            spin(mtm, 0.6);
+            written &= app().editors().is_empty() && titles("").iter().any(|t| t.ends_with("tU8v") && t.len() < 40);
+            LATER.fetch_add(11 * 60_000, Relaxed);
+            autoreleasepool(|_| app().let_expired_go());
+        }
+        in_use()
+    };
+    let held = five();
+    five();
+    let growth = five() - held;
+    println!("     in use: {held:.1} MB, and {growth:.2} MB more after 10 keys written by hand");
+    check!("the keys written by hand are hidden", written);
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 keys written by hand"), growth < MAX_GROWTH_MB);
 }
 
 /// All the thousand clips selected, and the hundred pictures copied together. `open` is

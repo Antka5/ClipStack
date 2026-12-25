@@ -3063,7 +3063,8 @@ impl Panel {
     /// ones. It beeps if they have gone.
     fn meant(&self, by: Option<&AnyObject>) -> Vec<i64> {
         let Some(mut given) = given(by) else { return self.chosen() };
-        given.retain(|id| app().is_there(*id));
+        let deleted = app().deleted();
+        given.retain(|id| !deleted.contains(id) && matches!(app().store().clip(*id), Ok(Some(_))));
         if given.is_empty() {
             app().beep();
         }

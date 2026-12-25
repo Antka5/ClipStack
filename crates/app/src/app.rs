@@ -555,10 +555,10 @@ fn secret_in(capture: &Capture, kind: Kind) -> Option<Secret> {
     } else {
         Some(pasteboard::plain_text(&capture.reps))
     };
-    text.and_then(|t| secrets::find(&t)).or_else(|| {
+    text.as_deref().and_then(secrets::find).or_else(|| {
         // The clip is more than its address, so nothing is told of its end.
         let mut found = capture.reps.iter().filter(|r| r.uti == uti::URL).find_map(secret_of)?;
-        (found.tail, found.lines) = (None, Some(1));
+        (found.tail, found.lines) = (None, Some(text.map_or(1, |t| t.lines().count().max(1)) as u32));
         Some(found)
     })
 }
@@ -2049,11 +2049,6 @@ impl App {
             Undo::Deleted(ids) | Undo::Ignored { hidden: ids, .. } => ids,
         });
         deleted.chain(self.ivars().to_erase.borrow().iter()).copied().collect()
-    }
-
-    /// Whether a clip is still in the history, and not deleted.
-    pub fn is_there(&self, id: i64) -> bool {
-        check("cannot read a clip", self.store().clip(id)).flatten().is_some() && !self.deleted().contains(&id)
     }
 
     /// Takes back the last thing done since the panel is open.
