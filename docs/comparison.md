@@ -37,18 +37,18 @@ Maccy loads the whole history when it starts and keeps it in memory. Copylatch k
 
 ### Copylatch alone
 
-These are only of Copylatch, on an M3 Pro with macOS 27.3. The history holds 1,000 clips, 100 of them 2560 × 1440 images.
+These are only of Copylatch, version 0.6.0, on an M3 Pro with macOS 27.3. They were measured on 25 December 2026. The history holds 1,000 clips, 100 of them 2560 × 1440 images.
 
 | | |
 | --- | ---: |
-| Running, panel never opened | 15 MB |
-| Panel open | 33 MB |
-| Panel closed, after 10 to 40 openings | 26-30 MB |
+| Running, panel never opened | 13 MB |
+| Panel open on an image, at most | 38 MB |
+| Panel closed, after 10 to 40 openings | 28-31 MB |
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
-- **A longer history takes hardly any more.** With 1,000 texts, version 0.5.2 was at 36 MB after a lot of use, with the panel closed again. With 100,000 it was at 43.
-- **Right after a very large copy it takes much more, for a while:** 267 MB after a text of 90 MB. We did not measure Maccy in that case.
+- **A longer history takes hardly any more.** After a lot of use, with the panel closed again, Copylatch was at 34 MB with 1,000 texts and at 35 with 100,000.
+- **Right after a very large copy it takes much more, for a few seconds:** 353 MB with a text of 90 MB, and 95 six seconds later. macOS keeps those 95 in the app until something else is copied. We did not measure Maccy in that case.
 - **The text in images is read by another process**, which lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
 
 ## The history in Spotlight

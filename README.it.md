@@ -11,7 +11,7 @@
 
 Premi ⇧⌘C, trova quello che hai copiato, incollalo.
 
-- **Leggera.** Con 999 elementi, 100 dei quali immagini, la versione 0.1.2 occupava circa 35 MB dopo un uso normale, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 ne occupava 80. Da 1.000 testi a 100.000, la 0.5.2 ne occupava circa 7 in più. [Come sono state misurate, e quando conviene Maccy](docs/comparison.md), in inglese.
+- **Leggera.** Con 999 elementi, 100 dei quali immagini, la versione 0.1.2 occupava circa 35 MB dopo un uso normale, [Maccy](https://github.com/p0deje/Maccy) 2.8.0 ne occupava 80. La memoria non dipende quasi da quanto è lunga la cronologia: dopo l'uso, fra 1.000 testi e 100.000 cambia circa 1 MB. [Come sono state misurate, e quando conviene Maccy](docs/comparison.md), in inglese.
 - **Trova le schermate dalle parole che contengono.** Le legge macOS, sul tuo Mac.
 - **Incolla uno alla volta.** Scegli più elementi e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare all'elenco.
 - **Non chiede permessi**, a meno che tu non voglia farle premere ⌘V al posto tuo.
