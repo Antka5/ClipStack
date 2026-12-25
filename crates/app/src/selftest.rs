@@ -79,7 +79,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
@@ -101,9 +101,31 @@ pub static SUMS: AtomicU32 = AtomicU32::new(0);
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+type OnFlush = Box<dyn Fn(&Path) -> Option<i32>>;
+
+thread_local! {
+    /// What happens right before the installed app is replaced, once.
+    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// Told about all that an update writes to the disk for good. It may answer with an error.
+    static ON_FLUSH: RefCell<Option<OnFlush>> = const { RefCell::new(None) };
+}
+
+pub fn meanwhile() {
+    if let Some(what) = MEANWHILE.take() {
+        what();
+    }
+}
+
+pub fn flushing(path: &Path) -> Option<i32> {
+    ON_FLUSH.with_borrow(|f| f.as_ref().and_then(|f| f(path)))
+}
+
 /// Milliseconds an update stops for, before, halfway through and after taking the place of
 /// the installed app. Otherwise nobody could be quick enough to quit just then.
 static PAUSE: AtomicU32 = AtomicU32::new(0);
+
+/// As on a disk that cannot swap two folders in one step.
+pub static NO_SWAP: AtomicBool = AtomicBool::new(false);
 
 pub fn pause_update() {
     std::thread::sleep(std::time::Duration::from_millis(PAUSE.load(Relaxed).into()));
@@ -2224,13 +2246,34 @@ fn is_two(at: &Path) -> bool {
     plist.contains("<string>2.0.0</string>") && at.join("Contents/MacOS/Copylatch").exists()
 }
 
+/// Whether an app was whole each time somebody looked, while `what` went on. Its version may
+/// change, but it can never be missing.
+fn always_whole(app: &Path, what: &dyn Fn()) -> bool {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let watching = threads.spawn(|| {
+            let mut whole = true;
+            while !stop.load(Relaxed) {
+                let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+                whole &= plist.ends_with("</plist>") && app.join("Contents/MacOS/Copylatch").exists();
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            whole
+        });
+        what();
+        stop.store(true, Relaxed);
+        watching.join().expect("it only looks")
+    })
+}
+
 /// Swaps made-up apps.
 fn replacing(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     let root = dir.join("updates");
     let installed = root.join("Applications/Copylatch.app");
     make_app(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
-    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let place = || Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
     let begin = Cell::new(true);
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
@@ -2242,7 +2285,7 @@ fn replacing(dir: &Path) {
         let zip = root.join(format!("{name}.zip"));
         zip_app(&source, &zip);
         let work = update::work_dir(&installed).expect("work folder");
-        let done = update::replace(&zip, &work, two, &place, &|| begin.get());
+        let done = update::replace(&zip, &work, two, &place(), &|| begin.get());
         let _ = std::fs::remove_dir_all(&work);
         done
     };
@@ -2256,8 +2299,139 @@ fn replacing(dir: &Path) {
     begin.set(false);
     check!("so is any, once cancelled", attempt("late", "test.copylatch", "2.0.0", false).is_err() && untouched());
     begin.set(true);
-    check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
+    let folder = root.join("Applications");
+    let lock = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).expect("permissions");
+    let locked = || {
+        lock(0o555);
+        // The folder to work in is another one, and still there.
+        begin.get()
+    };
+    let zip = root.join("late.zip");
+    let work = update::work_dir(&installed).expect("work folder");
+    let done = update::replace(&zip, &work, two, &place(), &locked);
+    lock(0o755);
+    check!("without the permission nothing moves", done.is_err() && untouched() && !work.join("old.app").exists());
+    let _ = std::fs::remove_dir_all(&work);
+
+    // Halfway through it stops for a while, if there is a halfway.
+    PAUSE.store(300, Relaxed);
+    let done = Cell::new(false);
+    let whole = always_whole(&installed, &|| done.set(attempt("new", "test.copylatch", "2.0.0", false).is_ok()));
+    check!("a genuine update takes its place", done.get());
     check!("and is complete", is_two(&installed));
+    check!("the app is there at every moment", whole);
+    PAUSE.store(0, Relaxed);
+
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    NO_SWAP.store(true, Relaxed);
+    let done = attempt("moved", "test.copylatch", "2.0.0", false);
+    NO_SWAP.store(false, Relaxed);
+    check!("a disk that cannot swap gets the update too", done.is_ok() && is_two(&installed));
+    crossing(&root);
+    flushes(&root);
+}
+
+/// Another version takes the place of the app while an update is on its way.
+fn crossing(root: &Path) {
+    let installed = root.join("Applications/Copylatch.app");
+    let has = |version: &str| {
+        let plist = std::fs::read_to_string(installed.join("Contents/Info.plist")).unwrap_or_default();
+        plist.contains(&format!("<string>{version}</string>")) && installed.join("Contents/MacOS/Copylatch").exists()
+    };
+    let zips = ["2.0.0", "3.0.0"].map(|version| {
+        let (app, zip) = (root.join(version).join("Copylatch.app"), root.join(format!("{version}.zip")));
+        make_app(&app, "test.copylatch", version);
+        zip_app(&app, &zip);
+        (version, zip)
+    });
+    for (no_swap, late) in [(false, false), (false, true), (true, false), (true, true)] {
+        for [slow, fast] in [[0, 1], [1, 0]] {
+            let _ = std::fs::remove_dir_all(&installed);
+            make_app(&installed, "test.copylatch", "1.0.0");
+            let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+            let update = |(version, zip): &(&str, PathBuf), begin: &dyn Fn() -> bool| {
+                let work = update::work_dir(&installed).expect("work folder");
+                let version = Version::parse(version).expect("a version");
+                let done = update::replace(zip, &work, version, &place, begin);
+                let _ = std::fs::remove_dir_all(&work);
+                done
+            };
+            NO_SWAP.store(no_swap, Relaxed);
+            let (other, its_place, its_bundle) = (zips[fast].clone(), place.clone(), installed.clone());
+            let overtake = move || {
+                let work = update::work_dir(&its_bundle).expect("work folder");
+                let version = Version::parse(other.0).expect("a version");
+                update::replace(&other.1, &work, version, &its_place, &|| true).expect("the faster one");
+                let _ = std::fs::remove_dir_all(&work);
+            };
+            let done = if late {
+                MEANWHILE.set(Some(Box::new(overtake)));
+                update(&zips[slow], &|| true)
+            } else {
+                update(&zips[slow], &|| {
+                    overtake();
+                    true
+                })
+            };
+            NO_SWAP.store(false, Relaxed);
+            let how = if no_swap { "two moves" } else { "a swap" };
+            let when = if late { "right before" } else { "meanwhile" };
+            check!(
+                format!("{} stays, installed {when} {how} to {}", zips[fast].0, zips[slow].0),
+                done.is_err() && has(zips[fast].0)
+            );
+        }
+    }
+}
+
+/// What an update writes to the disk for good, and what happens if it cannot.
+fn flushes(root: &Path) {
+    let installed = root.join("Applications/Copylatch.app");
+    let applications = root.join("Applications");
+    let zip = root.join("2.0.0.zip");
+    let two = Version::parse("2.0.0").expect("a version");
+    let attempt = |on_flush: OnFlush| {
+        let _ = std::fs::remove_dir_all(&installed);
+        make_app(&installed, "test.copylatch", "1.0.0");
+        let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+        let work = update::work_dir(&installed).expect("work folder");
+        ON_FLUSH.set(Some(on_flush));
+        let done = update::replace(&zip, &work, two, &place, &|| true);
+        ON_FLUSH.set(None);
+        let _ = std::fs::remove_dir_all(&work);
+        (done.is_ok(), is_two(&installed), work)
+    };
+    for (what, error) in [("a broken disk", libc::EIO), ("a full disk", libc::ENOSPC)] {
+        let (done, new, _) = attempt(Box::new(move |_| Some(error)));
+        check!(format!("{what} stops the update before the app is touched"), !done && !new && installed.exists());
+    }
+    for error in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL] {
+        let (done, new, _) = attempt(Box::new(move |_| Some(error)));
+        check!(format!("a disk that cannot empty its memory does not: {error}"), done && new);
+    }
+    let its_own = applications.clone();
+    let (done, new, _) = attempt(Box::new(move |path| (path == its_own).then_some(libc::EIO)));
+    check!("once the new version is in place, an error does not undo it", done && new);
+
+    let seen: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let list = seen.clone();
+    let (_, _, work) = attempt(Box::new(move |path| {
+        list.borrow_mut().push(path.into());
+        None
+    }));
+    let after = [work.join("new"), work, applications];
+    check!("the folders that changed are written too", seen.borrow().ends_with(&after));
+
+    // The last thing written before the app is touched is the folder around it.
+    let (done, new, _) = attempt(Box::new(|path| {
+        let program = path.join("Copylatch.app/Contents/MacOS/Copylatch");
+        if path.ends_with("new") && program.exists() {
+            std::fs::write(program, "something else").expect("damage");
+        }
+        None
+    }));
+    check!("the checks come after the writing", !done && !new);
 }
 
 /// A server on this Mac that answers once. It can then leave the line open, as a stalled
@@ -2304,7 +2478,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let root = dir.join("downloads");
     let installed = root.join("Applications/Copylatch.app");
     make_app(&installed, "test.copylatch", "1.0.0");
-    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let place = || Place::trusting(&installed, "identifier \"test.copylatch\"");
     let zipped = |name: &str, id: &str| {
         let (app, zip) = (root.join(name).join("Copylatch.app"), root.join(format!("{name}.zip")));
         make_app(&app, id, "2.0.0");
@@ -2327,7 +2501,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let begin = |answer: Vec<u8>, stall: bool| {
         let (url, gone) = serve(answer, stall);
         let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place.clone()), true);
+        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place()), true);
         u.told.take();
         WORK.lock().expect("a folder").take();
         let window = u.window().expect("the update");
@@ -2426,6 +2600,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     u.close();
     spin(mtm, 0.1);
 
+    // Where the update takes two moves, there is something to wait for.
+    NO_SWAP.store(true, Relaxed);
     begin(answer(&good, good.len()), false);
     check!("for a moment there is no app", waits(&|| !installed.exists()));
     quit();
@@ -2441,8 +2617,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     make_app(&installed, "test.copylatch", "1.0.0");
     let (url, _gone) = serve(answer(&good, good.len()), false);
     let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-    let lost = Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
-    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost.clone()), true);
+    let lost = || Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost()), true);
     u.told.take();
     WORK.lock().expect("a folder").take();
     u.window().expect("the update").click(2);
@@ -2460,7 +2636,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     PAUSE.store(600, Relaxed);
     let (url, _gone) = serve(answer(&good, good.len()), false);
     let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost()), true);
     u.told.take();
     u.window().expect("the update").click(2);
     waits(&|| !installed.exists());
@@ -2492,12 +2668,16 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let seconds = start.elapsed().as_secs_f64();
     check!(format!("quitting does not wait for those that hang: {seconds:.1} s"), seconds < 5.6);
     check!("but does for the one that replaces the app", is_two(&installed));
+    let folder = work().expect("a folder");
+    check!("and the old version is left to be deleted", u.to_delete.borrow().contains(&folder));
     u.close();
     PAUSE.store(0, Relaxed);
     waits(&|| !hanging.exists());
     let _ = std::fs::remove_dir_all(work().expect("a folder"));
     std::fs::remove_dir_all(&installed).expect("removed");
     make_app(&installed, "test.copylatch", "1.0.0");
+
+    NO_SWAP.store(false, Relaxed);
 
     // A link to itself cannot be read, which does not mean that nothing is there.
     let folder = root.join("unreadable");
@@ -2516,6 +2696,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let close = window.window().standardWindowButton(NSWindowButton::CloseButton);
     check!("or to close the window", close.is_some_and(|b| !b.isEnabled()) && u.window().is_some());
     check!("no error either", u.told.borrow().is_empty());
+    let old = work().expect("a folder").join("new/Copylatch.app");
+    check!("the old version is in the folder to delete", old.exists() && !is_two(&old));
     u.close();
     spin(mtm, 0.1);
     // In the real app the next one deletes it.
