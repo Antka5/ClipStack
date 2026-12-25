@@ -294,19 +294,21 @@ pub fn run(mtm: MainThreadMarker) {
 
 // MARK: Helpers
 
-/// Lets the app live for a while, handling events as usual.
+/// Lets the app live for a while, handling events as usual. On a busy Mac a single event can
+/// take all that time, so what was to happen in the meantime gets its turns all the same.
 pub fn spin(mtm: MainThreadMarker, seconds: f64) {
+    const TURN: f64 = 0.01;
     let ns = NSApplication::sharedApplication(mtm);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
-    while std::time::Instant::now() < end {
+    let start = std::time::Instant::now();
+    let mut turns = (seconds / TURN).ceil().min(5.0) as i32;
+    while start.elapsed().as_secs_f64() < seconds || turns > 0 && start.elapsed().as_secs_f64() < seconds + 1.0 {
         autoreleasepool(|_| {
-            let until = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            let until = NSDate::dateWithTimeIntervalSinceNow(TURN);
             // SAFETY: standard manual event loop.
             let mode = unsafe { NSDefaultRunLoopMode };
-            if let Some(e) =
-                ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)
-            {
-                ns.sendEvent(&e);
+            match ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
+                Some(e) => ns.sendEvent(&e),
+                None => turns -= 1,
             }
         });
     }
