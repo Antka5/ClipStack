@@ -32,11 +32,12 @@ use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
 use crate::views::{self, ClipCell, ClipRow, Flipped, HoverTable, IconButton, MenuIcon, Tile};
 use crate::voice::{self, heard};
-use block2::RcBlock;
+use block2::{RcBlock, StackBlock};
 use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
-    Version, settings::modifier, uti,
+    Version, settings::modifier, text, uti,
 };
+use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{
@@ -51,27 +52,30 @@ use objc2_app_kit::{
     NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSFont, NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardItem,
+    NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel, NSPasteboard, NSPasteboardItem,
     NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSpringLoadingHighlight,
-    NSStringDrawing, NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextView, NSTrackingAreaOptions,
-    NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSStringDrawing, NSTabViewController, NSTableCellView, NSTableView, NSTextField, NSTextSelectionDataSource,
+    NSTextView, NSTrackingAreaOptions, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_app_kit::{
-    NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
-    NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
-    NSProgressIndicator, NSRunningApplication,
+    NSAccessibilityImageRole, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole,
+    NSApplicationActivationOptions, NSControlStateValueOn, NSEventTrackingRunLoopMode, NSGridView,
+    NSMenuDidBeginTrackingNotification, NSPopUpButton, NSProgressIndicator, NSRunningApplication,
+    NSScrollViewDidLiveScrollNotification, NSSystemColorsDidChangeNotification,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSRunLoop, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSIndexSet, NSNotFound, NSObject, NSObjectProtocol,
+    NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Memory promised in the README. Tests fail above these.
@@ -86,6 +90,17 @@ const MAX_READING_MB: f64 = 10.0;
 
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
+
+/// The last folder an update was downloaded to. macOS does not let anyone list them.
+pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Milliseconds an update stops for, before, halfway through and after taking the place of
+/// the installed app. Otherwise nobody could be quick enough to quit just then.
+static PAUSE: AtomicU32 = AtomicU32::new(0);
+
+pub fn pause_update() {
+    std::thread::sleep(std::time::Duration::from_millis(PAUSE.load(Relaxed).into()));
+}
 
 thread_local! {
     /// What the next processes that share something have to do.
@@ -194,9 +209,11 @@ pub fn run(mtm: MainThreadMarker) {
         menus(mtm);
         sharing(mtm, &board, &dir);
         replacing(&dir);
+        downloading(mtm, &dir);
         old_name(&dir);
         pictures(mtm, &board, &dir);
         pointing(mtm, &board);
+        previewing(mtm, &board);
         reading(mtm, &board);
         arranging(mtm, &board);
         selecting(mtm, &board);
@@ -206,10 +223,14 @@ pub fn run(mtm: MainThreadMarker) {
         naming(mtm, &board);
         choosing(mtm, &board, &dir);
         undoing(mtm, &board, &dir);
+        deleting(mtm, &board);
+        steering(mtm, &board);
         in_turn(mtm, &board);
         holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
+        contrasts(mtm, &board);
+        recoloring(mtm, &board);
         aligning(mtm, &board);
         grouping(mtm, &board, &dir);
         gliding(mtm, &board);
@@ -219,9 +240,11 @@ pub fn run(mtm: MainThreadMarker) {
         speaking(mtm, &board, &dir);
         exploring(mtm, &board);
         names(mtm);
+        settings_pages(mtm);
         if let Some(shots) = shots {
             screenshots(mtm, &board, &shots);
         }
+        giving_back(mtm);
         // The last one: it takes the history away.
         uninstalling(mtm, &board, &dir);
     }
@@ -325,7 +348,13 @@ pub fn press(mtm: MainThreadMarker, code: u16, chars: &str, flags: NSEventModifi
 }
 
 fn press_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
-    let event = key_event(&window, code, chars, flags);
+    let event = key_event(&window, code, chars, flags, false);
+    send(mtm, window, event);
+}
+
+/// The same key, still down.
+fn repeat_in(mtm: MainThreadMarker, window: Retained<NSWindow>, code: u16, chars: &str, flags: NSEventModifierFlags) {
+    let event = key_event(&window, code, chars, flags, true);
     send(mtm, window, event);
 }
 
@@ -338,10 +367,23 @@ fn keyboard(
     flags: NSEventModifierFlags,
     repeated: bool,
 ) {
+    keyboard_at(mtm, 0.0, kind, code, chars, flags, repeated);
+}
+
+/// The same, with the time when the key went down, in seconds since the Mac is on.
+fn keyboard_at(
+    mtm: MainThreadMarker,
+    time: f64,
+    kind: NSEventType,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) {
     let Some((window, _)) = app().with_panel(|p| p.windows()) else { return };
     let s = NSString::from_str(chars);
     let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        kind, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
+        kind, NSPoint::new(0.0, 0.0), flags, time, window.windowNumber(), None, &s, &s, repeated, code,
     );
     send(mtm, window, event);
 }
@@ -354,10 +396,16 @@ fn send(mtm: MainThreadMarker, window: Retained<NSWindow>, event: Option<Retaine
     spin(mtm, 0.02);
 }
 
-fn key_event(window: &NSWindow, code: u16, chars: &str, flags: NSEventModifierFlags) -> Option<Retained<NSEvent>> {
+fn key_event(
+    window: &NSWindow,
+    code: u16,
+    chars: &str,
+    flags: NSEventModifierFlags,
+    repeated: bool,
+) -> Option<Retained<NSEvent>> {
     let s = NSString::from_str(chars);
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, false, code,
+        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
     )
 }
 
@@ -619,7 +667,9 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CopylatchSlowApp"]
-    /// Hands over a password when asked, and only then says that it is one.
+    /// Hands over a password when asked, and only then says that it is one: with the
+    /// marker for a text, with the address of the page for HTML. Asked for an address, it
+    /// gives nothing. For RTF, another copy takes the place of its own.
     struct SlowApp;
 
     unsafe impl NSObjectProtocol for SlowApp {}
@@ -627,13 +677,24 @@ define_class!(
     unsafe impl NSPasteboardItemDataProvider for SlowApp {
         #[unsafe(method(pasteboard:item:provideDataForType:))]
         fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            let (marker, data) = match kind.to_string().as_str() {
+                uti::CHROMIUM_SOURCE => return,
+                uti::HTML => (uti::CHROMIUM_SOURCE, PASSWORD_PAGE),
+                _ => ("org.nspasteboard.ConcealedType", &b""[..]),
+            };
             item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
+            if kind.to_string() == uti::RTF {
+                return write_items(board.expect("a pasteboard"), &[&[(uti::TEXT, b"arrivata dopo")]]);
+            }
             if let Some(b) = board {
-                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.ConcealedType"));
+                b.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(marker));
             }
         }
     }
 );
+
+/// The window of an extension that keeps passwords, 1Password.
+const PASSWORD_PAGE: &[u8] = b"chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/popup/index.html";
 
 /// Copies made of several steps or several things.
 fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
@@ -660,15 +721,67 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // SAFETY: plain initializer.
     let slow: Retained<SlowApp> = unsafe { msg_send![SlowApp::alloc(mtm), init] };
-    let item = NSPasteboardItem::new();
-    let text = NSArray::from_retained_slice(&[NSString::from_str(uti::TEXT)]);
-    item.setDataProvider_forTypes(objc2::runtime::ProtocolObject::from_ref(&*slow), &text);
-    board.clearContents();
-    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
-    app().check_pasteboard(origin("Safari"));
+    let promise = |kinds: &[&str], given: Item| {
+        let item = NSPasteboardItem::new();
+        let kinds: Vec<_> = kinds.iter().map(|k| NSString::from_str(k)).collect();
+        item.setDataProvider_forTypes(
+            objc2::runtime::ProtocolObject::from_ref(&*slow),
+            &NSArray::from_retained_slice(&kinds),
+        );
+        for (kind, data) in given {
+            item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(kind));
+        }
+        board.clearContents();
+        board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+        app().check_pasteboard(origin("Safari"));
+    };
+    promise(&[uti::TEXT], &[]);
     let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
     check!("the slow app was asked", read.as_deref() == Some("hunter3"));
     check!("content found to be private while reading is not stored", titles("hunter3").is_empty());
+    promise(&[uti::HTML], &[]);
+    check!("nor is one whose page is found then to keep passwords", titles("hunter3").is_empty());
+    promise(&[uti::TEXT, uti::CHROMIUM_SOURCE], &[]);
+    let asked = crate::pasteboard::types(board).iter().any(|t| t == "org.nspasteboard.ConcealedType");
+    check!("with an address that never comes, the contents are not even asked for", !asked);
+
+    let before = titles("").len();
+    promise(&[uti::RTF], &[(uti::TEXT, b"arrivata prima")]);
+    check!("a copy replaced while it is read is thrown away", titles("").len() == before);
+    app().check_pasteboard(origin("Notes"));
+    check!("and the one that took its place is stored", titles("")[0] == "arrivata dopo");
+
+    let page = |url: &'static [u8]| (uti::CHROMIUM_SOURCE, url);
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"hunter4"), page(PASSWORD_PAGE)]]);
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"hunter4")], &[(uti::TEXT, b"hunter5"), page(PASSWORD_PAGE)]]);
+    check!("a password copied from an extension is not stored", titles("hunter").is_empty());
+    let other = page(b"chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html");
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b"da un'altra estensione"), other]]);
+    check!("what other extensions copy is", titles("estensione").len() == 1);
+
+    // Two pixels that macOS can read, but not in a format that is copied.
+    let mut bmp = b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bmp.resize(62, 0);
+    let before = titles("").len();
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp)]]);
+    check!("an image that is not what it says is not stored", titles("").len() == before);
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp), (uti::TEXT, b"https://example.com/finta")]]);
+    let id = newest().expect("a clip");
+    check!("and what comes with it is", titles("finta").len() == 1 && kinds(id) == [(0, uti::TEXT.to_string())]);
+    let good = painting(64, 64, 5, NSBitmapImageFileType::TIFF);
+    copy(mtm, board, "Preview", &[&[(uti::PNG, &bmp), (uti::TIFF, &good)]]);
+    let image = app().store().image(newest().expect("a clip")).expect("image");
+    check!("a good format next to a false one is used", image.is_some_and(|i| i.data.starts_with(b"\x89PNG")));
+    let huge = crate::images::huge_tiff();
+    copy(mtm, board, "Preview", &[&[(uti::TIFF, &huge)]]);
+    let id = newest().expect("a clip");
+    let same = app().store().image(id).expect("image").is_some_and(|r| r.uti == uti::TIFF && r.data == huge);
+    check!("a huge TIFF is kept as it is", same && app().store().thumbnail(id).expect("thumb").is_none());
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    check!("and has a preview without the picture", preview(mtm).is_some());
+    app().close_panel();
+    spin(mtm, 0.05);
 
     let [one, two] = [1, 2].map(|seed| painting(300, 200, seed, NSBitmapImageFileType::TIFF));
     copy(mtm, board, "Preview", &[&[(uti::TIFF, &one)], &[(uti::TIFF, &two)]]);
@@ -824,6 +937,9 @@ fn skipping(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("what programs do by themselves is not a copy", waiting());
     marked("org.nspasteboard.ConcealedType");
     check!("a password is", !waiting());
+    skip();
+    copy(mtm, board, "Chrome", &[&[(uti::TEXT, b""), (uti::CHROMIUM_SOURCE, PASSWORD_PAGE)]]);
+    check!("also one from an extension", !waiting());
     skip();
     text("Mail", "dalla posta");
     check!("and so is what an ignored app copies", !waiting() && titles("").len() == 2);
@@ -1527,6 +1643,8 @@ fn updates(mtm: MainThreadMarker, dir: &Path) {
     unsafe { std::env::set_var("COPYLATCH_FEED", "file:///nowhere.json") };
     u.check(true);
     check!("a failed check says so", wait(&|| !u.told.borrow().is_empty()) && window().is_none());
+    let expected = format!("{}\n{}", tr().cannot_look, tr().check_connection);
+    check!("and what to do, not what curl printed", *u.told.borrow() == expected);
     u.told.take();
     u.check(false);
     spin(mtm, 0.5);
@@ -1770,58 +1888,333 @@ fn share_menu(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!(format!("it leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
 }
 
-/// Swaps small made-up apps, signed on the spot.
-fn replacing(dir: &Path) {
-    let tool = |program: &str, args: &[&str]| {
-        std::process::Command::new(program).args(args).output().is_ok_and(|o| o.status.success())
-    };
-    let path = |p: &Path| p.to_string_lossy().into_owned();
-    let make = |at: &Path, id: &str, version: &str| {
-        let contents = at.join("Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
-        std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleIdentifier</key><string>{id}</string>
-            <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
-        );
-        std::fs::write(contents.join("Info.plist"), plist).expect("plist");
-        assert!(tool("/usr/bin/codesign", &["--force", "--sign", "-", &path(at)]), "signing");
-    };
-    let version_of = |at: &Path| {
-        let plist = std::fs::read_to_string(at.join("Contents/Info.plist")).unwrap_or_default();
-        plist.contains("<string>2.0.0</string>")
-    };
+fn tool(program: &str, args: &[&OsStr]) -> bool {
+    std::process::Command::new(program).args(args).output().is_ok_and(|o| o.status.success())
+}
 
+/// A small made-up app, signed on the spot.
+fn make_app(at: &Path, id: &str, version: &str) {
+    let contents = at.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).expect("bundle");
+    std::fs::copy("/usr/bin/true", contents.join("MacOS/Copylatch")).expect("program");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>Copylatch</string><key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleIdentifier</key><string>{id}</string>
+        <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#
+    );
+    std::fs::write(contents.join("Info.plist"), plist).expect("plist");
+    let sign = ["--force", "--sign", "-"].map(OsStr::new);
+    assert!(tool("/usr/bin/codesign", &[&sign[..], &[at.as_os_str()]].concat()), "signing");
+}
+
+fn zip_app(app: &Path, zip: &Path) {
+    let pack = ["-c", "-k", "--keepParent"].map(OsStr::new);
+    assert!(tool("/usr/bin/ditto", &[&pack[..], &[app.as_os_str(), zip.as_os_str()]].concat()), "zip");
+}
+
+/// Whether a made-up app is the new one, and whole.
+fn is_two(at: &Path) -> bool {
+    let plist = std::fs::read_to_string(at.join("Contents/Info.plist")).unwrap_or_default();
+    plist.contains("<string>2.0.0</string>") && at.join("Contents/MacOS/Copylatch").exists()
+}
+
+/// Swaps made-up apps.
+fn replacing(dir: &Path) {
     let root = dir.join("updates");
     let installed = root.join("Applications/Copylatch.app");
-    make(&installed, "test.copylatch", "1.0.0");
+    make_app(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
     let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
+    let begin = Cell::new(true);
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
         let source = root.join(name).join("Copylatch.app");
-        make(&source, id, version);
+        make_app(&source, id, version);
         if damage {
             std::fs::write(source.join("Contents/MacOS/Copylatch"), "something else").expect("damage");
         }
         let zip = root.join(format!("{name}.zip"));
-        assert!(tool("/usr/bin/ditto", &["-c", "-k", "--keepParent", &path(&source), &path(&zip)]), "zip");
+        zip_app(&source, &zip);
         let work = update::work_dir(&installed).expect("work folder");
-        let done = update::replace(&zip, &work, two, &place);
+        let done = update::replace(&zip, &work, two, &place, &|| begin.get());
         let _ = std::fs::remove_dir_all(&work);
         done
     };
-    let untouched = || installed.exists() && !version_of(&installed);
+    let untouched = || installed.exists() && !is_two(&installed);
     check!("someone else's app is refused", attempt("other", "test.other", "2.0.0", false).is_err() && untouched());
     check!("a damaged app is refused", attempt("damaged", "test.copylatch", "2.0.0", true).is_err() && untouched());
     check!(
         "an unexpected version is refused",
         attempt("old", "test.copylatch", "0.9.0", false).is_err() && untouched()
     );
+    begin.set(false);
+    check!("so is any, once cancelled", attempt("late", "test.copylatch", "2.0.0", false).is_err() && untouched());
+    begin.set(true);
     check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
-    check!("and is complete", version_of(&installed) && installed.join("Contents/MacOS/Copylatch").exists());
+    check!("and is complete", is_two(&installed));
+}
+
+/// A server on this Mac that answers once. It can then leave the line open, as a stalled
+/// one does, and says when the other side has hung up.
+fn serve(answer: Vec<u8>, stall: bool) -> (String, std::sync::mpsc::Receiver<()>) {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a server");
+    let url = format!("http://{}/Copylatch-2.0.0.zip", server.local_addr().expect("its address"));
+    let (send, gone) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut line, _)) = server.accept() else { return };
+        let (mut asked, mut some) = (Vec::new(), [0; 1024]);
+        while !asked.ends_with(b"\r\n\r\n") {
+            match line.read(&mut some) {
+                Ok(n) if n > 0 => asked.extend_from_slice(&some[..n]),
+                _ => return,
+            }
+        }
+        let _ = line.write_all(&answer);
+        while stall && line.read(&mut some).is_ok_and(|n| n > 0) {}
+        let _ = send.send(());
+    });
+    (url, gone)
+}
+
+/// What is written to the log meanwhile.
+fn logged(file: &Path, what: &dyn Fn()) -> String {
+    use std::os::fd::AsRawFd;
+    let to = std::fs::File::create(file).expect("a file");
+    // SAFETY: plain descriptors, and the standard error goes back to where it was.
+    unsafe {
+        let before = libc::dup(2);
+        libc::dup2(to.as_raw_fd(), 2);
+        what();
+        libc::dup2(before, 2);
+        libc::close(before);
+    }
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+/// Downloads made-up updates from this Mac, in all the ways it can end.
+fn downloading(mtm: MainThreadMarker, dir: &Path) {
+    use std::time::{Duration, Instant};
+    let root = dir.join("downloads");
+    let installed = root.join("Applications/Copylatch.app");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let zipped = |name: &str, id: &str| {
+        let (app, zip) = (root.join(name).join("Copylatch.app"), root.join(format!("{name}.zip")));
+        make_app(&app, id, "2.0.0");
+        zip_app(&app, &zip);
+        std::fs::read(zip).expect("zip")
+    };
+    let (good, other) = (zipped("good", "test.copylatch"), zipped("other", "test.other"));
+    let answer = |whole: &[u8], sent: usize| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", whole.len());
+        [head.as_bytes(), &whole[..sent]].concat()
+    };
+    // Large enough for `curl` to write what has come so far.
+    let large = format!("{} ", std::process::id()).repeat(50_000).into_bytes();
+    let half = || answer(&large, large.len() / 2);
+    let work = || WORK.lock().expect("a folder").clone();
+    let cleared = || work().is_some_and(|w| !w.exists());
+    let started = || work().is_some_and(|w| std::fs::metadata(w.join("update.zip")).is_ok_and(|m| m.len() > 0));
+
+    let u = app().updates();
+    let begin = |answer: Vec<u8>, stall: bool| {
+        let (url, gone) = serve(answer, stall);
+        let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place.clone()), true);
+        u.told.take();
+        WORK.lock().expect("a folder").take();
+        let window = u.window().expect("the update");
+        window.click(2);
+        (window, gone)
+    };
+    let waits = |what: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !what() && start.elapsed().as_secs() < 30 {
+            spin(mtm, 0.05);
+        }
+        what()
+    };
+    let untouched = || installed.exists() && !is_two(&installed);
+    let failures = [
+        ("a download cut short", half(), false, tr().check_connection),
+        ("a stalled download", half(), true, tr().check_connection),
+        ("a server that does not even answer", Vec::new(), true, tr().check_connection),
+        (
+            "a file that is not there",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+            false,
+            tr().bad_answer,
+        ),
+        ("an update signed by others", answer(&other, other.len()), false, tr().not_genuine),
+    ];
+    for (what, answer, stall, why) in failures {
+        let (window, _gone) = begin(answer, stall);
+        if stall {
+            let there = !window.cancel_button().isHiddenOrHasHiddenAncestor();
+            check!(format!("{what} can be cancelled"), there && window.cancel_button().isEnabled());
+        }
+        let start = Instant::now();
+        let said = waits(&|| !u.told.borrow().is_empty());
+        println!("     over after {:.1} s", start.elapsed().as_secs_f64());
+        check!(format!("{what} says why"), said && *u.told.borrow() == format!("{}\n{why}", tr().update_not_installed));
+        check!(format!("{what} leaves the app as it was"), untouched() && cleared());
+        let back = window.cancel_button().isHiddenOrHasHiddenAncestor() && u.window().is_some();
+        check!(format!("{what} can be tried again"), back);
+        window.click(1);
+        spin(mtm, 0.1);
+    }
+
+    let escape = |w: &NSWindow| {
+        let event = key_event(w, 53, "\u{1b}", NSEventModifierFlags::empty(), false);
+        event.is_some_and(|e| w.performKeyEquivalent(&e))
+    };
+    let quit = || {
+        // SAFETY: the method takes a notification, with no object, and returns nothing.
+        unsafe {
+            let news = NSNotification::notificationWithName_object(ns_string!("test"), None);
+            let _: () = msg_send![app(), leaving: &*news];
+        }
+    };
+    for how in ["Cancel", "the close button", "Escape", "Quit"] {
+        let (window, gone) = begin(half(), true);
+        check!(format!("{how}: half a file is there"), waits(&started));
+        if HIDDEN.with(Cell::get) {
+            println!("skip: hidden windows are below all others");
+        } else {
+            check!("a busy window does not stay above the others", window.window().level() == NSNormalWindowLevel);
+        }
+        if how == "Cancel" {
+            // SAFETY: a click with no sender is allowed.
+            unsafe { window.cancel_button().performClick(None) };
+        } else if how == "Escape" {
+            escape(&window.window());
+        } else if how == "Quit" {
+            quit();
+            u.close();
+        } else {
+            window.window().performClose(None);
+        }
+        check!(format!("{how} closes the window"), waits(&|| u.window().is_none()));
+        check!(format!("{how} ends the download"), gone.recv_timeout(Duration::from_secs(2)).is_ok());
+        // Right away: once the app has quit nobody deletes anything.
+        let clean = if how == "Quit" { cleared() } else { waits(&cleared) };
+        check!(format!("{how} leaves nothing behind"), clean && untouched());
+        spin(mtm, 0.3);
+        check!(format!("{how} is no error"), u.told.borrow().is_empty());
+    }
+
+    let (window, _gone) = begin(half(), true);
+    waits(&started);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { window.cancel_button().performClick(None) };
+    quit();
+    check!("quitting right after Cancel leaves nothing behind", cleared() && untouched());
+
+    PAUSE.store(600, Relaxed);
+    begin(answer(&good, good.len()), false);
+    let unpacked = || work().is_some_and(|w| w.join("new/Copylatch.app/Contents/Info.plist").exists());
+    check!("an update is unpacked", waits(&unpacked));
+    quit();
+    check!("quitting then leaves nothing behind", cleared() && untouched());
+    u.close();
+    spin(mtm, 0.1);
+
+    begin(answer(&good, good.len()), false);
+    check!("for a moment there is no app", waits(&|| !installed.exists()));
+    quit();
+    check!("quitting then waits for the new one", is_two(&installed));
+    u.close();
+    spin(mtm, 0.7);
+    PAUSE.store(0, Relaxed);
+    let _ = std::fs::remove_dir_all(work().expect("a folder"));
+
+    // Once the app has moved, a path that goes through it leads nowhere: neither the new
+    // one nor the old one can take its place.
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let (url, _gone) = serve(answer(&good, good.len()), false);
+    let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+    let lost = Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost.clone()), true);
+    u.told.take();
+    WORK.lock().expect("a folder").take();
+    u.window().expect("the update").click(2);
+    check!("an update that cannot be undone says so", waits(&|| !u.told.borrow().is_empty()) && !installed.exists());
+    let folder = work().expect("a folder");
+    let kept = folder.join("old.app");
+    check!("the only copy left is kept", kept.join("Contents/MacOS/Copylatch").exists() && !is_two(&kept));
+    check!("and the message says where", u.told.borrow().contains(&*folder.to_string_lossy()));
+    u.close();
+    spin(mtm, 0.1);
+    let _ = std::fs::remove_dir_all(folder);
+    make_app(&installed, "test.copylatch", "1.0.0");
+
+    // The same while quitting, when there is nobody to tell.
+    PAUSE.store(600, Relaxed);
+    let (url, _gone) = serve(answer(&good, good.len()), false);
+    let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.told.take();
+    u.window().expect("the update").click(2);
+    waits(&|| !installed.exists());
+    let log = logged(&root.join("log.txt"), &quit);
+    let folder = work().expect("a folder");
+    check!("quitting then keeps the only copy too", folder.join("old.app/Contents/Info.plist").exists());
+    check!("and the log says where", log.contains(&*folder.to_string_lossy()));
+    u.close();
+    spin(mtm, 0.1);
+    check!("without a message", u.told.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+    make_app(&installed, "test.copylatch", "1.0.0");
+
+    // One that was cancelled and hangs, and one that hangs too, but only once it has taken
+    // the place of the app.
+    PAUSE.store(9000, Relaxed);
+    begin(answer(&good, good.len()), false);
+    waits(&unpacked);
+    let hanging = work().expect("a folder");
+    check!("an update can be cancelled while it is unpacked", u.cancel());
+    u.close();
+    spin(mtm, 0.1);
+    PAUSE.store(600, Relaxed);
+    begin(answer(&good, good.len()), false);
+    waits(&|| !installed.exists());
+    PAUSE.store(9000, Relaxed);
+    let start = Instant::now();
+    quit();
+    let seconds = start.elapsed().as_secs_f64();
+    check!(format!("quitting does not wait for those that hang: {seconds:.1} s"), seconds < 5.6);
+    check!("but does for the one that replaces the app", is_two(&installed));
+    u.close();
+    PAUSE.store(0, Relaxed);
+    waits(&|| !hanging.exists());
+    let _ = std::fs::remove_dir_all(work().expect("a folder"));
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+
+    // A link to itself cannot be read, which does not mean that nothing is there.
+    let folder = root.join("unreadable");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::os::unix::fs::symlink("old.app", folder.join("old.app")).expect("a link");
+    update::clean_up(&folder);
+    check!("what cannot be read is not deleted", folder.exists());
+    let _ = std::fs::remove_file(folder.join("old.app"));
+    update::clean_up(&folder);
+    check!("what is not needed is", !folder.exists());
+
+    let (window, _gone) = begin(answer(&good, good.len()), false);
+    check!("after a cancelled one, an update can be installed", waits(&|| is_two(&installed)));
+    let cancel = window.cancel_button();
+    check!("once the app is replaced it is too late to cancel", waits(&|| !cancel.isEnabled()) && !u.cancel());
+    let close = window.window().standardWindowButton(NSWindowButton::CloseButton);
+    check!("or to close the window", close.is_some_and(|b| !b.isEnabled()) && u.window().is_some());
+    check!("no error either", u.told.borrow().is_empty());
+    u.close();
+    spin(mtm, 0.1);
+    // In the real app the next one deletes it.
+    std::fs::remove_dir_all(work().expect("a folder")).expect("the old version");
 }
 
 /// Settings go to a file and come back, as they would on another Mac.
@@ -1846,6 +2239,9 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
 
     app().apply(Settings::default());
     app().open_settings();
+    if let Some(p) = app().prefs() {
+        p.select_tab(0);
+    }
     let before = app().prefs().map(|p| p.window());
     let done = settings_file::read(&file).map(|p| settings_file::apply(&p));
     let here = Settings { skipped_version: String::new(), ..there };
@@ -1915,6 +2311,41 @@ fn shown(mtm: MainThreadMarker, alert: &NSAlert) -> Retained<NSWindow> {
     window
 }
 
+/// The keys that press its buttons, starting from the first.
+fn keys_of(alert: &NSAlert) -> Vec<String> {
+    alert.buttons().iter().map(|b| b.keyEquivalent().to_string()).collect()
+}
+
+/// How far to the right of the text of the question its check boxes begin.
+fn off_text(window: &NSWindow, question: &Question) -> f64 {
+    let left = |v: &NSView| v.convertRect_toView(v.alignmentRectForFrame(v.bounds()), None).origin.x;
+    let detail = question.alert.informativeText();
+    let texts = find::<NSTextField>(&window.contentView().expect("contents"));
+    let text = texts.iter().find(|t| t.stringValue().isEqualToString(&detail)).expect("the text of the question");
+    left(&question.history) - left(text)
+}
+
+/// Whoever was writing in another app goes on there after a question.
+fn giving_back(mtm: MainThreadMarker) {
+    if HIDDEN.with(Cell::get) {
+        println!("skip: hidden, this process never takes the keyboard from the app in use");
+        return;
+    }
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
+    let ours = std::process::id() as i32;
+    let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.finder"));
+    let finder = finder.firstObject().expect("Finder is open");
+    crate::share::give_back(mtm, Some(&finder));
+    // macOS says who is in front a little before the app itself knows, and an app that
+    // does not know has nothing to give back.
+    let active = || NSApplication::sharedApplication(mtm).isActive();
+    let behind = wait(mtm, &|| front().is_some_and(|f| f != ours) && !active());
+    let before = front();
+    let asked = crate::app::in_front_while(mtm, || wait(mtm, &|| front() == Some(ours) && active()));
+    check!("a question comes to the front", behind && asked);
+    check!("and then the app in use has the keyboard back", wait(mtm, &|| front() == before));
+}
+
 /// Removes a made-up app, with the temporary history of these tests.
 fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -1938,8 +2369,8 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     unsafe { question.settings.performClick(None) };
     let keep = question.keep();
     check!("unless the user keeps something", keep == Keep { settings: true, history: false });
-    let returns = |b: &Retained<NSButton>| b.keyEquivalent().to_string() == "\r";
-    check!("and Return does not answer", !question.alert.buttons().iter().any(|b| returns(&b)));
+    check!("and Return does not answer", keys_of(&question.alert) == ["", "\u{1b}"]);
+    check!("nor does it clear the history", keys_of(&crate::app::clear_question(mtm)) == ["", "\u{1b}"]);
 
     app().apply(Settings { max_mb: 250, ..Settings::default() });
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO")]]);
@@ -2344,6 +2775,209 @@ fn pointing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// How high the text of a view comes out, as its own layout has it.
+fn laid_out(view: &NSTextView) -> f64 {
+    let layout = view.textLayoutManager().expect("the layout of a text");
+    layout.ensureLayoutForRange(&layout.documentRange());
+    layout.usageBoundsForTextContainer().size.height
+}
+
+/// The corners of a view, and how thick its edge is.
+fn corners(view: &NSView) -> Option<(f64, f64)> {
+    view.displayIfNeeded();
+    let layer = view.layer()?;
+    // SAFETY: properties of CALayer, with their types.
+    unsafe {
+        let whole: bool = msg_send![&*layer, masksToBounds];
+        whole.then(|| (msg_send![&*layer, cornerRadius], msg_send![&*layer, borderWidth]))
+    }
+}
+
+/// The preview shows all of a clip, with its parts in line and at the same distance.
+fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const MESSAGE: &str = "Hi Marta, I moved the meeting to Thursday at ten. Please bring the signed copy with you. \
+                           Talk to you tomorrow, Anna";
+    const WORDS: [&str; 16] = [
+        "a",
+        "di",
+        "the",
+        "come",
+        "Anna",
+        "copia",
+        "firmata",
+        "meeting",
+        "Thursday",
+        "però",
+        "12:30",
+        "appuntamento",
+        "I",
+        "straightforward",
+        "e-mail,",
+        "casa.",
+    ];
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    // Texts whose words fall everywhere on the line, and what other alphabets and code do.
+    let mut seed = 7u32;
+    let mut random = |below: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % below
+    };
+    let mut texts: Vec<String> = (0..150)
+        .map(|i| (0..6 + i % 60).map(|_| WORDS[random(WORDS.len() as u32) as usize]).collect::<Vec<_>>().join(" "))
+        .collect();
+    texts.extend([
+        MESSAGE.into(),
+        "Ciao".into(),
+        String::new(),
+        "Una riga\n\n\ne un'altra".into(),
+        "fn main() {\n\tif true {\n\t\tprintln!(\"una riga di codice piuttosto lunga\");\n\t}\n}".into(),
+        "https://example.com/articles/2026/12/a-very-long-address-without-spaces?with=many&parts=of&every=kind".into(),
+        "~/Documents/Progetti/Una cartella/Relazione trimestrale definitiva (copia 2).pdf\n~/Desktop/foto.png".into(),
+        "来週の木曜日の会議は十時に変更しました。署名した書類を持ってきてください。よろしくお願いします。".into(),
+        "تم نقل الاجتماع إلى يوم الخميس في الساعة العاشرة، يرجى إحضار النسخة الموقعة معك".into(),
+        "Ci vediamo 🎉👩‍👩‍👧 alle dieci 🇮🇹 davanti alla stazione, porta 📎📎📎 e anche il caffè ☕️ per tutti".into(),
+        "l".repeat(3000),
+        "l ".repeat(3000),
+        "W".repeat(40),
+    ]);
+    let (mut cut, mut loose, mut tall, mut stuck) = (Vec::new(), 0, 0, 0);
+    for text_size in Look::TEXT_SIZES {
+        app().apply(Settings { look: Look { text_size, ..Look::default() }, ..usual.clone() });
+        for text in &texts {
+            autoreleasepool(|_| {
+                let (view, size) = crate::preview::text_view(mtm, text).expect("a text");
+                view.setFrameSize(size);
+                view.layoutSubtreeIfNeeded();
+                let needed = laid_out(&find::<NSTextView>(&view)[0]);
+                // A longer one scrolls.
+                if size.height < needed.min(crate::preview::MAX_CONTENT) {
+                    cut.push(format!("{text_size}%, {needed} in {}: {}", size.height, text::prefix(text, 60)));
+                }
+                loose += usize::from(size.height >= needed + 1.0);
+                let scrolls = view.downcast_ref::<NSScrollView>().is_some_and(|v| v.hasVerticalScroller());
+                let longer = needed > crate::preview::MAX_CONTENT;
+                tall += usize::from(longer);
+                stuck += usize::from(scrolls != longer);
+            });
+        }
+    }
+    check!(format!("{} of {} texts are cut", cut.len(), texts.len() * Look::TEXT_SIZES.len()), cut.is_empty());
+    cut.iter().take(5).for_each(|c| println!("     {c}"));
+    check!(format!("and {loose} have empty room under them"), loose == 0);
+    check!(format!("only the {tall} longer ones scroll, but for {stuck}"), tall > 0 && stuck == 0);
+
+    // In the panel.
+    app().store().clear().expect("cleared");
+    app().apply(usual.clone());
+    let page = || app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a page");
+    let show = |items: &[Item]| {
+        app().close_panel();
+        copy(mtm, board, "Notes", items);
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        preview(mtm).expect("the preview is open");
+        page()
+    };
+    let place = |view: &NSView| view.convertRect_toView(view.bounds(), None);
+    let side = show(&[&[(uti::TEXT, MESSAGE.as_bytes())]]);
+    let text = &find::<NSTextView>(&side)[0];
+    let room = place(&text.enclosingScrollView().expect("its room"));
+    check!("the end of a message is there", laid_out(text) <= room.size.height);
+    // SAFETY: a text view always has its container.
+    let padding = unsafe { text.textContainer() }.expect("a container").lineFragmentPadding();
+    let facts = find::<NSTextField>(&side);
+    let name = facts.iter().find(|f| f.stringValue().to_string() == tr().app).expect("the name of a fact");
+    // Labels keep two points free on each side.
+    check!("it begins over the facts", place(text).origin.x + padding == place(name).origin.x + 2.0);
+    let gap = |views: &[Retained<NSButton>]| place(&views[1]).origin.x - place(&views[0]).max().x;
+    check!("the buttons are as far apart as the filters", gap(&find::<NSButton>(&side)) == 6.0);
+
+    let white = drawing(1200, 800, NSBitmapImageFileType::PNG, || {
+        NSColor::whiteColor().set();
+        NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(1200.0, 800.0)));
+    });
+    let black = drawing(1200, 800, NSBitmapImageFileType::PNG, || {
+        NSColor::blackColor().set();
+        NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(1200.0, 800.0)));
+    });
+    for (theme, png, own) in [(Theme::Light, &white, [255; 3]), (Theme::Dark, &black, [0; 3])] {
+        app().apply(Settings { look: Look { theme, ..Look::default() }, ..usual.clone() });
+        let side = show(&[&[(uti::PNG, png)]]);
+        let picture = picture_of(&side);
+        let pixel = picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
+        check!(format!("a picture has round corners, {theme:?}"), corners(&picture) == Some((8.0, pixel)));
+        // SAFETY: the constant is AppKit's own.
+        let image = unsafe { NSAccessibilityImageRole };
+        check!("VoiceOver has its name, and knows what it is", {
+            picture.isAccessibilityElement()
+                && picture.accessibilityRole().is_some_and(|r| &*r == image)
+                && picture.accessibilityLabel().is_some_and(|l| !l.is_empty())
+        });
+        check!("and an edge that stands out from it", edge(&picture, own).is_some_and(|e| contrast(e, own) >= 1.2));
+    }
+    app().apply(usual);
+    // An eighth of the short side, as it is right now, up to 8 points.
+    let round = |picture: &NSView| {
+        let (size, pixel) = (picture.frame().size, picture.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width);
+        let radius = (size.width.min(size.height) / 8.0).min(8.0);
+        corners(picture).is_some_and(|c| (c.0 - radius).abs() < 0.01 && c.1 == pixel)
+    };
+    for (width, height, radius) in [(16, 16, 2.0), (1240, 60, 1.5)] {
+        let side = show(&[&[(uti::PNG, &painting(width, height, 1, NSBitmapImageFileType::PNG))]]);
+        let picture = picture_of(&side);
+        check!(format!("less round when it is small, {width} × {height}"), {
+            corners(&picture).is_some_and(|c| c.0 == radius) && round(&picture)
+        });
+    }
+    let before = picture_of(&page()).frame().size;
+    app().with_panel(|p| p.point_at(p.selected()));
+    resized(mtm, true).expect("it gets large");
+    let large = picture_of(&page());
+    check!("a strip gets rounder as it grows", large.frame().size.height > before.height && round(&large));
+
+    // From a large picture to another one of a very different shape.
+    let tall = painting(400, 2000, 2, NSBitmapImageFileType::PNG);
+    let wide = painting(2000, 400, 3, NSBitmapImageFileType::PNG);
+    show(&[&[(uti::PNG, &tall)]]);
+    show(&[&[(uti::PNG, &wide)]]);
+    app().with_panel(|p| p.point_at_row(2));
+    resized(mtm, true).expect("the tall one gets large");
+    app().with_panel(|p| p.point_at_row(1));
+    app().with_panel(|p| p.update_preview());
+    let moves = app().with_panel(|p| p.preview()).flatten().expect("the preview is open").halfway();
+    let picture = picture_of(&page());
+    let NSSize { width, height } = picture.frame().size;
+    check!(format!("halfway a picture is not stretched, {width:.0} × {height:.0}"), {
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        (moves || still) && (width / height - 5.0).abs() < 0.05
+    });
+    check!("and has the corners of that size", round(&picture));
+    resized(mtm, true).expect("the wide one is there");
+    let NSSize { width, height } = picture_of(&page()).frame().size;
+    check!(format!("then it is whole, {width} × {height}"), width.fract() == 0.0 && height == (width / 5.0).round());
+
+    // From the end of what is on show to the buttons.
+    app().with_panel(|p| p.extend(true));
+    app().with_panel(|p| p.update_preview());
+    let side = page();
+    let last = |side: &NSView| {
+        find::<NSTextField>(side).iter().map(|f| place(f).origin.y).fold(f64::INFINITY, f64::min)
+            - place(&find::<NSButton>(side)[0]).max().y
+    };
+    let several = last(&side);
+    let one = last(&show(&[&[(uti::TEXT, b"nota")]]));
+    check!(format!("the buttons are as close to several clips ({several}) as to one ({one})"), {
+        (several - one).abs() <= 2.0
+    });
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+fn picture_of(side: &NSView) -> Retained<Tile> {
+    find::<Tile>(side).pop().expect("a picture")
 }
 
 /// Where the panel is.
@@ -2855,8 +3489,35 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("writing goes on", !e.asks() && says(&e) == "Cara Anna!??");
     press_in(mtm, e.window(), 13, "w", command);
     check!("and so does command-W", asks(&e));
+    press_in(mtm, e.window(), 13, "w", command);
+    e.window().performClose(None);
+    check!("which is not an answer, and neither is the red button", asks(&e));
+    for (name, code, chars, flags) in
+        [("return", 36, "\r", none), ("escape", 53, "\u{1b}", none), ("command-delete", 51, "\u{7f}", command)]
+    {
+        repeat_in(mtm, e.window(), code, chars, flags);
+        check!(format!("nor is {name}, if it was already down"), asks(&e) && says(&e) == "Cara Anna!??");
+        if !e.window().isVisible() {
+            return;
+        }
+        e.window().performClose(None);
+    }
     press_in(mtm, e.window(), 36, "\r", none);
-    check!("return throws the changes away", closed(&e) && clip(all[0]).is_some_and(|c| c.title == "Cara Anna!"));
+    check!("return goes back to the text too", !e.asks() && e.window().isVisible() && says(&e) == "Cara Anna!??");
+    repeat_in(mtm, e.window(), 53, "\u{1b}", none);
+    check!("escape kept down does not ask again", !e.asks() && e.window().isVisible());
+    e.window().performClose(None);
+    let contents = e.window().contentView().expect("contents");
+    let button = |title: &str| {
+        let all = find::<NSButton>(&contents);
+        let b = all.into_iter().find(|b| b.title().to_string() == title).expect("a button");
+        (b.keyEquivalent().to_string(), b.convertRect_toView(b.bounds(), None).origin.x)
+    };
+    let (keep, discard) = (button(tr().keep_editing), button(tr().discard));
+    check!("keeping is the button in blue, on the right", keep.0 == "\r" && discard.0.is_empty() && keep.1 > discard.1);
+    press_in(mtm, e.window(), 51, "\u{7f}", command);
+    let same = clip(all[0]).is_some_and(|c| c.title == "Cara Anna!");
+    check!("command-delete throws the changes away", closed(&e) && same);
 
     let e = open(0);
     write(&e, "?");
@@ -2964,6 +3625,14 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     });
     press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
     check!("escape clears all of it", (typed(), count()) == (String::new(), Some(5)));
+    // From the calendar while a name is being written: the keyboard goes back to the search.
+    app().with_panel(|p| p.select_first());
+    press(mtm, 15, "r", NSEventModifierFlags::Command);
+    let naming = name_field().is_some();
+    choose(5);
+    let back = name_field().is_none() && search.currentEditor().is_some();
+    check!("also in place of a name, another day is there to type over", naming && back && caret() == (before, day));
+    press(mtm, 53, "\u{1b}", NSEventModifierFlags::empty());
     // The panel knows the order of day and month in the region of the Mac.
     app().with_panel(|p| p.type_text(&format!("date:{}", views::short_day(noon(60)))));
     check!("a date can be typed too", count() == Some(1));
@@ -3272,7 +3941,7 @@ fn naming(mtm: MainThreadMarker, board: &NSPasteboard) {
     compose("じゅうしょ");
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
     let left = |code, chars: &str| {
-        let event = key_event(&window, code, chars, none).expect("an event");
+        let event = key_event(&window, code, chars, none, false).expect("an event");
         app().with_panel(|p| p.key(&event)) == Some(false)
     };
     check!("while a word is composed, its keys go to the input method", {
@@ -3436,6 +4105,12 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
         side.is_some_and(|v| says(&v, what))
     };
+    let buttons = || {
+        app().with_panel(|p| p.update_preview());
+        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+        find::<NSButton>(&side)
+    };
+    let offered = || buttons().iter().map(|b| b.title().to_string()).collect::<Vec<_>>();
     let reopen = || {
         app().close_panel();
         spin(mtm, 0.05);
@@ -3474,9 +4149,8 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     );
     check!("the panel stays open", is_open());
     check!("the preview says how many they are", told(&(tr().selected)(3)) && told("ricco"));
-    check!("and offers no action for only one", {
-        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
-        find::<NSButton>(&side).iter().map(|b| b.title().to_string()).collect::<Vec<_>>() == [tr().pin, tr().one_by_one]
+    check!("and offers to copy them, but no action for only one", {
+        offered() == [tr().copy, tr().one_by_one, tr().pin]
     });
     click("ricco", command);
     check!("another click takes one away", chosen() == ["nota 2", "nota 3"] && numbered() == ["nota 2", "nota 3"]);
@@ -3522,9 +4196,71 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     click("nota 3", none);
     check!("a plain click uses that clip only", pasted() == "nota 3" && !is_open());
     reopen();
+    click("nota 4", command);
+    click("ricco", command);
+    click("nota 1", command);
+    click("ricco", none);
+    check!("on a chosen one it uses them all, in their order", pasted() == "nota 4\nricco\nnota 1" && !is_open());
+    reopen();
+    click("nota 2", command);
+    click("nota 1", command);
+    heard::listen(true);
+    let row =
+        clips(&page()).into_iter().find(|c| c.accessibilityLabel().is_some_and(|l| l.to_string().contains("nota 2")));
+    check!("and so does a press of VoiceOver", {
+        row.is_some_and(|r| r.accessibilityPerformPress()) && wait(mtm, &|| !is_open()) && pasted() == "nota 2\nnota 1"
+    });
+    heard::listen(false);
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    reopen();
+    click("nota 2", command);
+    click("nota 1", command);
+    let pastes = app().pastes();
+    check!("the preview offers to paste them", offered() == [tr().paste, tr().one_by_one, tr().pin]);
+    // SAFETY: what a click does, with no sender.
+    unsafe { buttons()[0].performClick(None) };
+    check!("and does it", pasted() == "nota 2\nnota 1" && !is_open() && app().pastes() == pastes + 1);
+    app().apply(Settings { paste_directly: false, ..app().settings() });
+
+    // With Shift, from the last chosen one to the one under the mouse.
+    reopen();
+    let list = titles("");
+    let first = |n: &[usize]| n.iter().map(|i| list[*i].trim_end().to_string()).collect::<Vec<_>>();
+    let click_nth = |n: usize, flags| click(&list[n], flags);
+    click_nth(1, command);
+    click_nth(4, shift);
+    let four = first(&[1, 2, 3, 4]);
+    check!("shift-click chooses all those in between", chosen() == four && numbered() == four && highlighted() == 4);
+    check!("and the panel stays open", is_open());
+    click_nth(4, shift);
+    check!("on the last one it changes nothing", chosen() == four && is_open());
+    click_nth(0, shift);
+    check!("upwards it passes over those chosen already", chosen() == first(&[1, 2, 3, 4, 0]) && is_open());
+    escape();
+    click_nth(5, command);
+    click_nth(3, shift);
+    check!("and the order is that of the way", chosen() == first(&[5, 4, 3]));
+    let all: Vec<_> = first(&[5, 4, 3]);
+    click_nth(4, none);
+    check!("a click then uses them all", pasted() == all.join("\n") && !is_open());
+    reopen();
     click("ricco", command);
     enter(none);
     check!("one alone keeps its format", offers(uti::HTML));
+
+    // Only where there is a format to remove.
+    for (paste_directly, plain) in [(true, tr().paste_plain), (false, tr().copy_plain)] {
+        app().apply(Settings { paste_directly, ..app().settings() });
+        reopen();
+        let has = |title: &str| {
+            let row = row_of(title).expect("a row");
+            let menu = app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+            [items(&menu).iter().any(|i| i.0 == plain), offered().iter().any(|b| b == plain)]
+        };
+        check!(format!("menu and preview offer \"{plain}\" for a text with a format"), has("ricco") == [true; 2]);
+        let without = ["nota 1", "https://example.com/pagina"].map(has);
+        check!("and not for one without, or for a link", without == [[false; 2]; 2]);
+    }
 
     // With the keyboard. The clips from the top, to compare with.
     reopen();
@@ -3652,6 +4388,12 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     enter(none);
     check!("texts and pictures do not go together", is_open() && board.changeCount() == changes);
     check!("and the preview says so", told(tr().not_together));
+    check!("with no button to try", offered() == [tr().one_by_one, tr().pin]);
+    let four = chosen();
+    click("altro", none);
+    check!("a click on one of them does nothing either", {
+        is_open() && board.changeCount() == changes && chosen() == four
+    });
     let menu = app().with_panel(|p| p.menu_of_chosen());
     check!("the menu does not offer it", same(menu, &[tr().one_by_one, tr().pin, &(tr().delete_clips)(4)]));
     let row = row_of("altro").expect("a row");
@@ -3676,6 +4418,20 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     [0, 1, 2].iter().for_each(|_| down(shift));
     enter(none);
     check!("a text without a plain one gets it", pasted() == "solo HTML\nsolo RTF\naltro");
+    reopen();
+    // Whether the menu and the preview of a row offer it, for a clip with a format.
+    let plain = |row: isize| {
+        let menu = app().with_panel(|p| p.clip_menu(row)).expect("the panel is open");
+        let id = app().with_panel(|p| p.selected()).flatten().expect("a clip");
+        let in_menu = menu.itemArray().iter().any(|i| i.title().to_string() == tr().copy_plain);
+        let formatted = app().store().is_formatted(id).expect("an answer");
+        (formatted, in_menu, offered().iter().any(|b| b == tr().copy_plain))
+    };
+    check!("alone, one with only HTML is not offered as plain text", plain(1) == (true, false, false));
+    check!("one with only RTF is, because macOS adds the text", plain(2) == (true, true, true));
+    enter(shift);
+    check!("and has no format then", pasted() == "solo RTF" && !offers(uti::RTF));
+    app().close_panel();
     app().apply(Settings::default());
 }
 
@@ -4000,7 +4756,7 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     down(none);
     delete();
     let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
-    let event = key_event(&window, 6, "z", command).expect("an event");
+    let event = key_event(&window, 6, "z", command, false).expect("an event");
     check!("the Edit menu does not get there first", window.performKeyEquivalent(&event) && shown().len() == 4);
 
     // The same after an app is ignored, with the key and with the button.
@@ -4160,6 +4916,547 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("a changed text is not lost with its clip", there("uno, cambiato") && on_disk().len() == 4);
     close();
     app().delete(&app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect::<Vec<_>>());
+    app().apply(Settings::default());
+}
+
+/// ⌫ alone deletes clips too, but never while it may still be about the search.
+fn deleting(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const BACK: u16 = 51;
+    const FORWARD: u16 = 117;
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let shift = NSEventModifierFlags::Shift;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let field = || {
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        find::<NSSearchField>(&page).remove(0)
+    };
+    let typed = || field().stringValue().to_string();
+    let writing = || field().currentEditor().expect("the search has the keyboard");
+    let write = |s: &str| {
+        let range = NSRange::new(NSNotFound as usize, 0);
+        // SAFETY: a method of every text view. No range means where the caret is.
+        let _: () = unsafe { msg_send![&*writing(), insertText: &*NSString::from_str(s), replacementRange: range] };
+        spin(mtm, 0.03);
+    };
+    let chosen = || app().with_panel(|p| p.chosen()).unwrap_or_default();
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    let point = |row: isize| _ = app().with_panel(|p| p.point_at_row(row));
+    let down = |flags| press(mtm, 125, "\u{F701}", flags);
+    let undo = || press(mtm, 6, "z", command);
+    // The time is that of the event: the tests need not wait.
+    let clock = Cell::new(0.0);
+    let hit = |code: u16, flags: NSEventModifierFlags, after: f64, repeated: bool| {
+        clock.set(clock.get() + after);
+        let s = NSString::from_str(if code == BACK { "\u{7f}" } else { "\u{F728}" });
+        // As a real keyboard does.
+        let flags = if code == FORWARD { flags | NSEventModifierFlags::Function } else { flags };
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, flags, clock.get(), window.windowNumber(), None, &s, &s, repeated, code,
+        );
+        send(mtm, window, event);
+    };
+    // Long after anything else, and one right after the other.
+    let delete = |code| hit(code, none, 10.0, false);
+    let tap = |code| hit(code, none, 0.2, false);
+    let keep = |code| (0..5).for_each(|_| hit(code, none, 0.05, true));
+    let all = ["uno", "due", "tre", "quattro"];
+    let start = || {
+        app().close_panel();
+        spin(mtm, 0.02);
+        app().store().clear().expect("cleared");
+        app().apply(Settings::default());
+        all.iter().rev().for_each(|s| text(s));
+        app().open_panel(false);
+        spin(mtm, 0.05);
+        clock.set(NSProcessInfo::processInfo().systemUptime());
+    };
+
+    for (key, code) in [("delete", BACK), ("forward delete", FORWARD)] {
+        // What it deletes, and how it comes back.
+        start();
+        delete(code);
+        check!(format!("{key} with nothing selected deletes nothing"), titles("") == all && selected().is_none());
+        point(2);
+        delete(code);
+        check!(format!("{key} deletes the clip under the mouse"), titles("") == ["uno", "tre", "quattro"]);
+        check!("and the footer says it", { app().with_panel(|p| p.notice_button()).flatten().is_some() && is("tre") });
+        keep(code);
+        check!(format!("{key} kept down deletes one"), {
+            titles("").len() == 3 && app().with_panel(|p| p.notice_button()).flatten().is_some()
+        });
+        tap(code);
+        check!("pressed again, it deletes the next one", titles("") == ["uno", "quattro"] && is("quattro"));
+        undo();
+        check!("command-Z brings back the last one", titles("") == ["uno", "tre", "quattro"] && is("tre"));
+        undo();
+        check!("and then the first", titles("") == all && is("due"));
+        app().with_panel(|p| p.select_first());
+        down(none);
+        delete(code);
+        check!(format!("{key} deletes the clip chosen with the arrows"), titles("") == ["uno", "tre", "quattro"]);
+        undo();
+        app().with_panel(|p| p.select_first());
+        down(shift);
+        delete(code);
+        check!(format!("{key} deletes several clips"), titles("") == ["tre", "quattro"] && chosen().is_empty());
+        keep(code);
+        check!("also when kept down, the button to undo stays", {
+            app().with_panel(|p| p.notice_button()).flatten().is_some()
+        });
+        tap(code);
+        check!("and then nothing else", titles("") == ["tre", "quattro"]);
+        undo();
+        check!("they come back together", titles("") == all && chosen().len() == 2);
+
+        // With a text it is about the text, wherever the mouse is.
+        start();
+        write("tre");
+        if code == FORWARD {
+            writing().setSelectedRange(NSRange::new(0, 0));
+        }
+        let left = if code == BACK { ["tr", "t", ""] } else { ["re", "e", ""] };
+        for left in left {
+            point(1);
+            tap(code);
+            check!(format!("{key} edits the search: “{left}”"), typed() == left && titles("") == all);
+        }
+        check!("once it is empty nothing is selected", selected().is_none());
+        // The mouse is bumped, and the row under it is selected.
+        point(1);
+        check!("the mouse selects a clip", is("uno"));
+        (0..6).for_each(|_| tap(code));
+        check!(format!("{key} pressed many times to empty the search deletes no clip"), titles("") == all);
+        delete(code);
+        check!("but it does after a pause", titles("") == all[1..]);
+        undo();
+
+        // The same with one long press, also when the first repeat takes its time.
+        write("t");
+        if code == FORWARD {
+            writing().setSelectedRange(NSRange::new(0, 0));
+        }
+        delete(code);
+        check!("one press empties a short search", typed().is_empty());
+        point(1);
+        hit(code, none, 2.0, true);
+        keep(code);
+        check!(format!("{key} kept down to empty the search deletes no clip"), titles("") == all && is("uno"));
+        tap(code);
+        check!("nor does letting go and pressing again", titles("") == all);
+
+        // Whatever emptied the search, the taps that were meant for it may still come.
+        let escape = || press(mtm, 53, "\u{1b}", none);
+        // As the clear button and Cut do, without the pasteboard.
+        let cut = || {
+            writing().setSelectedRange(NSRange::new(0, 3));
+            write("");
+        };
+        // The clip that comes back is not among the results, so the search goes away.
+        let bring_back = || {
+            point(1);
+            press(mtm, 51, "\u{7f}", command);
+            app().with_panel(|p| p.set_filter(2));
+            undo();
+        };
+        for (how, empty) in [("escape", &escape as &dyn Fn()), ("cutting", &cut), ("undoing", &bring_back)] {
+            start();
+            write("tre");
+            empty();
+            check!(format!("{how} empties the search"), typed().is_empty() && titles("") == all);
+            point(1);
+            // One pressed before, that arrives late, does not make the pause shorter.
+            hit(code, none, -0.8, false);
+            hit(code, none, 0.9, false);
+            (0..6).for_each(|_| tap(code));
+            keep(code);
+            check!(format!("{key} right after {how} deletes no clip"), titles("") == all && is("uno"));
+            delete(code);
+            check!("but it does after a pause", titles("") == all[1..]);
+        }
+
+        // While an input method is composing, the key is its own.
+        start();
+        let (nowhere, caret) = (NSRange::new(NSNotFound as usize, 0), NSRange::new(1, 0));
+        // SAFETY: a method of every text view.
+        let _: () = unsafe {
+            msg_send![&*writing(), setMarkedText: ns_string!("か"), selectedRange: caret, replacementRange: nowhere]
+        };
+        point(1);
+        delete(code);
+        check!(format!("{key} leaves clips alone while composing"), titles("") == all);
+        app().with_panel(|p| p.type_text(""));
+        point(1);
+        tap(code);
+        check!("also right after", titles("") == all);
+
+        // While a name is being written, too.
+        start();
+        point(1);
+        press(mtm, 15, "r", command);
+        check!("a name is being written", name_field().is_some());
+        (0..3).for_each(|_| delete(code));
+        check!(format!("{key} in an empty name deletes no clip"), titles("").len() == 4 && name_field().is_some());
+        press(mtm, 53, "\u{1b}", none);
+
+        // Other modifiers make it another key, unless they are down for the shortcut.
+        let control = NSEventModifierFlags::Control;
+        for flags in [shift, control, NSEventModifierFlags::Option] {
+            point(2);
+            hit(code, flags, 10.0, false);
+        }
+        check!(format!("{key} with other modifiers deletes no clip"), titles("") == all);
+        app().close_panel();
+        app().open_panel(false);
+        for held in [command | shift, control | NSEventModifierFlags::Option] {
+            app().with_panel(|p| p.hold(8, held));
+            point(1);
+            hit(code, held, 10.0, false);
+            check!(format!("{key} works with the shortcut still down"), titles("") == all[1..]);
+            app().with_panel(|p| p.modifiers(none));
+            undo();
+        }
+    }
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
+/// A wheel that turns by this many points, as macOS tells it to a view.
+fn wheel(points: i32) -> Retained<NSEvent> {
+    #[repr(C)]
+    struct CgEvent([u8; 0]);
+    // SAFETY: how CoreGraphics names what a CGEventRef points to.
+    unsafe impl RefEncode for CgEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateScrollWheelEvent2(
+            source: *mut c_void,
+            units: u32,
+            wheels: u32,
+            first: i32,
+            second: i32,
+            third: i32,
+        ) -> *mut CgEvent;
+        fn CFRelease(object: *mut c_void);
+    }
+    // SAFETY: the event is only made, never posted, and released once.
+    unsafe {
+        let event = CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 0, 1, points, 0, 0);
+        let made: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), eventWithCGEvent: event];
+        CFRelease(event.cast());
+        made.expect("an event")
+    }
+}
+
+/// The mouse and the arrows on the same list: neither takes the selection from the other.
+fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
+    const DOWN: (u16, &str) = (125, "\u{F701}");
+    const UP: (u16, &str) = (126, "\u{F700}");
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten()?;
+        Some(app().store().clip(id).expect("clip").expect("exists").title)
+    };
+    let is = |title: &str| selected().as_deref() == Some(title);
+    let clock = || NSProcessInfo::processInfo().systemUptime();
+    let press = |mtm, code, chars: &str, flags| {
+        keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, flags, false);
+    };
+    let key = |(code, chars): (u16, &str)| press(mtm, code, chars, none);
+    let repeat = |(code, chars): (u16, &str), times: usize| {
+        (0..times).for_each(|_| keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, none, true));
+    };
+    // The middle of a row, that far from the left of the list.
+    let on_row = |row: isize, x: f64| {
+        let (list, window) = (list(), app().with_panel(|p| p.windows().0).expect("the panel is open"));
+        let at = NSPoint::new(x, list.rectOfRow(row).mid().y);
+        window.convertPointToScreen(list.convertPoint_toView(at, None))
+    };
+    let mouse = |at: NSPoint| _ = app().with_panel(|p| p.move_mouse(at));
+    let by = |at: NSPoint, x: f64, y: f64| NSPoint::new(at.x + x, at.y + y);
+    let part = |a: NSPoint, b: NSPoint, way: f64| NSPoint::new(a.x + (b.x - a.x) * way, a.y + (b.y - a.y) * way);
+    // Goes there a few points at a time, and says which clips were selected on the way.
+    let glide = |from: NSPoint, to: NSPoint| {
+        let steps = ((to.x - from.x).hypot(to.y - from.y) / 7.0).ceil() as usize;
+        let mut seen: Vec<String> = Vec::new();
+        for step in 0..=steps {
+            mouse(part(from, to, step as f64 / steps as f64));
+            seen.extend(selected());
+        }
+        seen.dedup();
+        seen
+    };
+    let roll = |points: f64| {
+        let (list, scroll) = (list(), list().enclosingScrollView().expect("a scroll view"));
+        let clip = scroll.contentView();
+        clip.scrollToPoint(NSPoint::new(0.0, list.visibleRect().origin.y + points));
+        scroll.reflectScrolledClipView(&clip);
+        // SAFETY: the constant is AppKit's own. This is how it says that the user did it.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSScrollViewDidLiveScrollNotification, Some(&scroll));
+        }
+    };
+    let shown = || app().with_panel(|p| p.preview()).flatten().and_then(|p| p.clip());
+    let id = || app().with_panel(|p| p.selected()).flatten();
+    let top = || press(mtm, UP.0, UP.1, command);
+    // Longer than anything here waits for.
+    let pause = || spin(mtm, 0.4);
+    let start = |spot: u32| {
+        app().close_panel();
+        let panel = Arrangement { spot: Some((spot, 100_000)), ..Arrangement::default() };
+        app().apply(Settings { panel, ..Settings::default() });
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+
+    app().close_panel();
+    app().store().clear().expect("cleared");
+    // Row 0 is the title, and row n is clip n.
+    (1..=30).rev().for_each(|i| copy(mtm, board, "Notes", &[&[(uti::TEXT, format!("nota {i}").as_bytes())]]));
+
+    // A bump.
+    start(50_000);
+    let rest = on_row(5, 100.0);
+    mouse(rest);
+    check!("coming from afar, the mouse selects", is("nota 5"));
+    top();
+    key(DOWN);
+    mouse(by(rest, 1.0, 0.0));
+    mouse(by(rest, 3.0, 4.0));
+    check!("after a key, a bump of the mouse selects nothing", is("nota 2"));
+    mouse(by(rest, 4.0, 4.0));
+    check!("after more than five points the mouse counts", is("nota 5"));
+    let edge = by(on_row(5, 100.0), 0.0, -list().rectOfRow(5).size.height / 2.0);
+    mouse(by(edge, 0.0, 1.0));
+    mouse(by(edge, 0.0, -1.0));
+    check!("and from there every point does", is("nota 6"));
+    key(UP);
+    mouse(by(edge, 0.0, 2.0));
+    check!("until the next key", is("nota 5"));
+    press(mtm, 35, "p", command);
+    press(mtm, 35, "p", command);
+    mouse(by(edge, 0.0, -2.0));
+    check!("whatever it does", is("nota 5"));
+
+    // The end of the list.
+    start(50_000);
+    repeat(DOWN, 1);
+    check!("an arrow that repeats enters the list", is("nota 1"));
+    repeat(DOWN, 33);
+    check!("held down, it stops at the end", is("nota 30"));
+    key(DOWN);
+    check!("a new press starts again from the top", is("nota 1"));
+    repeat(UP, 2);
+    check!("held up, it stops at the top", is("nota 1"));
+    key(UP);
+    check!("a new press goes to the end", is("nota 30"));
+    let control = NSEventModifierFlags::Control;
+    keyboard(mtm, NSEventType::KeyDown, 45, "n", control, true);
+    check!("control-N held down stops too", is("nota 30"));
+    press(mtm, 45, "n", control);
+    check!("and starts again when pressed", is("nota 1"));
+
+    // When the preview follows.
+    start(50_000);
+    let since = std::time::Instant::now();
+    key(DOWN);
+    check!("the first preview waits", shown().is_none() || since.elapsed().as_secs_f64() > 0.12);
+    preview(mtm);
+    let quick = |go: &dyn Fn()| {
+        go();
+        let before = std::time::Instant::now();
+        spin(mtm, 0.03);
+        (id().is_some() && shown() == id(), before.elapsed().as_secs_f64() < 0.1)
+    };
+    check!("with one open, an arrow changes it at once", quick(&|| key(DOWN)).0);
+    let waits = |(shown, soon): (bool, bool)| !shown || !soon;
+    check!("not one that repeats", waits(quick(&|| repeat(DOWN, 1))));
+    pause();
+    check!("until it rests", shown() == id());
+    check!(
+        "nor the mouse",
+        waits(quick(&|| {
+            mouse(on_row(7, 100.0));
+            mouse(on_row(8, 100.0));
+        }))
+    );
+    pause();
+    check!("until it rests too", is("nota 8") && shown() == id());
+
+    // On the way to the preview.
+    for (spot, side, x) in [(50_000, "right", 130.0), (950_000, "left", 270.0)] {
+        start(spot);
+        mouse(on_row(7, x));
+        mouse(on_row(8, x));
+        let window = preview(mtm).expect("the preview is open");
+        let right = beside(window, frame()) && window.min().x > frame().min().x;
+        check!(format!("the preview is on the {side}"), right == (side == "right"));
+        // One of its buttons, near the bottom.
+        let button =
+            NSPoint::new(if right { window.min().x + 60.0 } else { window.max().x - 60.0 }, window.min().y + 22.0);
+        let from = on_row(8, x);
+        let far = NSPoint::new(if right { window.max().x - 30.0 } else { window.min().x + 30.0 }, button.y);
+        check!("on the way to its farthest button the clip stays", glide(from, far) == ["nota 8"]);
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        check!("and to the nearest", glide(from, button) == ["nota 8"]);
+        pause();
+        check!("and also there", is("nota 8") && shown() == id());
+
+        // Back, and stopping halfway.
+        mouse(on_row(8, x));
+        check!("coming back selects as always", is("nota 8"));
+        // On the same way, but only as far as two rows above.
+        let near = part(from, button, (on_row(6, x).y - from.y) / (button.y - from.y));
+        check!("over two other clips", glide(from, near) == ["nota 8"]);
+        // Before it is selected: on a slow Mac it would be told too late.
+        let landing = clock();
+        check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
+        press(mtm, 51, "\u{7f}", none);
+        press(mtm, 51, "\u{7f}", command);
+        check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
+        pause();
+        for (flags, late) in [(none, 0.1), (command, -0.3)] {
+            keyboard_at(mtm, landing + late, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
+        }
+        check!("not even with a key pressed then and heard later", titles("").len() == 30 && is("nota 6"));
+        press(mtm, 51, "\u{7f}", none);
+        check!("only after", titles("").len() == 29);
+        press(mtm, 6, "z", command);
+
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        app().with_panel(|p| p.click(6, command));
+        check!("a click means the clip under the mouse, and only that", {
+            is("nota 6") && app().with_panel(|p| p.chosen().len()) == Some(1)
+        });
+        press(mtm, 53, "\u{1b}", none);
+        // The click is heard when the mouse is already somewhere else.
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        app().with_panel(|p| p.mouse_is_at(part(from, button, (on_row(5, x).y - from.y) / (button.y - from.y))));
+        app().with_panel(|p| p.click(6, command));
+        check!("it is about where it was, not where the mouse is now", {
+            is("nota 6") && app().with_panel(|p| p.chosen().len()) == Some(1)
+        });
+        press(mtm, 51, "\u{7f}", command);
+        check!("and what was clicked can be deleted at once", titles("").len() == 29);
+        press(mtm, 6, "z", command);
+
+        // Any other direction.
+        mouse(on_row(7, x));
+        mouse(on_row(8, x));
+        preview(mtm);
+        check!("straight up, every clip is selected", glide(from, on_row(5, x)).len() == 4);
+        mouse(on_row(8, x));
+        let away = on_row(6, if right { 20.0 } else { 380.0 });
+        check!("and away from the preview", glide(on_row(8, x), away).len() == 3);
+
+        // The mouse stood still at the edge of the row, and then went to the preview.
+        let edge = by(on_row(8, x), 0.0, list().rectOfRow(8).size.height / 2.0);
+        mouse(on_row(7, x));
+        mouse(by(edge, 0.0, -3.0));
+        preview(mtm);
+        pause();
+        mouse(by(edge, if right { 6.0 } else { -6.0 }, 2.0));
+        check!("after a pause, only the new direction counts", is("nota 8"));
+        pause();
+
+        // A key comes first.
+        mouse(on_row(8, x));
+        glide(from, near);
+        key(DOWN);
+        pause();
+        check!("a key wins over a mouse that has stopped", is("nota 9"));
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        glide(from, near);
+        roll(20.0);
+        check!("and the wheel does not wait", selected().is_some() && !is("nota 8"));
+
+        // A flick, an arrow while the list still goes, and then to the preview.
+        start(spot);
+        mouse(on_row(7, x));
+        mouse(from);
+        preview(mtm);
+        roll(6.0);
+        key(DOWN);
+        let kept = selected();
+        let flick = std::time::Instant::now();
+        mouse(part(from, button, 0.05));
+        roll(6.0);
+        glide(part(from, button, 0.05), near);
+        roll(6.0);
+        let in_time = flick.elapsed().as_secs_f64() < 0.12;
+        check!("a list that goes by itself does not stop who goes to the preview", !in_time || selected() == kept);
+    }
+
+    // The wheel.
+    start(50_000);
+    let under = || {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let at = list().convertPoint_fromView(window.convertPointFromScreen(rest), None);
+        format!("nota {}", list().rowAtPoint(at))
+    };
+    mouse(rest);
+    top();
+    roll(2.0);
+    roll(-2.0);
+    check!("a wheel that is only brushed selects nothing", is("nota 1"));
+    roll(60.0);
+    check!("the wheel selects what comes under the mouse", is(&under()) && !is("nota 1"));
+    roll(120.0);
+    check!("and goes on", is(&under()));
+    press(mtm, 51, "\u{7f}", none);
+    press(mtm, 51, "\u{7f}", command);
+    check!("a clip that has just come there is not deleted", titles("").len() == 30);
+    roll(120.0);
+    check!("the same turn does not take the selection back from a key", !is(&under()));
+    pause();
+    roll(60.0);
+    check!("a new one does", is(&under()));
+    pause();
+    press(mtm, 51, "\u{7f}", none);
+    check!("after a while it is deleted", titles("").len() == 29);
+    press(mtm, 6, "z", command);
+
+    pause();
+    app().with_panel(|p| p.select_first());
+    repeat(DOWN, 20);
+    check!("a list scrolled by the arrows means nothing", is("nota 21") && under() != "nota 5");
+    pause();
+    roll(2.0);
+    check!("nor do the points it went by count for the wheel", is("nota 21"));
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift);
+    pause();
+    roll(-200.0);
+    check!("the wheel leaves several clips alone", app().with_panel(|p| p.chosen().len()) == Some(2));
+    press(mtm, 53, "\u{1b}", none);
+
+    // As macOS tells it, and not as we do.
+    start(50_000);
+    mouse(rest);
+    top();
+    list().enclosingScrollView().expect("a scroll view").scrollWheel(&wheel(-150));
+    check!("a real turn of the wheel does it too", { wait(mtm, &|| under() != "nota 5" && is(&under())) });
+    app().close_panel();
+    spin(mtm, 0.05);
+    app().store().clear().expect("cleared");
     app().apply(Settings::default());
 }
 
@@ -4623,6 +5920,19 @@ fn parts(color: &NSColor) -> Option<[i32; 3]> {
     Some([c.redComponent(), c.greenComponent(), c.blueComponent()].map(|n| (n * 255.0).round() as i32))
 }
 
+/// What `read` gives with the colors of the app as it looks now, light or dark.
+fn as_drawn<T: Default>(mtm: MainThreadMarker, read: impl Fn() -> T) -> T {
+    let out = RefCell::new(T::default());
+    let block = StackBlock::new(|| *out.borrow_mut() = read());
+    NSApplication::sharedApplication(mtm).effectiveAppearance().performAsCurrentDrawingAppearance(&block);
+    out.into_inner()
+}
+
+/// The color of the selection, as the app looks now.
+fn selection(mtm: MainThreadMarker, tint: Tint) -> Option<[i32; 3]> {
+    as_drawn(mtm, || parts(&views::color(tint)))
+}
+
 /// The same color, but for what is lost from one color space to another.
 fn alike(a: Option<[i32; 3]>, b: Option<[i32; 3]>) -> bool {
     a.zip(b).is_some_and(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 6))
@@ -4685,25 +5995,26 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     prefs.select_tab(1);
     wait(mtm, &fits);
     let before = window.frame().size.height;
-    let mac = parts(&views::color(Tint::Mac));
+    let mac = selection(mtm, Tint::Mac);
     check!("a sample shows the color of the Mac", shows(&prefs.sample(), mac));
     prefs.choose_look(2, 7, 2, 4);
     let look = Look { theme: Theme::Dark, tint: Tint::Green, lines: 3, text_size: 150 };
     check!("the look is chosen in the settings", app().look() == look);
     check!("which become dark at once", is_dark(&window));
-    let green = parts(&views::color(Tint::Green));
+    let green = selection(mtm, Tint::Green);
     check!("with a sample in the new color", shows(&prefs.sample(), green) && !alike(mac, green));
     check!("and room for it", wait(mtm, &fits) && window.frame().size.height > before);
     window.close();
     let (panel, side, page) = open();
     check!("the panel and its preview are dark too", is_dark(&panel) && side.is_some_and(|w| is_dark(&w)));
     check!("the selected clip has that color", shows(&page, green));
-    let groups = page.subviews();
-    let mut buttons = groups.iter().flat_map(|v| v.subviews()).filter_map(|v| v.downcast::<NSButton>().ok());
-    let all = buttons.find(|b| b.title().to_string() == tr().all).expect("the filters");
-    check!("and so does the filter", alike(painted(&all), green));
+    let filters = filters(&page);
+    let gray = painted(&filters[0]).is_some_and(|c| c[0] == c[1] && c[1] == c[2]);
+    check!("the filter that hides nothing has no color", gray);
     app().with_panel(|p| p.set_filter(1));
-    check!("until another one is chosen", !alike(painted(&all), green));
+    check!("the others have the one of the selection", alike(painted(&filters[1]), green));
+    app().with_panel(|p| p.set_filter(2));
+    check!("until another one is chosen", !alike(painted(&filters[1]), green));
     app().close_panel();
 
     let mut wrong = Vec::new();
@@ -4740,6 +6051,274 @@ fn looks(mtm: MainThreadMarker, board: &NSPasteboard) {
     }
     let undone = app().look() == Look::default() && NSApplication::sharedApplication(mtm).appearance().is_none();
     check!("all of it can be undone", undone);
+}
+
+/// The accent colors one can choose in macOS, in light and in dark.
+const ACCENTS: [(&str, [u32; 2]); 8] = [
+    ("blue", [0x00_7A_FF; 2]),
+    ("purple", [0x95_3D_96, 0xA5_50_A7]),
+    ("pink", [0xF7_4F_9E; 2]),
+    ("red", [0xE0_38_3E, 0xFF_52_57]),
+    ("orange", [0xF7_82_1B; 2]),
+    ("yellow", [0xFF_C7_26; 2]),
+    ("green", [0x62_BA_46; 2]),
+    ("graphite", [0x98_98_98, 0x8C_8C_8C]),
+];
+
+thread_local! {
+    static ACCENT: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
+}
+
+/// Answers for the accent color of the Mac, which is not ours to change. Gives back the
+/// answer it replaces.
+fn answer_accent(answer: Imp) -> Imp {
+    let asked = NSColor::class().class_method(sel!(controlAccentColor)).expect("a method");
+    // SAFETY: every answer passed here takes nothing and returns an autoreleased color.
+    unsafe { asked.set_implementation(answer) }
+}
+
+fn accent(colors: [u32; 2]) -> Imp {
+    extern "C-unwind" fn answer(_: &AnyObject, _: Sel) -> *mut NSColor {
+        let now = NSAppearance::currentDrawingAppearance().name().to_string();
+        let rgb = ACCENT.get()[usize::from(now.contains("Dark"))];
+        let [r, g, b] = [rgb >> 16, rgb >> 8, rgb].map(|c| f64::from(c & 0xFF) / 255.0);
+        Retained::autorelease_ptr(NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0))
+    }
+    ACCENT.set(colors);
+    // SAFETY: `Imp` stands for a function of any type.
+    answer_accent(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> *mut NSColor, Imp>(answer) })
+}
+
+/// The filters of the panel, from the left.
+fn filters(page: &NSView) -> Vec<Retained<NSButton>> {
+    let radio = |b: &NSButton| {
+        // SAFETY: the constant is AppKit's own.
+        b.accessibilityRole().is_some_and(|r| *r == *unsafe { NSAccessibilityRadioButtonRole })
+    };
+    find::<NSButton>(page).into_iter().filter(|b| radio(b)).collect()
+}
+
+/// The color a view is filled with, which may let through part of what is behind it.
+fn behind(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    let color: Option<&_> = unsafe { msg_send![&*view.layer()?, backgroundColor] };
+    blend(&*NSColor::colorWithCGColor(color?)?, over)
+}
+
+/// What a button is filled with, and what is drawn on it.
+fn colors_of(mtm: MainThreadMarker, b: &NSButton, glass: [i32; 3]) -> (Option<[i32; 3]>, Option<[i32; 3]>) {
+    let back = behind(b, glass);
+    (back, b.contentTintColor().and_then(|c| as_drawn(mtm, || blend(&c, back.unwrap_or(glass)))))
+}
+
+/// The panel is open while the Mac goes from light to dark, or its settings change.
+fn recoloring(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let ns = NSApplication::sharedApplication(mtm);
+    let turn_to = |look: &str| {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        spin(mtm, 0.1);
+    };
+    let real = (accent(ACCENTS[5].1), increase_contrast(true));
+    let (light, dark) = ([0xEA; 3], [0x2C; 3]);
+    turn_to("NSAppearanceNameAqua");
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let page = window.contentView().expect("contents");
+    wait(mtm, &|| clips(&page).len() == 2);
+    let caret = window.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).map(|t| t.insertionPointColor());
+    let caret = caret.and_then(|c| as_drawn(mtm, || parts(&c)));
+    check!("the caret is gold too, with the yellow of the Mac", alike(caret, selection(mtm, Tint::Mac)));
+
+    let filters = filters(&page);
+    let stand_out = |(back, text): (Option<_>, Option<_>), glass| {
+        let enough = |a: Option<_>, b: Option<_>, least| a.zip(b).is_some_and(|(a, b)| contrast(a, b) >= least);
+        enough(back, Some(glass), 3.0) && enough(text, back, 4.5)
+    };
+    let edge_of = |glass| edge(&filters[0], glass).is_some_and(|e| contrast(e, glass) > 7.0);
+    let reads =
+        |i: usize, glass| stand_out(colors_of(mtm, &filters[i], glass), glass) && edge_width(&filters[i]) == 1.0;
+    check!("the filter that hides nothing can be read in light", reads(0, light) && edge_of(light));
+    turn_to("NSAppearanceNameDarkAqua");
+    check!("and once the panel is dark", reads(0, dark) && edge_of(dark));
+    turn_to("NSAppearanceNameAqua");
+    check!("and light again", reads(0, light) && edge_of(light));
+    app().with_panel(|p| p.set_filter(1));
+    app().with_panel(|p| p.select_first());
+    turn_to("NSAppearanceNameDarkAqua");
+    let row =
+        || clips(&page).iter().find(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized).and_then(|c| painted(c));
+    let yellow = selection(mtm, Tint::Mac);
+    check!("another filter changes with the selected clip", {
+        reads(1, dark) && wait(mtm, &|| alike(row(), yellow)) && alike(painted(&filters[1]), yellow)
+    });
+
+    accent(ACCENTS[3].1);
+    // SAFETY: the constants are AppKit's own, and nothing goes with the notification.
+    unsafe {
+        NSNotificationCenter::defaultCenter().postNotificationName_object(NSSystemColorsDidChangeNotification, None)
+    };
+    let red = selection(mtm, Tint::Mac);
+    check!("a new accent color shows at once", {
+        !alike(red, yellow) && wait(mtm, &|| alike(row(), red)) && alike(painted(&filters[1]), red) && reads(1, dark)
+    });
+
+    let small = || {
+        let clip = clips(&page).into_iter().find(|c| c.backgroundStyle() != NSBackgroundStyle::Emphasized);
+        let text = clip.and_then(|c| find::<NSTextField>(&c)[1].textColor());
+        text.and_then(|c| as_drawn(mtm, || blend(&c, dark))).map_or(0.0, |c| contrast(c, dark))
+    };
+    let rest = |i: usize| app().with_panel(|p| look(&p.footer_buttons()[i]).1);
+    let strong = (small(), edge_width(&filters[1]), rest(0));
+    increase_contrast(false);
+    // SAFETY: as above.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .postNotificationName_object(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None);
+    }
+    spin(mtm, 0.1);
+    let usual = (small(), edge_width(&filters[1]), rest(0));
+    check!("and so does the end of Increase Contrast", {
+        strong.0 > 7.0
+            && usual.0 < 7.0
+            && (strong.1, usual.1) == (1.0, 0.0)
+            && (strong.2, usual.2) == (Some(100), Some(85))
+    });
+    app().close_panel();
+    answer_accent(real.0);
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
+    ns.setAppearance(None);
+    app().apply(Settings::default());
+}
+
+/// How wide the edge of a view is.
+fn edge_width(view: &NSView) -> f64 {
+    view.displayIfNeeded();
+    // SAFETY: a property of CALayer, with its type.
+    view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
+}
+
+/// The filters, and what is written small or on a color, can be read with every accent
+/// color, in light and dark, with and without Increase Contrast.
+fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    ["nota uno", "nota due", "nota tre"]
+        .iter()
+        .for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let usual = Settings { position: PanelPosition::Center, ..Settings::default() };
+    let real = (accent(ACCENTS[0].1), increase_contrast(false));
+    let mac = ACCENTS.iter().map(|(name, colors)| (format!("{name} of the Mac"), Tint::Mac, *colors));
+    let own = Tint::ALL.into_iter().filter(|t| *t != Tint::Mac).map(|t| (format!("{t:?}"), t, ACCENTS[0].1));
+    let mut wrong = Vec::new();
+    let mut looks = 0;
+    for ((name, tint, colors), theme, more) in mac
+        .chain(own)
+        .flat_map(|c| [Theme::Light, Theme::Dark].map(|t| (c.clone(), t)))
+        .flat_map(|(c, t)| [false, true].map(|more| (c.clone(), t, more)))
+    {
+        accent(colors);
+        increase_contrast(more);
+        app().apply(Settings { look: Look { theme, tint, ..Look::default() }, ..usual.clone() });
+        app().open_panel(false);
+        app().with_panel(|p| p.select_first());
+        let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+        let is_selected = |c: &Retained<ClipCell>| c.backgroundStyle() == NSBackgroundStyle::Emphasized;
+        wait(mtm, &|| clips(&page).iter().filter(|c| is_selected(c)).count() == 1);
+        looks += 1;
+        let mut need = |what: &str, a: Option<[i32; 3]>, b: Option<[i32; 3]>, least: f64| {
+            let found = a.zip(b).map_or(0.0, |(a, b)| contrast(a, b));
+            if found < least {
+                wrong.push(format!("{what}, {name}, {theme:?}, more contrast: {more}: {found:.2}"));
+            }
+        };
+        // The glass over the picture of the desktop that GitHub has.
+        let glass = if theme == Theme::Light { [0xEA; 3] } else { [0x2C; 3] };
+        let write = |l: &NSTextField, over: [i32; 3]| as_drawn(mtm, || blend(&*l.textColor()?, over));
+        let (selected, others): (Vec<_>, Vec<_>) = clips(&page).into_iter().partition(is_selected);
+        let row = painted(&selected[0]);
+        need("the selected row", row, Some(glass), 3.0);
+        for l in find::<NSTextField>(&selected[0]) {
+            need("a text on the selected row", write(&l, row.unwrap_or(glass)), row, 4.5);
+        }
+        // The title of the section, and what is small in the other rows.
+        let title = find::<NSTableCellView>(&page).into_iter().find(|c| c.downcast_ref::<ClipCell>().is_none());
+        let titles = title.iter().flat_map(|c| find::<NSTextField>(c));
+        for l in titles.chain(others.iter().flat_map(|c| find::<NSTextField>(c).split_off(1))) {
+            need("a small text", write(&l, glass), Some(glass), if more { 7.0 } else { 4.5 });
+        }
+        let looks_on = |b: &NSButton| colors_of(mtm, b, glass);
+        // The button of a pause that goes on, and one next to it.
+        pause(true);
+        let buttons = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        for (b, what) in [(&buttons[1], "the pause"), (&buttons[0], "the gear")] {
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} at rest"), icon, back, 3.0);
+            point(b, true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} under the mouse"), icon, back, 3.0);
+            b.highlight(true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} pressed"), icon, back, 3.0);
+            b.highlight(false);
+            point(b, false);
+        }
+        pause(false);
+        let filters = filters(&page);
+        let (back, text) = looks_on(&filters[0]);
+        need("the filter that hides nothing", back, Some(glass), if more { 3.0 } else { 1.5 });
+        need("its name", text, back, 4.5);
+        let row_edge = |c: &ClipCell| c.subviews().firstObject().map_or(0.0, |e| edge_width(&e));
+        let edges = [row_edge(&selected[0]), edge_width(&filters[0]), row_edge(&others[0]), edge_width(&filters[1])];
+        app().with_panel(|p| p.set_filter(1));
+        let (back, text) = looks_on(&filters[1]);
+        need("another filter", back, Some(glass), 3.0);
+        need("its name", text, back, 4.5);
+        // How a title comes out over a word that was found, in the rows not selected.
+        app().with_panel(|p| p.type_text("nota"));
+        let found = || clips(&page).iter().find(|c| !is_selected(c)).and_then(|c| marks(c).pop());
+        wait(mtm, &|| found().is_some_and(|m| behind(&m, glass).is_some()));
+        let mark = found().and_then(|m| behind(&m, glass));
+        let title = match (more, theme == Theme::Light) {
+            (true, light) => [if light { 0 } else { 255 }; 3],
+            (false, true) => [0x47; 3],
+            (false, false) => [0xE9; 3],
+        };
+        need("a word that was found", Some(title), mark, 4.5);
+        need("its mark", mark, Some(glass), if more { 1.8 } else { 1.35 });
+        if !alike(back, row) || filters.iter().any(|b| b.frame().size.height != 22.0) {
+            wrong.push(format!("a filter of another color or height, {name}, {theme:?}"));
+        }
+        let wanted = if more { [1.0, 1.0, 0.0, 0.0] } else { [0.0; 4] };
+        if edges != wanted || edge_width(&filters[1]) != wanted[0] || edge_width(&filters[0]) != 0.0 {
+            wrong.push(format!("edges, {name}, {theme:?}, more contrast: {more}: {edges:?}"));
+        }
+        app().close_panel();
+    }
+    check!(format!("everything can be read in {looks} looks"), looks == 64 && wrong.is_empty());
+    wrong.iter().for_each(|w| println!("     {w}"));
+
+    let texts = |on: bool| {
+        increase_contrast(on);
+        app().open_panel(false);
+        let buttons = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        let rest = look(&buttons[0]);
+        point(&buttons[0], true);
+        let lit = look(&buttons[0]);
+        point(&buttons[0], false);
+        app().close_panel();
+        (rest, lit)
+    };
+    let (usual_buttons, stronger) = (texts(false), texts(true));
+    check!("with Increase Contrast the buttons are opaque", usual_buttons.0.1 < 100 && stronger.0.1 == 100);
+    check!("and light up more", stronger.1.0 > usual_buttons.1.0);
+    answer_accent(real.0);
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
+    app().apply(Settings::default());
 }
 
 // MARK: Rows
@@ -4917,6 +6496,12 @@ fn selected_along(window: &Retained<NSWindow>, x: f64, dir: &Path) -> Vec<f64> {
     parts
 }
 
+/// What is pinned stays when the history is cleared, also for the checks that follow.
+fn unpin_all() {
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    rows.iter().filter(|r| r.pinned).for_each(|r| app().toggle_pin(&[r.id]));
+}
+
 /// What is together in the list looks so: the clips of a section, those chosen one after
 /// the other, and what goes on beyond the edges.
 fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
@@ -4997,6 +6582,27 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("and one alone is round again", are(&[row]));
     app().close_panel();
 
+    let real = increase_contrast(true);
+    app().open_panel(false);
+    app().with_panel(|p| p.point_at_row(2));
+    [3, 4].iter().for_each(|r| _ = click(*r));
+    spin(mtm, 0.2);
+    // How far the edge of a row goes beyond it, above and below, where the row cuts it.
+    let beyond = |row: isize| {
+        let cell = list().viewAtColumn_row_makeIfNecessary(0, row, false)?;
+        let (all, edge) = (cell.bounds(), cell.subviews().firstObject()?);
+        let shown = !edge.isHidden() && border(&edge) == 1.0 && cell.clipsToBounds();
+        shown.then(|| (edge.frame().max().y - all.max().y, all.origin.y - edge.frame().origin.y))
+    };
+    let around = [1, 2, 3, 4].map(beyond);
+    let one = around == [None, Some((0.0, 14.0)), Some((14.0, 14.0)), Some((14.0, 0.0))];
+    check!("with Increase Contrast a block has one edge around it", one);
+    if !one {
+        println!("     {around:?}");
+    }
+    app().close_panel();
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
+
     // One pixel, as wide as the panel, where the list ends. At the top and at the bottom.
     let edges = || {
         let (all, list) = (page().bounds(), scroll().frame());
@@ -5055,7 +6661,8 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().with_panel(|p| p.step(3));
     check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
     app().close_panel();
-    answer_reduce_motion(real);
+    unpin_all();
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     app().apply(Settings::default());
 }
 
@@ -5094,7 +6701,9 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     let top = || scroll()[0].contentView().bounds().origin.y;
     let scroll_to = |y: f64| {
         let clip = scroll()[0].contentView();
-        clip.scrollToPoint(NSPoint::new(0.0, y));
+        // Never past the end, where nobody can scroll.
+        let most = list().frame().size.height - clip.bounds().size.height;
+        clip.scrollToPoint(NSPoint::new(0.0, y.min(most)));
         scroll()[0].reflectScrolledClipView(&clip);
     };
     let moving = || row_views().iter().filter_map(|r| glide(r)).collect::<Vec<_>>();
@@ -5440,6 +7049,34 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     pin();
     check!("nor does one of two, when the other is pinned already", !glides() && titles("")[1] == "nota 23");
 
+    // With Increase Contrast, a block that loses the clip in the middle and gets it back.
+    let less = increase_contrast(true);
+    start(8);
+    [2, 3, 4].iter().for_each(|r| _ = app().with_panel(|p| p.click(*r, command)));
+    let middle = app().with_panel(|p| p.chosen()[1]).expect("three clips");
+    // The rows that have an edge, and how far it goes on above and below them.
+    let edges = || {
+        let edge = |row: isize| {
+            let cell = list().viewAtColumn_row_makeIfNecessary(0, row, false)?;
+            let (all, edge) = (cell.bounds(), cell.subviews().firstObject()?);
+            let beyond = (edge.frame().max().y - all.max().y, all.origin.y - edge.frame().origin.y);
+            (is_clip(row) && !edge.isHidden()).then_some((row, beyond))
+        };
+        (0..list().numberOfRows()).filter_map(edge).collect::<Vec<_>>()
+    };
+    let block = [(2, (0.0, 14.0)), (3, (14.0, 14.0)), (4, (14.0, 0.0))];
+    check!("three chosen clips have one edge", wait(mtm, &|| edges() == block));
+    // The rows show in which order they were chosen, so `all_right` is not for them.
+    let moves_to = |wanted: &[(isize, (f64, f64))]| {
+        app().toggle_pin(&[middle]);
+        glides() && wait(mtm, &|| !glides()) && edges() == wanted
+    };
+    let apart = [(1, (0.0, 0.0)), (4, (0.0, 14.0)), (5, (14.0, 0.0))];
+    check!("without the one in the middle the edge closes around the others", moves_to(&apart));
+    check!("and it opens again when that one comes back", moves_to(&block));
+    app().close_panel();
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), less);
+
     // Few clips: the list has nowhere to scroll.
     start(3);
     app().with_panel(|p| p.point_at_row(2));
@@ -5508,7 +7145,7 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     text("sesto");
     check!("and so are the rows", still && !glides() && all_right() && ends());
     app().close_panel();
-    answer_reduce_motion(real);
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     MOTION.set(false);
     app().apply(Settings::default());
 }
@@ -5543,14 +7180,18 @@ fn swatches(view: &NSView) -> Vec<Retained<Tile>> {
     find::<Tile>(view).into_iter().filter(|s| !s.isHiddenOrHasHiddenAncestor()).collect()
 }
 
+/// A color that may let through part of the one behind it.
+fn blend(color: &NSColor, over: [i32; 3]) -> Option<[i32; 3]> {
+    let (own, part) = (parts(color)?, color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?.alphaComponent());
+    Some([0, 1, 2].map(|i| (f64::from(own[i]) * part + f64::from(over[i]) * (1.0 - part)).round() as i32))
+}
+
 /// The edge of a view, as opaque as it is over a color.
 fn edge(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
     view.displayIfNeeded();
     // SAFETY: a property of CALayer, with its type.
     let color: Option<&_> = unsafe { msg_send![&*view.layer()?, borderColor] };
-    let color = NSColor::colorWithCGColor(color?)?;
-    let (own, part) = (parts(&color)?, color.alphaComponent());
-    Some([0, 1, 2].map(|i| (f64::from(own[i]) * part + f64::from(over[i]) * (1.0 - part)).round() as i32))
+    blend(&*NSColor::colorWithCGColor(color?)?, over)
 }
 
 /// How much two colors stand out from each other, from 1 to 21, as WCAG counts it.
@@ -5648,7 +7289,7 @@ fn colors(mtm: MainThreadMarker, board: &NSPasteboard) {
         for tint in Tint::ALL {
             app().store().clear().expect("cleared");
             app().apply(Settings { look: Look { theme, tint, ..Look::default() }, ..usual.clone() });
-            let same = parts(&views::color(tint)).expect("a color");
+            let same = selection(mtm, tint).expect("a color");
             text(&format!("#{:02X}{:02X}{:02X}", same[0], same[1], same[2]));
             suspects.iter().for_each(|s| text(s));
             let page = open();
@@ -5782,7 +7423,7 @@ fn marking(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().open_panel(false);
         app().with_panel(|p| p.type_text("nota"));
         let selected = Some(if tint == Tint::Yellow { [255; 3] } else { [0; 3] });
-        let others = parts(&views::color(tint));
+        let others = selection(mtm, tint);
         let are = |colors: [_; 2]| {
             let same = |(c, color): (&Retained<ClipCell>, _)| marks(c).iter().all(|m| alike(painted(m), color));
             wait(mtm, &|| shown().iter().zip(colors).all(same))
@@ -5832,13 +7473,13 @@ fn fading(b: &NSView) -> bool {
 
 /// Answers for the setting of macOS, which is the same for the whole Mac and not
 /// ours to change. Gives back the answer it replaces.
-fn answer_reduce_motion(answer: Imp) -> Imp {
-    let asked = NSWorkspace::class().instance_method(sel!(accessibilityDisplayShouldReduceMotion)).expect("a method");
+fn answer_setting(setting: Sel, answer: Imp) -> Imp {
+    let asked = NSWorkspace::class().instance_method(setting).expect("a method");
     // SAFETY: every answer passed here takes nothing and returns a boolean.
     unsafe { asked.set_implementation(answer) }
 }
 
-fn reduce_motion(on: bool) -> Imp {
+fn turn(setting: Sel, on: bool) -> Imp {
     extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
         Bool::YES
     }
@@ -5847,7 +7488,17 @@ fn reduce_motion(on: bool) -> Imp {
     }
     let answer: extern "C-unwind" fn(&AnyObject, Sel) -> Bool = if on { yes } else { no };
     // SAFETY: `Imp` stands for a function of any type.
-    answer_reduce_motion(unsafe { std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer) })
+    answer_setting(setting, unsafe {
+        std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(answer)
+    })
+}
+
+fn reduce_motion(on: bool) -> Imp {
+    turn(sel!(accessibilityDisplayShouldReduceMotion), on)
+}
+
+fn increase_contrast(on: bool) -> Imp {
+    turn(sel!(accessibilityDisplayShouldIncreaseContrast), on)
 }
 
 fn buttons(mtm: MainThreadMarker) {
@@ -5925,7 +7576,7 @@ fn buttons(mtm: MainThreadMarker) {
     check!("the reset button goes away unlit", reset.isHidden() && look(reset) == rest);
     app().close_panel();
     app().apply(Settings::default());
-    answer_reduce_motion(real);
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
 }
 
 // MARK: VoiceOver
@@ -6204,7 +7855,7 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
         offered(ids[2]) == [tr().copy, tr().unpin, tr().rename, tr().save_image, tr().share, &never, tr().delete]
     });
     check!("and so does a link", {
-        let all = [tr().copy, tr().copy_plain, tr().edit, tr().pin, tr().rename, tr().open_page, tr().share];
+        let all = [tr().copy, tr().edit, tr().pin, tr().rename, tr().open_page, tr().share];
         offered(ids[1]) == [&all[..], &[&never, tr().delete]].concat()
     });
     let run = |id: i64, name: &str| {
@@ -6391,6 +8042,171 @@ fn names(mtm: MainThreadMarker) {
     heard::listen(false);
     app().updates().close();
     spin(mtm, 0.1);
+    app().apply(Settings::default());
+}
+
+// MARK: Settings
+
+/// The rows of the page on show: where the name ends, and where the control begins
+/// and ends, from the left edge of the window. The page about the app has none.
+fn columns(window: &NSWindow) -> Vec<[f64; 3]> {
+    let page = window.contentView().expect("contents");
+    page.layoutSubtreeIfNeeded();
+    let Some(grid) = find::<NSGridView>(&page).pop() else { return Vec::new() };
+    let sides = |column, row| {
+        let v = grid.cellAtColumnIndex_rowIndex(column, row).contentView().expect("a control");
+        // Without the margins macOS keeps around a control.
+        let f = grid.convertRect_toView(v.alignmentRectForFrame(v.frame()), None);
+        [f.origin.x, f.origin.x + f.size.width]
+    };
+    (0..grid.numberOfRows()).map(|row| [sides(0, row)[1], sides(1, row)[0], sides(1, row)[1]]).collect()
+}
+
+fn border(view: &NSView) -> f64 {
+    // SAFETY: a property of CALayer, with its type.
+    view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
+}
+
+fn settings_pages(mtm: MainThreadMarker) {
+    let gone = "com.example.gone";
+    let mut ignored = Settings::default().ignored_apps;
+    ignored.push(gone.into());
+    app().apply(Settings { ignored_apps: ignored.clone(), ..Settings::default() });
+    app().open_settings();
+    let prefs = app().prefs().expect("the settings are open");
+    let window = prefs.window();
+    let page = || prefs.window().contentView().expect("contents");
+
+    let groups: [(&str, &[f64]); 5] = [
+        (tr().general, &[0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 12.0, 0.0, 0.0]),
+        (tr().appearance, &[0.0, 0.0, 12.0, 0.0]),
+        (tr().history, &[0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 0.0, 12.0, 0.0]),
+        (tr().privacy, &[0.0, 0.0, 0.0]),
+        (tr().about, &[]),
+    ];
+    let (mut titled, mut level, mut grouped) = (true, true, true);
+    for (tab, (name, group)) in groups.into_iter().enumerate() {
+        prefs.select_tab(tab as isize);
+        spin(mtm, 0.4);
+        titled &= window.title().to_string() == name;
+        let widths: Vec<f64> = find::<NSPopUpButton>(&page())
+            .iter()
+            .filter(|m| m.accessibilityLabel().is_none_or(|l| l.to_string() != tr().play_sound))
+            .map(|m| m.alignmentRectForFrame(m.frame()).size.width)
+            .collect();
+        level &= widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5);
+        let above: Vec<f64> = find::<NSGridView>(&page())
+            .iter()
+            .flat_map(|g| (0..g.numberOfRows()).map(|r| g.rowAtIndex(r).topPadding()).collect::<Vec<_>>())
+            .collect();
+        grouped &= above == group;
+    }
+    check!("the window has the name of its page", titled);
+    check!("the menus of a page are all as wide", level);
+    check!("the settings are in groups", grouped);
+
+    prefs.select_tab(0);
+    spin(mtm, 0.4);
+    heard::listen(true);
+    let keys = system::describe(app().settings().hotkey);
+    let button = find::<NSButton>(&page()).into_iter().find(|b| b.title().to_string() == keys).expect("the shortcut");
+    let wide = button.frame().size.width;
+    let shows = |s: &str| button.title().to_string() == s;
+    check!("the shortcut looks like a field", border(&button) == 1.0);
+    // SAFETY: a click with no sender is allowed.
+    unsafe { button.performClick(None) };
+    check!("which shows that it is waiting", border(&button) == 2.0 && heard::take() == [tr().press_keys]);
+    for (what, flags) in [("a letter", NSEventModifierFlags::empty()), ("⇧ alone", NSEventModifierFlags::Shift)] {
+        press_in(mtm, window.clone(), 3, "f", flags);
+        let told = shows(tr().needs_modifier) && heard::take() == [tr().needs_modifier];
+        check!(format!("{what} is refused, and it says why"), told);
+        check!("while it still waits", border(&button) == 2.0 && button.frame().size.width == wide);
+    }
+    press_in(mtm, window.clone(), 53, "\u{1b}", NSEventModifierFlags::empty());
+    check!("Escape leaves the shortcut as it was", shows(&keys) && border(&button) == 1.0);
+    heard::listen(false);
+
+    prefs.select_tab(3);
+    spin(mtm, 0.4);
+    let table = find::<NSTableView>(&page()).pop().expect("the ignored apps");
+    let remove = find::<NSButton>(&page()).into_iter().find(|b| b.title().to_string() == tr().remove).expect("Remove");
+    let mut named = true;
+    for (row, id) in ignored.iter().enumerate() {
+        let cell = table.viewAtColumn_row_makeIfNecessary(0, row as isize, true).expect("a row");
+        let installed = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id));
+        let expected = match id.as_str() {
+            _ if installed.is_some() => None,
+            "com.1password.1password" => Some("1Password"),
+            "com.agilebits.onepassword7" => Some("1Password 7"),
+            "com.bitwarden.desktop" => Some("Bitwarden"),
+            "org.keepassxc.keepassxc" => Some("KeePassXC"),
+            other => Some(other),
+        };
+        named &= expected.is_none_or(|name| says(&cell, name));
+        named &= !find::<NSImageView>(&cell).is_empty() && cell.toolTip().is_some_and(|t| t.to_string() == *id);
+    }
+    check!("the ignored apps have a name and an icon", named);
+    // The name shares its line with the first app, and does not stand above it.
+    let line = |v: &NSView, s: &str| {
+        let label = find::<NSTextField>(v).into_iter().find(|l| s.is_empty() || l.stringValue().to_string() == s);
+        let label = label.expect("a text");
+        let f = label.convertRect_toView(label.bounds(), None);
+        f.origin.y + f.size.height - label.firstBaselineOffsetFromTop()
+    };
+    let first = table.viewAtColumn_row_makeIfNecessary(0, 0, true).expect("a row");
+    let (name, app_name) = (line(&page(), &format!("{}{}", tr().ignored_apps, tr().colon)), line(&first, ""));
+    check!(format!("their title is on the line of the first ({name}, {app_name})"), (name - app_name).abs() <= 1.0);
+    check!("nothing to remove until an app is chosen", !remove.isEnabled());
+    table.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(ignored.len() - 1), false);
+    check!("then there is", remove.isEnabled());
+    // SAFETY: a click with no sender is allowed.
+    unsafe { remove.performClick(None) };
+    check!("and it goes", !app().settings().ignored_apps.iter().any(|a| a == gone));
+    let app_url = |path: &str| NSURL::fileURLWithPath(&NSString::from_str(path));
+    prefs.add_apps(&NSArray::from_retained_slice(&[
+        app_url("/System/Applications/Calculator.app"),
+        app_url("/System/Applications/Chess.app"),
+        app_url("/System/Applications/Calculator.app"),
+    ]));
+    let added = &app().settings().ignored_apps;
+    check!(
+        "several apps are added together, each one once",
+        added.ends_with(&["com.apple.calculator", "com.apple.Chess"].map(String::from))
+    );
+    check!("the button follows the choice", remove.isEnabled() == (table.selectedRow() >= 0));
+
+    // Whatever was on show comes back, but the page about the app, which is in the menus.
+    let on_show = || app().prefs().map(|p| (p.page_name(), p.window().frame().size));
+    let close = || {
+        if let Some(p) = app().prefs() {
+            p.window().close();
+        }
+        spin(mtm, 0.1);
+    };
+    let left = on_show();
+    drop((prefs, window, button, table, remove, first));
+    close();
+    app().open_settings();
+    check!("the settings open where they were left", left.is_some() && on_show() == left);
+    app().open_about();
+    close();
+    app().open_settings();
+    check!("which a look at About does not change", on_show() == left);
+    app().open_about();
+    for tab in [2, 4] {
+        if let Some(p) = app().prefs() {
+            p.select_tab(tab);
+        }
+        spin(mtm, 0.4);
+    }
+    close();
+    app().open_settings();
+    let about = on_show().is_some_and(|(name, _)| name == tr().about);
+    check!("unless About is then chosen in the window", about);
+    if let Some(p) = app().prefs() {
+        p.select_tab(0);
+    }
+    close();
     app().apply(Settings::default());
 }
 
@@ -7103,6 +8919,28 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             look(&[Some(main), preview].into_iter().flatten().collect::<Vec<_>>(), "image");
         }
+        // Some texts, which go together.
+        app().with_panel(|p| {
+            p.select_first();
+            p.step(5);
+            (0..2).for_each(|_| p.extend(true));
+        });
+        for (paste_directly, name) in [(true, "together-paste"), (false, "together")] {
+            app().apply(Settings { paste_directly, ..app().settings() });
+            app().with_panel(|p| p.update_preview());
+            spin(mtm, 0.05);
+            if let Some((main, Some(preview))) = app().with_panel(|p| p.windows()) {
+                check!(
+                    "three clips can be used together",
+                    find::<NSButton>(&preview.contentView().expect("contents")).len() == 3
+                );
+                look(&[main, preview], name);
+            }
+        }
+        app().with_panel(|p| {
+            p.select_first();
+            p.step(1);
+        });
         // All of them, which do not go together.
         app().with_panel(|p| (1..13).for_each(|_| p.extend(true)));
         app().with_panel(|p| p.update_preview());
@@ -7153,6 +8991,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
 
         app().open_settings();
+        let mut rows = Vec::new();
         for (tab, name) in ["general", "appearance", "history", "privacy", "about"].iter().enumerate() {
             if let Some(p) = app().prefs() {
                 p.select_tab(tab as isize);
@@ -7161,8 +9000,15 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 }
                 spin(mtm, 0.3);
                 look(&[p.window()], name);
+                rows.extend(columns(&p.window()));
             }
         }
+        // One line between names and controls, on all the pages.
+        let [name, start, _] = rows[0];
+        let still = rows.iter().all(|r| (r[0] - name).abs() < 0.5 && (r[1] - start).abs() < 0.5);
+        let end = rows.iter().map(|r| r[2]).fold(0.0, f64::max);
+        check!(format!("{}: names end at {name}, controls go from {start} to {end}", l.name()), still);
+        check!("and stay in their column", end - start <= 302.5);
         if let Some(p) = app().prefs() {
             p.window().close();
         }
@@ -7174,13 +9020,16 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 spin(mtm, 0.1);
                 look(&[w.window()], "update");
                 w.set_busy(true);
+                spin(mtm, 0.1);
                 look(&[w.window()], "busy");
             }
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let question = Question::new(mtm);
         let alerts = [
-            (Question::new(mtm).alert, "uninstall"),
+            (question.alert.clone(), "uninstall"),
+            (crate::app::clear_question(mtm), "clear"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
             (by_hand(tr().not_all_deleted), "uninstall-left"),
         ];
@@ -7188,6 +9037,12 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             let window = shown(mtm, &alert);
             spin(mtm, 0.1);
             look(std::slice::from_ref(&window), name);
+            let escape = keys_of(&alert).last().is_some_and(|k| k == "\u{1b}");
+            check!(format!("{}: escape leaves the question, {name}", l.name()), escape);
+            if name == "uninstall" {
+                let off = off_text(&window, &question);
+                check!(format!("{}: its boxes are in line with the text ({off:.1})", l.name()), off.abs() < 0.6);
+            }
             let title = alert.messageText().to_string();
             assert!(window.contentView().is_some_and(|v| says(&v, &title)), "the texts of an alert are not looked at");
             window.orderOut(None);
@@ -7202,6 +9057,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     app().open_settings();
     let place = app().prefs().map(|p| p.window().frame().origin);
     if let Some(p) = app().prefs() {
+        p.select_tab(0);
         p.choose_language(Language::Japanese as isize + 1);
     }
     spin(mtm, 0.1);
@@ -7226,6 +9082,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
 // MARK: Screenshots
 
 fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
     app().store().clear().expect("cleared");
     // Where the pointer happens to be must not decide where windows go.
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
@@ -7479,6 +9336,40 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     color_shots(mtm, board, dir);
     row_shots(mtm, board, dir);
+    contrast_shots(mtm, board, dir);
+}
+
+/// The panel with Increase Contrast, also while it filters and marks what it found.
+fn contrast_shots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    app().store().clear().expect("cleared");
+    for s in ["#FF8800", "Lunch on Thursday at 12:30", "Notes for Friday", "The notes of the meeting"] {
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    }
+    let before = app().settings();
+    let real = increase_contrast(true);
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        app().apply(Settings { look: Look { theme, ..Look::default() }, ..before.clone() });
+        app().open_panel(false);
+        for state in ["", "-several", "-search"] {
+            if state == "-search" {
+                app().with_panel(|p| p.set_filter(1));
+                app().with_panel(|p| p.type_text("notes"));
+            }
+            app().with_panel(|p| p.select_first());
+            if state == "-several" {
+                (0..2).for_each(|_| press(mtm, 125, "\u{F701}", NSEventModifierFlags::Shift));
+            }
+            spin(mtm, 0.4);
+            if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
+                let windows: Vec<_> = [Some(main), preview].into_iter().flatten().collect();
+                let path = dir.join(format!("panel-contrast{state}-{name}.png"));
+                check!(format!("screenshot: more contrast{state}, {name}"), shoot(&windows, &path));
+            }
+        }
+        app().close_panel();
+    }
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real);
+    app().apply(before);
 }
 
 /// The buttons in the footer, all three of them, in every state.
@@ -7538,7 +9429,14 @@ fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
         let array = CFArrayCreate(std::ptr::null(), ids.as_ptr(), ids.len() as isize, std::ptr::null());
         let infinite = f64::INFINITY;
         let null_rect = NSRect::new(NSPoint::new(infinite, infinite), NSSize::new(0.0, 0.0));
-        let image = create(null_rect, array, BEST_RESOLUTION);
+        // Now and then macOS has no picture to give, and a moment later it has.
+        let mut image = create(null_rect, array, BEST_RESOLUTION);
+        for _ in 0..3 {
+            if image.is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                image = create(null_rect, array, BEST_RESOLUTION);
+            }
+        }
         CFRelease(array.cast_mut());
         if image.is_null() {
             return false;

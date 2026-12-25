@@ -44,7 +44,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
 - **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
-- **Several clips at once.** Choose them with ⌘-click or ⇧↑ ⇧↓ and paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
+- **Several clips at once.** Choose them with ⌘-click, ⇧-click or ⇧↑ ⇧↓, then click one of them to paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
 - **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
 - **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
 - **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
@@ -69,6 +69,8 @@ Copylatch needs macOS 14 or later, on Apple Silicon or Intel.
 
 That is all. Press ⇧⌘C, choose a clip, paste it with ⌘V.
 
+From version 0.6.0 you can check that a download was made by GitHub from this code, with the [GitHub CLI](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
+
 ### Pasting without ⌘V
 
 Copylatch can press ⌘V for you: turn on **Paste into the active app** in the settings and press **Allow…**. macOS has no small permission for this, so it warns that the app could control your whole Mac. Copylatch only uses it to press ⌘V.
@@ -91,9 +93,10 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
 | ⌘-click | Choose one more clip, or take it back |
+| ⇧-click | With some chosen, add all those up to there. With none, the same as ⇧↩ |
 | ⇧↑ ⇧↓ | Choose one more clip above or below, or go back |
 | ⌥↩ | Paste the chosen clips one by one: each ⌘V gives the next. With ⇧ too, as plain text |
-| ⌘↩ or ⌘C | Copy without pasting |
+| ⌘C | Copy without pasting |
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
@@ -102,7 +105,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
-| ⌘⌫ | Delete, also several clips. While you type a search, it deletes the text |
+| ⌫ or ⌘⌫ | Delete the selected clip or clips. With text in the search, ⌫ always deletes the text, and so does ⌘⌫ while you type |
 | ⌘Z | Undo the last deletion, also several times, until the panel closes |
 | ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |
@@ -127,7 +130,7 @@ cd Copylatch
 open dist/Copylatch.app
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested, and [SECURITY.md](SECURITY.md) to report a security problem in private.
 
 ## Thanks
 
@@ -135,4 +138,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized and tested.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The licenses of the code of others inside the app are in `Copylatch.app/Contents/Resources/Licenses.txt`.

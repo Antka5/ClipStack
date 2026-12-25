@@ -75,6 +75,12 @@ struct Prepared {
     count: isize,
 }
 
+/// Whether to apply the limits, this long after the last time. A clock moved back makes
+/// it negative.
+fn purge_due(elapsed: i64) -> bool {
+    !(0..=PURGE_EVERY_MS).contains(&elapsed)
+}
+
 /// What ⌘Z can take back while the panel is open.
 enum Undo {
     /// Clips left out of the list and still in the history, until the panel has closed.
@@ -107,6 +113,8 @@ pub struct Ivars {
     /// One for each text being changed. The closed ones are freed later too.
     editors: RefCell<Vec<Retained<Editor>>>,
     prefs: RefCell<Option<Retained<Prefs>>>,
+    /// The page the settings open on: the last one seen, until the app quits.
+    settings_page: Cell<isize>,
     /// The last sound played. Released any earlier, it would stop halfway.
     playing: RefCell<Option<(&'static str, Retained<NSSound>)>>,
     updates: Updates,
@@ -150,7 +158,7 @@ define_class!(
             // The oldest clips may be waiting to be pasted one by one. Those just deleted
             // may come back, and until then they should not take the room of others.
             let waiting = self.ivars().queue.left() > 0 || self.can_undo();
-            if system::now() - self.ivars().purged.get() > PURGE_EVERY_MS && !waiting {
+            if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
             self.erase_if_due(Instant::now());
@@ -232,11 +240,13 @@ define_class!(
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise, or to erase what was deleted.
+        /// Nobody will be there to keep a promise, to erase what was deleted, or to
+        /// finish an update.
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
+            self.ivars().updates.leave();
         }
 
         #[unsafe(method(reap:))]
@@ -367,6 +377,7 @@ impl App {
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
             prefs: RefCell::default(),
+            settings_page: Cell::new(0),
             playing: RefCell::default(),
             updates: Updates::new(),
             reader: Reader::new(),
@@ -714,6 +725,14 @@ impl App {
     pub fn can_edit(&self, clip: &Clip) -> bool {
         let long = || check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0);
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
+    }
+
+    /// Whether pasting it as plain text would make a difference. Not without a plain text
+    /// of its own: then the format is all there is, and it is pasted as it is.
+    pub fn has_format(&self, clip: &Clip) -> bool {
+        matches!(clip.kind, Kind::Text | Kind::Link)
+            && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
+            && check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0) > 0
     }
 
     /// Opens a text in a window of its own, where the panel was.
@@ -1084,19 +1103,20 @@ impl App {
         self.close_panel();
         self.finish_deleting();
         let mtm = self.mtm();
-        come_forward(mtm);
-        let save = NSSavePanel::savePanel(mtm);
-        save.setNameFieldStringValue(&NSString::from_str(&image_name(&image, 0)));
-        if save.runModal() != NSModalResponseOK {
-            return;
-        }
-        let Some(path) = save.URL().and_then(|u| u.path()) else { return };
-        if let Err(e) = std::fs::write(path.to_string(), &image.data) {
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(tr().image_not_saved));
-            alert.setInformativeText(&NSString::from_str(&e.to_string()));
-            alert.runModal();
-        }
+        in_front_while(mtm, || {
+            let save = NSSavePanel::savePanel(mtm);
+            save.setNameFieldStringValue(&NSString::from_str(&image_name(&image, 0)));
+            if save.runModal() != NSModalResponseOK {
+                return;
+            }
+            let Some(path) = save.URL().and_then(|u| u.path()) else { return };
+            if let Err(e) = std::fs::write(path.to_string(), &image.data) {
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&NSString::from_str(tr().image_not_saved));
+                alert.setInformativeText(&NSString::from_str(&e.to_string()));
+                alert.runModal();
+            }
+        });
     }
 
     /// Opens the share menu of macOS where the pointer is.
@@ -1144,13 +1164,10 @@ impl App {
             Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
             _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
         };
-        let behind = share::in_front();
         let alert = NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(detail));
-        come_forward(self.mtm());
-        alert.runModal();
-        share::give_back(self.mtm(), behind.as_deref());
+        in_front_while(self.mtm(), || alert.runModal());
     }
 
     /// The process with the share menu has quit. Its files last a while more: the app
@@ -1344,6 +1361,7 @@ impl App {
         strings::speak(choice);
         self.draw_icon();
         let Some(old) = self.ivars().prefs.borrow_mut().take() else { return };
+        old.leave();
         let new = Prefs::new(self.mtm());
         new.replace(&old);
         *self.ivars().prefs.borrow_mut() = Some(new);
@@ -1352,6 +1370,10 @@ impl App {
         self.set_hotkey_enabled(true);
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+    }
+
+    pub fn settings_page(&self) -> &Cell<isize> {
+        &self.ivars().settings_page
     }
 
     pub fn settings_closed(&self) {
@@ -1415,13 +1437,8 @@ impl App {
     pub fn confirm_clear(&self) {
         self.close_panel();
         self.finish_deleting();
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(tr().clear_question));
-        alert.setInformativeText(&NSString::from_str(tr().clear_detail));
-        alert.addButtonWithTitle(&NSString::from_str(tr().clear));
-        alert.addButtonWithTitle(&NSString::from_str(tr().cancel));
-        come_forward(self.mtm());
-        if alert.runModal() == NSAlertFirstButtonReturn {
+        let mtm = self.mtm();
+        if in_front_while(mtm, || clear_question(mtm).runModal()) == NSAlertFirstButtonReturn {
             self.clear();
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.refresh();
@@ -1635,6 +1652,36 @@ pub fn come_forward(mtm: MainThreadMarker) {
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
 }
 
+/// Brings Copylatch to the front for something that waits for an answer, then gives
+/// the keyboard back to the app in use.
+pub fn in_front_while<T>(mtm: MainThreadMarker, ask: impl FnOnce() -> T) -> T {
+    let behind = share::in_front();
+    come_forward(mtm);
+    let answer = ask();
+    share::give_back(mtm, behind.as_deref());
+    answer
+}
+
+/// Adds the two buttons of a question. What cannot be undone never answers to Return.
+/// Escape always leaves: by itself macOS gives it only to a button called Cancel, in
+/// the language the app was opened in.
+pub fn add_answers(alert: &NSAlert, act: &str, leave: &str, destructive: bool) {
+    let act = alert.addButtonWithTitle(&NSString::from_str(act));
+    if destructive {
+        act.setHasDestructiveAction(true);
+        act.setKeyEquivalent(ns_string!(""));
+    }
+    alert.addButtonWithTitle(&NSString::from_str(leave)).setKeyEquivalent(ns_string!("\u{1b}"));
+}
+
+pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().clear_question));
+    alert.setInformativeText(&NSString::from_str(tr().clear_detail));
+    add_answers(&alert, tr().clear, tr().cancel, true);
+    alert
+}
+
 /// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
 fn prepare(mut capture: Capture, at: i64, count: isize) -> Prepared {
     for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
@@ -1703,4 +1750,15 @@ pub fn ask_for_notifications() {
     let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
     UNUserNotificationCenter::currentNotificationCenter()
         .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_do_not_wait_for_a_clock_moved_back() {
+        assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
+        assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
 }

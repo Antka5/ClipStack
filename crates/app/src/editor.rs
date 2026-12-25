@@ -6,7 +6,6 @@ use crate::panel::fit;
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, Sizes, rect};
-use copylatch_core::Tint;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -168,15 +167,16 @@ impl Editor {
         let name = if app().settings().paste_directly { tr().paste } else { tr().copy };
         let choose = self.button(name, "⌘↩", sel!(useText:));
         let cancel = self.button(tr().cancel, "⎋", sel!(cancelText:));
-        let discard = self.button(tr().discard, "↩", sel!(discardText:));
-        let keep = self.button(tr().keep_editing, "⎋", sel!(keepEditing:));
+        let discard = self.button(tr().discard, "⌘⌫", sel!(discardText:));
+        let keep = self.button(tr().keep_editing, "↩", sel!(keepEditing:));
+        discard.setHasDestructiveAction(true);
         // Only for their looks: Return goes to the text, and `key` sees it first.
-        for b in [&choose, &discard] {
+        for b in [&choose, &keep] {
             b.setKeyEquivalent(ns_string!("\r"));
         }
         let question = views::label(mtm, tr().discard_question, 13.0, &NSColor::labelColor());
         for (bar, first, others) in
-            [(&v.choices, &*cancel as &NSView, [&save, &choose]), (&v.question, &question, [&keep, &discard])]
+            [(&v.choices, &*cancel as &NSView, [&save, &choose]), (&v.question, &question, [&discard, &keep])]
         {
             bar.addView_inGravity(first, NSStackViewGravity::Leading);
             for b in others {
@@ -230,10 +230,7 @@ impl Editor {
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setString(&v.before);
             t.setAccessibilityLabel(Some(&NSString::from_str(tr().edit_text)));
-            let tint = app().look().tint;
-            if tint != Tint::Mac {
-                t.setInsertionPointColor(Some(&views::color(tint)));
-            }
+            t.setInsertionPointColor(Some(&views::color(app().look().tint)));
             // At the end of a text that is all on show, to go on from there.
             let caret = if needed > height { 0 } else { v.before.length() };
             t.setSelectedRange(NSRange::new(caret, 0));
@@ -342,13 +339,14 @@ impl Editor {
         }
     }
 
-    /// Changes are thrown away only by those who say so.
+    /// Changes are thrown away only by those who say so: closing once more is not an
+    /// answer to the question.
     fn may_close(&self) -> bool {
-        let may = self.is_asking() || !self.is_changed();
-        if !may {
+        let changed = self.is_changed();
+        if changed {
             self.ask(true);
         }
-        may
+        !changed
     }
 
     fn is_asking(&self) -> bool {
@@ -375,10 +373,16 @@ impl Editor {
         let (command, shift) =
             (flags.contains(NSEventModifierFlags::Command), flags.contains(NSEventModifierFlags::Shift));
         match event.keyCode() {
+            // Kept down, a key neither answers the question nor asks it again.
+            53 if event.isARepeat() => {}
+            36 | 76 if event.isARepeat() && self.is_asking() => {}
+            51 if event.isARepeat() && command && self.is_asking() => {}
             53 if self.is_asking() => self.ask(false),
             53 => self.cancel(),
             36 | 76 if command => self.use_text(),
-            36 | 76 if self.is_asking() => self.ivars().window.close(),
+            36 | 76 if self.is_asking() => self.ask(false),
+            // The keys that delete a clip in the panel. In the text they delete a line.
+            51 if command && self.is_asking() => self.ivars().window.close(),
             code if command => {
                 let typed = event.charactersIgnoringModifiers().map(|s| s.to_string().to_lowercase());
                 match system::shortcut_key(code, typed.unwrap_or_default(), shift).as_str() {

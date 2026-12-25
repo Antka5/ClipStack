@@ -10,39 +10,72 @@ use crate::system;
 use crate::uninstall;
 use crate::views::{self, ClipCell, Front, Sizes, rect};
 use crate::voice;
+use block2::StackBlock;
 use copylatch_core::{Arrangement, Clip, Hotkey, Kind, Look, PanelPosition, Settings, Theme, Tint};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSGridCellPlacement,
-    NSGridRowAlignment, NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
-    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabViewController, NSTabViewControllerTabStyle,
-    NSTabViewItem, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSAlert, NSAppearanceCustomization, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle,
+    NSBezierPath, NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn,
+    NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSGridCellPlacement, NSGridRowAlignment,
+    NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSMenuItem, NSModalResponseOK,
+    NSObjectNSKeyValueBindingCreation, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabView,
+    NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView,
+    NSViewController, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString, NSURL,
+    NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
     ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-const PAGE_WIDTH: f64 = 480.0;
+const PAGE_WIDTH: f64 = 500.0;
 const PAGE_MARGIN: f64 = 22.0;
+/// The same on every page, or the line between names and controls would move from one
+/// to the other. The longest row is the one with the permission to paste, in Dutch.
+const CONTROLS_WIDTH: f64 = 302.0;
+/// Also of the list of apps.
+const NOTE_WIDTH: f64 = 290.0;
+/// Above the first row of a group, on top of what there is between two rows.
+const GROUP_GAP: f64 = 12.0;
+
+/// The apps in the first list of those to ignore that macOS does not come with. Without
+/// them, whoever has not installed one would read its identifier.
+const KNOWN_APPS: [(&str, &str); 4] = [
+    ("com.1password.1password", "1Password"),
+    ("com.agilebits.onepassword7", "1Password 7"),
+    ("com.bitwarden.desktop", "Bitwarden"),
+    ("org.keepassxc.keepassxc", "KeePassXC"),
+];
+
+/// A name and its control. One without a name goes with the one above.
+type Row<'a> = (&'a str, &'a NSView);
 
 /// A name and what follows it, as on the page: "Also save: Images".
 fn named(name: &str, what: &str) -> String {
     format!("{name}{} {what}", tr().colon)
 }
 
-fn style_note(note: &NSTextField, width: f64) {
+fn style_note(note: &NSTextField) {
     note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
     note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    note.widthAnchor().constraintEqualToConstant(width).setActive(true);
+    note.widthAnchor().constraintEqualToConstant(NOTE_WIDTH).setActive(true);
+}
+
+fn grid_in(page: &NSView) -> Option<Retained<NSGridView>> {
+    page.subviews().iter().find_map(|v| v.downcast::<NSGridView>().ok())
+}
+
+/// All as wide as the widest one. They have to be on a page already.
+fn same_width(controls: &[&NSView]) {
+    for pair in controls.windows(2) {
+        pair[0].widthAnchor().constraintEqualToAnchor(&pair[1].widthAnchor()).setActive(true);
+    }
 }
 
 const DAYS: [u32; 7] = Settings::DAYS;
@@ -128,6 +161,11 @@ fn popup_in(control: &NSView) -> Option<Retained<NSPopUpButton>> {
 
 // MARK: Shortcut recorder
 
+const FIELD_RADIUS: f64 = 6.0;
+/// As high as a menu, with the text on the same line.
+const FIELD_HEIGHT: f64 = 24.0;
+const FIELD_BASELINE: f64 = 7.0;
+
 define_class!(
     // SAFETY: NSButton may be subclassed and Recorder has no Drop.
     #[unsafe(super(NSButton))]
@@ -171,6 +209,30 @@ define_class!(
             if self.ivars().get() { self.stop() }
             true
         }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.paint();
+        }
+
+        /// AppKit answers as if the button were as high as its title, and the name on its
+        /// left would stand higher than the keys.
+        #[unsafe(method(firstBaselineOffsetFromTop))]
+        fn first_baseline(&self) -> f64 { FIELD_HEIGHT - FIELD_BASELINE }
+
+        #[unsafe(method(lastBaselineOffsetFromBottom))]
+        fn last_baseline(&self) -> f64 { FIELD_BASELINE }
+
+        /// Without a border of its own, a button would have the ring around its title.
+        #[unsafe(method(drawFocusRingMask))]
+        fn focus_ring(&self) {
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), FIELD_RADIUS, FIELD_RADIUS).fill();
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_bounds(&self) -> NSRect { self.bounds() }
     }
 );
 
@@ -179,7 +241,7 @@ impl Recorder {
         let this = Self::alloc(mtm).set_ivars(Cell::new(false));
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 160.0, 24.0)] };
-        this.setBezelStyle(NSBezelStyle::Push);
+        this.setBordered(false);
         this.setToolTip(Some(&NSString::from_str(tr().shortcut_tip)));
         // SAFETY: the action exists on this class, and a button does not own its target.
         unsafe {
@@ -187,8 +249,26 @@ impl Recorder {
             this.setAction(Some(sel!(press:)));
         }
         this.describe();
-        this.widthAnchor().constraintGreaterThanOrEqualToConstant(150.0).setActive(true);
+        this.paint();
+        this.heightAnchor().constraintEqualToConstant(FIELD_HEIGHT).setActive(true);
         this
+    }
+
+    /// Like a text field, which says that one can click and type. It is still a button,
+    /// for VoiceOver and the space bar.
+    fn paint(&self) {
+        let waiting = self.ivars().get();
+        let ink = if waiting { NSColor::secondaryLabelColor() } else { NSColor::labelColor() };
+        self.setContentTintColor(Some(&ink));
+        // The border already says it.
+        self.setFocusRingType(if waiting { NSFocusRingType::None } else { NSFocusRingType::Default });
+        let paint = StackBlock::new(|| {
+            views::fill(self, Some(&NSColor::textBackgroundColor()), FIELD_RADIUS);
+            let (edge, width) =
+                if waiting { (NSColor::controlAccentColor(), 2.0) } else { (NSColor::separatorColor(), 1.0) };
+            views::outline(self, Some(&edge), width);
+        });
+        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
     }
 
     fn describe(&self) {
@@ -203,6 +283,7 @@ impl Recorder {
         self.ivars().set(true);
         app().set_hotkey_enabled(false);
         self.setTitle(&NSString::from_str(tr().press_keys));
+        self.paint();
         if let Some(w) = self.window() {
             w.makeFirstResponder(Some(self));
         }
@@ -213,6 +294,7 @@ impl Recorder {
         self.ivars().set(false);
         app().set_hotkey_enabled(true);
         self.describe();
+        self.paint();
     }
 
     fn record(&self, event: &NSEvent) -> bool {
@@ -228,6 +310,10 @@ impl Recorder {
         }
         let hotkey = Hotkey { key_code: u32::from(code), modifiers };
         if !hotkey.spares_typing() {
+            if !event.isARepeat() {
+                self.setTitle(&NSString::from_str(tr().needs_modifier));
+                voice::say(|| tr().needs_modifier.into());
+            }
             return true;
         }
         let old = app().settings();
@@ -265,8 +351,28 @@ pub struct Ivars {
     sample: Retained<NSVisualEffectView>,
     sample_height: Retained<NSLayoutConstraint>,
     apps: RefCell<Vec<String>>,
-    _tabs: OnceCell<Retained<NSTabViewController>>,
+    /// Enabled only when an app is chosen.
+    remove: OnceCell<Retained<NSButton>>,
+    _tabs: OnceCell<Retained<Tabs>>,
 }
+
+define_class!(
+    // SAFETY: the method of NSTabViewController is called first, and Tabs has no Drop.
+    #[unsafe(super(NSTabViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchPrefsTabs"]
+    pub struct Tabs;
+
+    impl Tabs {
+        /// The settings open again on the last page chosen.
+        #[unsafe(method(tabView:didSelectTabViewItem:))]
+        fn did_select(&self, view: &NSTabView, item: Option<&NSTabViewItem>) {
+            // SAFETY: the same method, with the same arguments.
+            let _: () = unsafe { msg_send![super(self), tabView: view, didSelectTabViewItem: item] };
+            app().settings_page().set(self.selectedTabViewItemIndex());
+        }
+    }
+);
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and Prefs has no Drop.
@@ -281,7 +387,7 @@ define_class!(
     unsafe impl NSWindowDelegate for Prefs {
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _: &NSNotification) {
-            self.ivars().window.setDelegate(None);
+            self.leave();
             app().settings_closed();
         }
 
@@ -302,6 +408,9 @@ define_class!(
         fn view_for_row(&self, _: &NSTableView, _: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<NSView>> {
             self.ignored_row(row as usize)
         }
+
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn selection_changed(&self, _: &NSNotification) { self.update_remove() }
     }
 
     impl Prefs {
@@ -330,7 +439,7 @@ define_class!(
         fn clear(&self, _: Option<&AnyObject>) { app().confirm_clear() }
 
         #[unsafe(method(addApp:))]
-        fn add_app(&self, _: Option<&AnyObject>) { self.choose_app() }
+        fn add_app(&self, _: Option<&AnyObject>) { self.choose_apps() }
 
         #[unsafe(method(removeApp:))]
         fn remove_app(&self, _: Option<&AnyObject>) {
@@ -389,6 +498,7 @@ impl Prefs {
             paste_status: NSStackView::new(mtm),
             sounds: OnceCell::new(),
             apps: RefCell::default(),
+            remove: OnceCell::new(),
             _tabs: OnceCell::new(),
         });
         // SAFETY: NSObject's designated initializer.
@@ -402,23 +512,30 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
-    /// Chooses the page about the app, wherever it is among the others.
+    /// Chooses the page about the app, the last one. The settings do not open there the
+    /// next time: whoever asked for it was not looking for them.
     pub fn turn_to_about(&self) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let about = NSString::from_str(tr().about);
-        if let Some(page) = tabs.tabViewItems().iter().position(|t| t.label() == about) {
-            tabs.setSelectedTabViewItemIndex(page as NSInteger);
-        }
+        let page = app().settings_page().get();
+        tabs.setSelectedTabViewItemIndex(tabs.tabViewItems().len() as NSInteger - 1);
+        app().settings_page().set(page);
     }
 
-    /// Opens where `old` was and frees it from its window. The texts of a window
+    /// Before the window closes. The title follows the pages, and would keep them.
+    pub fn leave(&self) {
+        let w = &self.ivars().window;
+        w.setDelegate(None);
+        // SAFETY: a constant of AppKit.
+        w.unbind(unsafe { NSTitleBinding });
+    }
+
+    /// Opens where `old` was, which has to leave first. The texts of a window
     /// are set when it is built, so a new language takes a new window.
     pub fn replace(&self, old: &Prefs) {
         let (new, old) = (&self.ivars().window, &old.ivars().window);
         let frame = old.frame();
         new.setFrameTopLeftPoint(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height));
         self.show();
-        old.setDelegate(None);
         old.close();
     }
 
@@ -455,6 +572,14 @@ impl Prefs {
         self.fit(1);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
+        self.update_remove();
+    }
+
+    fn update_remove(&self) {
+        let v = self.ivars();
+        if let Some(remove) = v.remove.get() {
+            remove.setEnabled(v.ignored.selectedRow() >= 0);
+        }
     }
 
     /// Some pages change height: the first one when it has a permission to
@@ -526,15 +651,29 @@ impl Prefs {
 
     fn build(&self) {
         let mtm = self.mtm();
-        let tabs = NSTabViewController::new(mtm);
+        // Adding the pages already selects one.
+        let page = app().settings_page().get();
+        // SAFETY: the designated initializer, through the one of NSViewController.
+        let tabs: Retained<Tabs> = unsafe { msg_send![Tabs::alloc(mtm), init] };
         tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
-        for (name, icon, page) in [
+        let pages = [
             (tr().general, "gearshape", self.general()),
             (tr().appearance, "paintpalette", self.appearance()),
             (tr().history, "clock.arrow.circlepath", self.history()),
             (tr().privacy, "hand.raised", self.privacy()),
             (tr().about, "info.circle", self.about()),
-        ] {
+        ];
+        // The names take the same room on all the pages, the one of the longest. An even
+        // number, or in the middle of the page they would begin at half a point.
+        let grids: Vec<_> = pages.iter().filter_map(|(_, _, page)| grid_in(page)).collect();
+        let names = grids
+            .iter()
+            .flat_map(|g| (0..g.numberOfRows()).filter_map(|row| g.cellAtColumnIndex_rowIndex(0, row).contentView()));
+        let widest = names.map(|n| n.intrinsicContentSize().width).fold(0.0, f64::max);
+        for g in &grids {
+            g.columnAtIndex(0).setWidth(2.0 * (widest / 2.0).ceil());
+        }
+        for (name, icon, page) in pages {
             let controller = NSViewController::new(mtm);
             controller.setView(&page);
             controller.setTitle(Some(&NSString::from_str(name)));
@@ -546,11 +685,14 @@ impl Prefs {
             tabs.addTabViewItem(&item);
         }
         let w = &self.ivars().window;
+        tabs.setSelectedTabViewItemIndex(page);
         w.setContentViewController(Some(&tabs));
-        // The page chosen in the toolbar stands in for a title, for those who see it.
-        w.setAccessibilityTitle(Some(ns_string!("Copylatch")));
+        // The controller has the title of the page on show.
+        // SAFETY: both objects have a title, and it is a string.
+        unsafe { w.bind_toObject_withKeyPath_options(NSTitleBinding, &tabs, ns_string!("title"), None) };
         w.setDelegate(Some(ProtocolObject::from_ref(self)));
         w.center();
+        app().settings_page().set(page);
         let _ = self.ivars()._tabs.set(tabs);
     }
 
@@ -570,8 +712,7 @@ impl Prefs {
             0,
         );
         let reset = self.button(tr().reset_panel, sel!(resetPanel:));
-        let position = self.column(&[&places, &self.note(tr().move_note, 250.0), &reset]);
-        let _ = v.places.set(places);
+        let position = self.column(&[&places, &self.note(tr().move_note), &reset]);
         let _ = v.reset.set(reset);
         let paste = self.checkbox(Field::Paste, tr().paste_directly, s.paste_directly);
 
@@ -587,7 +728,7 @@ impl Prefs {
         v.paste_status.addArrangedSubview(&v.permission);
         v.paste_status.addArrangedSubview(&v.allow);
         v.hint.setStringValue(&NSString::from_str(tr().allow_note));
-        style_note(&v.hint, 250.0);
+        style_note(&v.hint);
         let pasting = self.column(&[&paste, &v.paste_status, &v.hint]);
 
         let flash = self.checkbox(Field::Flash, tr().blink, s.flash_icon);
@@ -604,17 +745,14 @@ impl Prefs {
         let file = NSStackView::new(mtm);
         file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
         file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
-        self.page(&[
-            (tr().language, &language),
-            (tr().shortcut, &recorder),
-            (tr().open, &position),
-            (tr().on_selection, &pasting),
-            (tr().on_copy, &flash),
-            ("", &sounding),
-            ("", &notify),
-            (tr().startup, &login),
-            (tr().settings, &file),
-        ])
+        let page = self.page(&[
+            &[(tr().shortcut, &recorder), (tr().open, &position)],
+            &[(tr().on_selection, &pasting), (tr().on_copy, &flash), ("", &sounding), ("", &notify)],
+            &[(tr().startup, &login), (tr().language, &language), (tr().settings_file, &file)],
+        ]);
+        same_width(&[&recorder, &places, &language]);
+        let _ = v.places.set(places);
+        page
     }
 
     fn appearance(&self) -> Retained<NSView> {
@@ -634,13 +772,14 @@ impl Prefs {
         };
         let lines = numbers(Field::Lines, &Look::LINES, "", look.lines);
         let size = numbers(Field::TextSize, &Look::TEXT_SIZES, "%", look.text_size);
-        let form = self.form(&[(t.theme, &theme), (t.color, &color), (t.lines, &lines), (t.text_size, &size)]);
+        let form = self.form(&[&[(t.theme, &theme), (t.color, &color)], &[(t.lines, &lines), (t.text_size, &size)]]);
 
         v.sample.setMaterial(NSVisualEffectMaterial::Popover);
         v.sample.setState(NSVisualEffectState::Active);
         v.sample.setMaskImage(Some(&views::corner_mask(RADIUS)));
         v.sample.widthAnchor().constraintEqualToConstant(WIDTH).setActive(true);
         v.sample_height.setActive(true);
+        same_width(&[&theme, &color, &lines, &size]);
         self.wrap(&[&form, &v.sample])
     }
 
@@ -656,26 +795,27 @@ impl Prefs {
         let images = self.checkbox(Field::Images, tr().images, s.save_images);
         let files = self.checkbox(Field::Files, tr().files, s.save_files);
         let read = self.checkbox(Field::ReadImages, tr().read_images, s.read_images);
-        let read = self.column(&[&read, &self.note(tr().read_images_note, 250.0)]);
+        let read = self.column(&[&read, &self.note(tr().read_images_note)]);
         for (b, name) in [(&images, tr().images), (&files, tr().files)] {
             b.setAccessibilityLabel(Some(&NSString::from_str(&named(tr().also_save, name))));
         }
-        let clear = self.button(tr().clear_button, sel!(clear:));
-        clear.setAccessibilityLabel(Some(&NSString::from_str(tr().clear_history)));
-        let note = tr().limits_note;
-        let note = self.note(note, 250.0);
-        self.page(&[
-            (tr().also_save, &images),
-            ("", &files),
-            (tr().text_in_images, &read),
-            (tr().keep_text, &days(Field::TextDays, s.text_days)),
-            (tr().keep_images, &days(Field::ImageDays, s.image_days)),
-            (tr().keep_files, &days(Field::FileDays, s.file_days)),
-            (tr().use_at_most, &space),
-            ("", &note),
-            (tr().in_use, &self.ivars().usage),
-            ("", &clear),
-        ])
+        let clear = self.button(tr().clear_history, sel!(clear:));
+        let note = self.note(tr().limits_note);
+        let text = days(Field::TextDays, s.text_days);
+        let (pictures, others) = (days(Field::ImageDays, s.image_days), days(Field::FileDays, s.file_days));
+        let page = self.page(&[
+            &[(tr().also_save, &images), ("", &files), (tr().text_in_images, &read)],
+            &[
+                (tr().keep_text, &text),
+                (tr().keep_images, &pictures),
+                (tr().keep_files, &others),
+                (tr().use_at_most, &space),
+                ("", &note),
+            ],
+            &[(tr().in_use, &self.ivars().usage), ("", &clear)],
+        ]);
+        same_width(&[&text, &pictures, &others, &space]);
+        page
     }
 
     fn privacy(&self) -> Retained<NSView> {
@@ -696,15 +836,16 @@ impl Prefs {
         scroll.setDocumentView(Some(t));
         scroll.setHasVerticalScroller(true);
         scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
-        scroll.widthAnchor().constraintEqualToConstant(290.0).setActive(true);
+        scroll.widthAnchor().constraintEqualToConstant(NOTE_WIDTH).setActive(true);
         scroll.heightAnchor().constraintEqualToConstant(150.0).setActive(true);
 
         let buttons = NSStackView::new(mtm);
         buttons.addArrangedSubview(&self.button(tr().add, sel!(addApp:)));
-        buttons.addArrangedSubview(&self.button(tr().remove, sel!(removeApp:)));
-        let note = tr().confidential_note;
-        let note = self.note(note, 290.0);
-        self.page(&[(tr().ignored_apps, &scroll), ("", &buttons), ("", &note)])
+        let remove = self.button(tr().remove, sel!(removeApp:));
+        buttons.addArrangedSubview(&remove);
+        let _ = self.ivars().remove.set(remove);
+        let note = self.note(tr().confidential_note);
+        self.page(&[&[(tr().ignored_apps, &scroll), ("", &buttons), ("", &note)]])
     }
 
     fn about(&self) -> Retained<NSView> {
@@ -736,13 +877,15 @@ impl Prefs {
 
     // MARK: Controls
 
-    fn page(&self, rows: &[(&str, &NSView)]) -> Retained<NSView> {
-        self.wrap(&[&self.form(rows)])
+    fn page(&self, groups: &[&[Row]]) -> Retained<NSView> {
+        self.wrap(&[&self.form(groups)])
     }
 
-    /// Two columns: names on the left, controls on the right.
-    fn form(&self, rows: &[(&str, &NSView)]) -> Retained<NSGridView> {
+    /// Two columns: names on the left, controls on the right. More room divides the
+    /// groups. The first column gets its width when all the pages are there.
+    fn form(&self, groups: &[&[Row]]) -> Retained<NSGridView> {
         let mtm = self.mtm();
+        let rows = groups.concat();
         let cells: Vec<Retained<NSArray<NSView>>> = rows
             .iter()
             .map(|(name, control)| {
@@ -763,10 +906,22 @@ impl Prefs {
         grid.setColumnSpacing(10.0);
         grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
         grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
-        // Lists and long notes have no useful baseline.
+        grid.columnAtIndex(1).setWidth(CONTROLS_WIDTH);
+        let mut first = 0;
+        for group in &groups[..groups.len() - 1] {
+            first += group.len();
+            grid.rowAtIndex(first as NSInteger).setTopPadding(GROUP_GAP);
+        }
+        // A list has no useful baseline, so its name goes by hand on the line of its first row.
         for (i, (_, control)) in rows.iter().enumerate() {
             if control.downcast_ref::<NSScrollView>().is_some() {
                 grid.rowAtIndex(i as NSInteger).setRowAlignment(NSGridRowAlignment::None);
+                let cell = grid.cellAtColumnIndex_rowIndex(0, i as NSInteger);
+                if let Some(name) = cell.contentView() {
+                    let line = name.topAnchor().constraintEqualToAnchor_constant(&control.topAnchor(), 4.0);
+                    cell.setYPlacement(NSGridCellPlacement::None);
+                    cell.setCustomPlacementConstraints(&NSArray::from_retained_slice(&[line]));
+                }
             }
         }
         grid
@@ -801,9 +956,9 @@ impl Prefs {
         stack
     }
 
-    fn note(&self, s: &str, width: f64) -> Retained<NSTextField> {
+    fn note(&self, s: &str) -> Retained<NSTextField> {
         let note = NSTextField::wrappingLabelWithString(&NSString::from_str(s), self.mtm());
-        style_note(&note, width);
+        style_note(&note);
         note
     }
 
@@ -936,36 +1091,56 @@ impl Prefs {
         let id = self.ivars().apps.borrow().get(row)?.clone();
         let workspace = NSWorkspace::sharedWorkspace();
         let path = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(&id)).and_then(|u| u.path());
-        // An app that is not installed keeps its identifier as the name.
-        let name = path.as_ref().map_or(id, |p| {
-            let p = p.to_string();
-            p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".app").to_string()
-        });
-        let cell = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 260.0, 24.0));
-        if let Some(icon) = path.and_then(|p| views::shrink(&workspace.iconForFile(&p), 16.0)) {
+        // It turns its texts white when the row is selected.
+        let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), rect(0.0, 0.0, 260.0, 24.0));
+        cell.setToolTip(Some(&NSString::from_str(&id)));
+        let (name, icon, color) = match path {
+            Some(path) => {
+                let p = path.to_string();
+                let name = p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".app").to_string();
+                (name, views::shrink(&workspace.iconForFile(&path), 16.0), NSColor::labelColor())
+            }
+            // Not installed. One that was removed has only its identifier left.
+            None => {
+                let name = KNOWN_APPS.iter().find(|(known, _)| *known == id).map_or(id, |(_, name)| name.to_string());
+                (name, views::symbol("app.dashed", ""), NSColor::secondaryLabelColor())
+            }
+        };
+        if let Some(icon) = icon {
             let image = NSImageView::imageViewWithImage(&icon, mtm);
+            image.setContentTintColor(Some(&color));
             views::decorative(&image);
             image.setFrame(rect(4.0, 4.0, 16.0, 16.0));
             cell.addSubview(&image);
         }
-        let l = views::label(mtm, &name, 12.0, &NSColor::labelColor());
+        let l = views::label(mtm, &name, 12.0, &color);
         l.setFrame(rect(26.0, 4.0, 230.0, 16.0));
         cell.addSubview(&l);
-        Some(cell)
+        Some(Retained::into_super(cell))
     }
 
-    fn choose_app(&self) {
+    fn choose_apps(&self) {
         let open = NSOpenPanel::openPanel(self.mtm());
         open.setDirectoryURL(Some(&NSURL::fileURLWithPath(ns_string!("/Applications"))));
-        open.setAllowsMultipleSelection(false);
-        if open.runModal() != NSModalResponseOK {
-            return;
+        open.setAllowsMultipleSelection(true);
+        // The newer way takes one more framework, for the same result.
+        #[allow(deprecated)]
+        open.setAllowedFileTypes(Some(&NSArray::from_slice(&[ns_string!("app")])));
+        if open.runModal() == NSModalResponseOK {
+            self.add_apps(&open.URLs());
         }
-        let id = open.URL().and_then(|u| NSBundle::bundleWithURL(&u)).and_then(|b| b.bundleIdentifier());
-        if let Some(id) = id {
-            app().ignore_app(&id.to_string());
-            self.refresh();
+    }
+
+    pub fn add_apps(&self, chosen: &NSArray<NSURL>) {
+        let mut s = app().settings();
+        for id in chosen.iter().filter_map(|u| NSBundle::bundleWithURL(&u)?.bundleIdentifier()) {
+            let id = id.to_string();
+            if !s.ignored_apps.contains(&id) {
+                s.ignored_apps.push(id);
+            }
         }
+        app().apply(s);
+        self.refresh();
     }
 
     #[cfg(feature = "self-test")]

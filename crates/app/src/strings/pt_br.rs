@@ -49,7 +49,7 @@ pub const STRINGS: Strings = Strings {
     another_device: "Outro dispositivo",
 
     app: "App",
-    from: "De",
+    from: "Site",
     copied: "Copiado",
     first_time: "Primeira vez",
     copies: "Cópias",
@@ -58,7 +58,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fixar",
     unpin: "Desafixar",
     save: "Salvar…",
-    plain_text: "Sem formatação",
     open_page: "Abrir página",
 
     selected: |n| format!("{n} itens selecionados"),
@@ -85,7 +84,7 @@ pub const STRINGS: Strings = Strings {
     save_text: "Salvar",
     discard_question: "Descartar as alterações?",
     discard: "Descartar",
-    keep_editing: "Continuar",
+    keep_editing: "Continuar Editando",
 
     stop_one_by_one: "Parar de colar um por um",
     open_history: "Abrir histórico",
@@ -125,8 +124,9 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Atalho",
     shortcut_tip: "Clique e pressione o novo atalho",
     press_keys: "Pressione as teclas…",
+    needs_modifier: "Adicione ⌘, ⌥ ou ⌃",
     shortcut_taken: "Este atalho já está em uso",
-    open: "Abrir",
+    open: "Abrir o painel",
     at_pointer: "Junto ao cursor",
     under_icon: "Abaixo do ícone na barra de menus",
     in_the_middle: "No centro da tela",
@@ -146,6 +146,7 @@ pub const STRINGS: Strings = Strings {
     startup: "Início",
     open_at_login: "Abrir ao iniciar sessão",
     change_refused: "O macOS recusou a alteração",
+    settings_file: "Arquivo de ajustes",
     settings: "Ajustes",
     export: "Exportar…",
     import: "Importar…",
@@ -193,16 +194,15 @@ pub const STRINGS: Strings = Strings {
 
     also_save: "Salvar também",
     text_in_images: "Texto nas imagens",
-    read_images: "Ler, para buscar e copiar",
+    read_images: "Reconhecer, para buscar e copiar",
     read_images_note: "Isso acontece no seu Mac, e nada é enviado.",
     keep_text: "Manter texto",
     keep_images: "Manter imagens",
     keep_files: "Manter arquivos",
-    use_at_most: "Usar no máximo",
+    use_at_most: "Espaço máximo",
     limits_note: "Os novos limites valem depois de alguns minutos. Os itens fixados são sempre mantidos.",
     in_use: "Em uso",
     clips: |n, size| if n == 1 { format!("1 item, {size}") } else { format!("{n} itens, {size}") },
-    clear_button: "Limpar…",
     one_day: "1 dia",
     one_week: "1 semana",
     one_month: "1 mês",
@@ -218,7 +218,7 @@ pub const STRINGS: Strings = Strings {
     confidential_note: "O conteúdo que os gerenciadores de senhas marcam como confidencial nunca é salvo, seja qual for o app.",
 
     version: "Versão",
-    code: "Código no GitHub",
+    code: "Ver no GitHub",
     daily_check: "Buscar atualizações automaticamente",
     uninstall: "Desinstalar Copylatch…",
 
@@ -250,7 +250,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "O que você copiou foi movido, renomeado ou apagado.",
     update_not_installed: "A atualização não foi instalada",
     cannot_look: "O Copylatch não conseguiu buscar atualizações",
+    check_connection: "Verifique sua conexão com a internet e tente novamente.",
     bad_answer: "A resposta do GitHub não é válida.",
     not_genuine: "O arquivo baixado não é uma atualização autêntica do Copylatch, por isso foi apagado.",
     cannot_replace: "O macOS não permitiu que o Copylatch substituísse a si mesmo.",
+    old_version_kept: |folder| {
+        format!(
+            "Não foi possível colocar o Copylatch de volta no lugar. A versão que você tinha está nesta pasta:\n{folder}"
+        )
+    },
 };

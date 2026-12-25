@@ -6,36 +6,41 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect};
+use crate::views::{
+    self, ClipCell, ClipRow, FilterButton, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect,
+};
 use crate::voice;
 use block2::RcBlock;
-use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
+use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Together, uti};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
-    NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen, NSSearchField, NSSearchFieldDelegate,
-    NSStandardKeyBindingResponding, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
+    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate,
+    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
+    NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
+    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment,
     NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
-    NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification, NSObject,
-    NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification,
+    NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
+    NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::time::Instant;
 
 pub const WIDTH: f64 = 420.0;
 pub const MARGIN: f64 = Sizes::MARGIN;
@@ -82,6 +87,14 @@ impl Entry {
         match self {
             Entry::Clip { id, .. } => Entry::Clip { id, nth: 0 },
             title => title,
+        }
+    }
+
+    /// Whether keys and mouse stop on this line, or pass over it.
+    fn can_be_selected(&self) -> bool {
+        match self {
+            Entry::Clip { .. } => true,
+            Entry::Header(_) => false,
         }
     }
 }
@@ -187,6 +200,20 @@ fn extended(entries: &[Entry], chosen: &[i64], down: bool) -> Option<Vec<i64>> {
     Some(if Some(&next) == others.last() { others.to_vec() } else { [chosen, &[next]].concat() })
 }
 
+/// The chosen clips with all those from the last of them to the one in a row, in the
+/// order they are met on the way. Those chosen already keep their place.
+fn stretched(entries: &[Entry], chosen: &[i64], row: usize) -> Option<Vec<i64>> {
+    let last = *chosen.last()?;
+    let from = entries.iter().position(|e| e.clip() == Some(last))?;
+    let already: HashSet<i64> = chosen.iter().copied().collect();
+    let way = entries.get(from.min(row)..=from.max(row))?.iter().filter_map(Entry::clip);
+    let mut new: Vec<i64> = way.filter(|id| !already.contains(id)).collect();
+    if row < from {
+        new.reverse();
+    }
+    Some([chosen, &new].concat())
+}
+
 /// The rows of the pinned clips on show, which are always at the top.
 fn pinned(entries: &[Entry]) -> Range<usize> {
     if entries.first() != Some(&Entry::Header(Section::Pinned)) {
@@ -241,6 +268,21 @@ struct Held {
 const LOOK_AFTER: f64 = 0.05;
 /// Seconds that the selection rests on a clip before its preview comes.
 const REST: f64 = 0.12;
+/// Seconds without moving after which the mouse, on its way to the preview, is not going
+/// there any more.
+const STOPPED_AFTER: f64 = 0.15;
+/// The way to the preview is this many points wider, above and below.
+const WIDER: f64 = 24.0;
+/// The direction of the mouse is read over at least this many points: from one to the
+/// next it can only go straight or halfway.
+const STRIDE: f64 = 10.0;
+/// Seconds without a turn of the wheel after which the next one is another. After a
+/// flick, a trackpad goes on by itself.
+const SAME_TURN: f64 = 0.15;
+/// Seconds that it takes to see which clip has come under a mouse that stands still.
+const SEEN_AFTER: f64 = 0.25;
+/// Seconds without a ⌫ before the next one can delete a clip, once the search is empty.
+const EMPTIED_PAUSE: f64 = 0.7;
 /// Seconds that a picture stays large without the mouse, which may only be on its
 /// way from the list to the preview.
 const LINGER: f64 = 0.25;
@@ -250,6 +292,66 @@ const GROWN_AFTER: f64 = 0.5;
 const SETTLE_AFTER: f64 = 0.15;
 /// A click may slip by this many points without moving or resizing the panel for good.
 const SLIP: f64 = 5.0;
+
+/// Whoever is changing the selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// Or a new copy, or whatever is not a key.
+    Mouse,
+    Key,
+    /// A key that repeats, because it is still down.
+    HeldKey,
+}
+
+/// Where the mouse has been in the list.
+#[derive(Clone, Copy)]
+struct Trail {
+    /// A moment ago, and a little later: at least `STRIDE` apart, while it moves.
+    from: NSPoint,
+    later: NSPoint,
+    /// The last time it moved.
+    last: NSPoint,
+    time: f64,
+}
+
+/// Seconds since the Mac is on, without those it slept: the clock of the events.
+fn uptime() -> f64 {
+    NSProcessInfo::processInfo().systemUptime()
+}
+
+/// What the wheel, or two fingers on a trackpad, did to the list.
+#[derive(Clone, Copy, Default)]
+struct Wheel {
+    /// How far down the list is, and how much the last change was.
+    top: f64,
+    step: f64,
+    /// Points it went by since the mouse stopped counting.
+    turned: f64,
+    last: Option<Instant>,
+    /// It was turning when the mouse stopped counting, and is still the same turn.
+    ignored: bool,
+}
+
+fn distance(a: NSPoint, b: NSPoint) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+/// Whether the mouse, that went from a point to another, may be on its way to a window
+/// beside it: it goes neither over nor under the window, which is a little taller here.
+/// The far corners count too: from below, a straight line to a button comes in from the
+/// bottom, and passes under the near one.
+fn heads_for(window: NSRect, from: NSPoint, to: NSPoint) -> bool {
+    let (left, right) = (window.min().x, window.max().x);
+    let (near, far) = if from.x < left { (left, right) } else { (right, left) };
+    let gone = (to.x - from.x) * (near - from.x).signum();
+    if (left..=right).contains(&from.x) || gone <= 0.0 || gone > (near - from.x).abs() {
+        return false;
+    }
+    let slope = |x: f64, y: f64| (y - from.y) / (x - from.x).abs();
+    let (bottom, top) = (window.min().y - WIDER, window.max().y + WIDER);
+    let rise = (to.y - from.y) / gone;
+    slope(near, bottom).min(slope(far, bottom)) <= rise && rise <= slope(near, top).max(slope(far, top))
+}
 
 /// Brings a window inside an area. It gets smaller only if there is no other way.
 pub fn fit(window: NSRect, area: NSRect) -> NSRect {
@@ -337,10 +439,11 @@ define_class!(
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
             let done = app().with_panel(|p| match event.r#type() {
-                NSEventType::KeyDown => p.key(event),
+                NSEventType::KeyDown => p.key_down(event),
                 NSEventType::FlagsChanged => p.modifiers(event.modifierFlags()),
                 NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
                     p.click_elsewhere(event);
+                    p.arrive(event);
                     p.stop_choosing()
                 }
                 _ => false,
@@ -357,7 +460,7 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> bool {
             let command = event.modifierFlags().contains(NSEventModifierFlags::Command);
-            let ours = command && letter(event) == "z" && app().with_panel(|p| p.key(event)) == Some(true);
+            let ours = command && letter(event) == "z" && app().with_panel(|p| p.key_down(event)) == Some(true);
             // SAFETY: same signature as the overridden method.
             ours || unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
@@ -412,7 +515,7 @@ pub struct Ivars {
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
     reset: OnceCell<Retained<IconButton>>,
-    chips: RefCell<Vec<Retained<NSButton>>>,
+    chips: RefCell<Vec<Retained<FilterButton>>>,
     entries: RefCell<Vec<Entry>>,
     /// The words that found them, folded.
     words: RefCell<Vec<String>>,
@@ -423,8 +526,22 @@ pub struct Ivars {
     preview_left: Cell<bool>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
     pointed: Cell<Option<i64>>,
-    /// Where the mouse was when it stopped counting, for example at the last key.
-    resting: Cell<NSPoint>,
+    /// Where the mouse was when it stopped counting, for example at the last key. None
+    /// once it has moved away from there.
+    resting: Cell<Option<NSPoint>>,
+    /// The direction it is going.
+    trail: Cell<Option<Trail>>,
+    /// It is over another clip than the selected one, maybe only on its way to the preview.
+    passing: Cell<bool>,
+    wheel: Cell<Wheel>,
+    /// The last clip that came under a mouse that stood still, and when.
+    landed: Cell<Option<(i64, f64)>>,
+    by: Cell<By>,
+    /// When the key being handled went down.
+    pressed: Cell<Option<f64>>,
+    /// Where the self-tests say that the mouse is.
+    #[cfg(feature = "self-test")]
+    mouse: Cell<NSPoint>,
     held: Cell<Option<Held>>,
     /// The clips chosen to be used together, in that order. Empty as long as the only
     /// selected one follows the mouse and the arrows.
@@ -432,6 +549,11 @@ pub struct Ivars {
     /// The user is still writing a search: the selected clip, if any, is there because the
     /// search found it, and not because they went to it.
     found: Cell<bool>,
+    /// The list is for a search with some text.
+    searching: Cell<bool>,
+    /// When the search was emptied, or ⌫ was last pressed on after that. None once it has
+    /// been about clips.
+    emptied: Cell<Option<f64>>,
     /// What was in the search at the last thing that can be undone, or undone.
     typed: RefCell<String>,
     /// What is being dragged and no row has given yet, until the drag begins.
@@ -555,11 +677,11 @@ define_class!(
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn should_select(&self, _: &NSTableView, row: NSInteger) -> bool {
             // A press does not undo a choice: it may be the beginning of a drag.
-            self.is_clip(row) && self.ivars().chosen.borrow().is_empty()
+            self.can_select(row) && self.ivars().chosen.borrow().is_empty()
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
-        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(REST) }
+        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(self.rest()) }
     }
 
     unsafe impl NSWindowDelegate for Panel {
@@ -597,6 +719,10 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
+                // On one of the chosen ones, a click is for all of them.
+                if self.order(id).is_some() {
+                    return self.choose(|ids| app().use_clips(ids, false, true));
+                }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
                 app().use_clip(id, plain, true);
             }
@@ -610,6 +736,23 @@ define_class!(
 
         #[unsafe(method(updatePreview:))]
         fn update_preview_action(&self, _: Option<&AnyObject>) { self.update_preview() }
+
+        #[unsafe(method(mouseStopped:))]
+        fn mouse_stopped(&self, _: Option<&AnyObject>) { self.land() }
+
+        /// The list moved, whoever moved it.
+        #[unsafe(method(listMoved:))]
+        fn list_moved(&self, _: &NSNotification) {
+            let (wheel, top) = (&self.ivars().wheel, self.ivars().table.visibleRect().origin.y);
+            wheel.set(Wheel { top, step: top - wheel.get().top, ..wheel.get() });
+        }
+
+        /// The user moved it, with a wheel, a trackpad or the scroll bar.
+        #[unsafe(method(listScrolled:))]
+        fn list_scrolled(&self, _: &NSNotification) { self.turned() }
+
+        #[unsafe(method(colorsChanged:))]
+        fn colors_changed(&self, _: Option<&AnyObject>) { self.recolor() }
 
         #[unsafe(method(sayResults:))]
         fn say_results_action(&self, _: Option<&AnyObject>) { voice::say(|| self.results()) }
@@ -798,8 +941,18 @@ impl Panel {
             preview_left: Cell::new(false),
             pointed: Cell::new(None),
             resting: Cell::default(),
+            trail: Cell::default(),
+            passing: Cell::default(),
+            wheel: Cell::default(),
+            landed: Cell::default(),
+            by: Cell::new(By::Mouse),
+            pressed: Cell::default(),
+            #[cfg(feature = "self-test")]
+            mouse: Cell::default(),
             chosen: RefCell::default(),
             found: Cell::new(false),
+            searching: Cell::new(false),
+            emptied: Cell::new(None),
             typed: RefCell::default(),
             held: Cell::new(None),
             also_dragged: RefCell::default(),
@@ -861,17 +1014,7 @@ impl Panel {
         let group = NSView::new(mtm);
         let mut wide = 0.0;
         for (i, name) in names.iter().enumerate() {
-            // SAFETY: the action exists on this class.
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(name),
-                    Some(self),
-                    Some(sel!(chipClicked:)),
-                    mtm,
-                )
-            };
-            b.setButtonType(NSButtonType::PushOnPushOff);
-            b.setBezelStyle(NSBezelStyle::AccessoryBar);
+            let b = FilterButton::new(mtm, name, i == 0, self, sel!(chipClicked:));
             b.setTag(i as NSInteger);
             b.setRefusesFirstResponder(true);
             // One of them is on, and choosing another turns it off.
@@ -935,6 +1078,16 @@ impl Panel {
         // SAFETY: a menu built and used on the main thread.
         unsafe { t.setMenu(Some(&menu)) };
         scroll.setDocumentView(Some(t));
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        // SAFETY: this object has these methods, and stops listening when it closes.
+        unsafe {
+            let center = NSNotificationCenter::defaultCenter();
+            let moved = NSViewBoundsDidChangeNotification;
+            center.addObserver_selector_name_object(self, sel!(listMoved:), Some(moved), Some(&clip));
+            let scrolled = NSScrollViewDidLiveScrollNotification;
+            center.addObserver_selector_name_object(self, sel!(listScrolled:), Some(scrolled), Some(&scroll));
+        }
         page.addSubview(&scroll);
         scroll.add_edges(&page);
         // Scroll bars that always show, as with a mouse, take some of the width.
@@ -1096,16 +1249,55 @@ impl Panel {
         crate::app::present(&v.window, true);
         self.write_in(&v.search);
         v.known.set(v.window.frame());
+        // SAFETY: the selector exists on this class and takes one object. The names are
+        // AppKit's own.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(colorsChanged:),
+                Some(NSSystemColorsDidChangeNotification),
+                None,
+            );
+            NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(
+                self,
+                sel!(colorsChanged:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
+        }
         // Set last, or activation changes while opening would close it.
         v.window.setDelegate(Some(ProtocolObject::from_ref(self)));
+    }
+
+    /// The colors of the Mac, or how strong it wants them, have changed. What is on show
+    /// takes the new ones where it is.
+    fn recolor(&self) {
+        let v = self.ivars();
+        v.chips.borrow().iter().for_each(|b| b.recolor());
+        self.icon_buttons().for_each(|b| b.recolor());
+        v.hint.setTextColor(Some(&views::soft_text()));
+        v.empty.setTextColor(Some(&views::soft_text()));
+        for row in 0..v.table.numberOfRows() {
+            // Only those on show: the others are made when they appear.
+            let Some(cell) = v.table.viewAtColumn_row_makeIfNecessary(0, row, false) else { continue };
+            match cell.downcast_ref::<ClipCell>() {
+                Some(clip) => clip.recolor(),
+                None => cell.subviews().iter().filter_map(|l| l.downcast::<NSTextField>().ok()).for_each(|l| {
+                    l.setTextColor(Some(&views::small_text()));
+                }),
+            }
+        }
+        if v.preview.borrow().is_some() {
+            self.close_preview();
+            self.update_preview();
+        }
     }
 
     /// Gives the keyboard to a text field, with the caret in the chosen color.
     fn write_in(&self, field: &NSTextField) {
         self.ivars().window.makeFirstResponder(Some(field));
-        let tint = app().look().tint;
-        if let Some(e) = editor(field).filter(|_| tint != Tint::Mac) {
-            e.setInsertionPointColor(Some(&views::color(tint)));
+        if let Some(e) = editor(field) {
+            e.setInsertionPointColor(Some(&views::color(app().look().tint)));
         }
     }
 
@@ -1114,6 +1306,11 @@ impl Panel {
         // What was written so far is kept, as when one clicks elsewhere in the Finder.
         self.stop_naming(true);
         self.settle();
+        // SAFETY: this object, which asked for the notifications.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver(self);
+            NSWorkspace::sharedWorkspace().notificationCenter().removeObserver(self);
+        }
         // SAFETY: cancels only requests made by this object.
         unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(self) };
         v.window.setDelegate(None);
@@ -1138,6 +1335,12 @@ impl Panel {
     fn load(&self) -> Vec<Entry> {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
+        // Every change of the text comes here, whatever made it.
+        if v.searching.replace(!typed.is_empty()) && typed.is_empty() {
+            // The clock of the events. A pause that has begun only gets longer.
+            let now = uptime();
+            v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
+        }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
@@ -1203,7 +1406,7 @@ impl Panel {
         // The selected clip is gone: stay on the same line.
         let near = || {
             let len = v.entries.borrow().len() as NSInteger;
-            (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.is_clip(*r))
+            (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.can_select(*r))
         };
         let next = id.and_then(|id| self.row_of(id).or_else(near));
         self.move_rows(before, why, id, next.as_slice());
@@ -1487,6 +1690,10 @@ impl Panel {
         matches!(self.entry(row), Some(Entry::Clip { .. }))
     }
 
+    fn can_select(&self, row: NSInteger) -> bool {
+        self.entry(row).is_some_and(|e| e.can_be_selected())
+    }
+
     fn row_of(&self, id: i64) -> Option<NSInteger> {
         let entries = self.ivars().entries.borrow();
         entries.iter().position(|e| matches!(e, Entry::Clip { id: i, .. } if *i == id)).map(|r| r as NSInteger)
@@ -1643,16 +1850,26 @@ impl Panel {
 
     // MARK: Several clips
 
-    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. False for the
-    /// other clicks, which are not for this.
+    /// A click with ⌘ adds a clip to the chosen ones, or takes it away. Once there are
+    /// some, one with ⇧ adds all those up to there. False for the other clicks, which are
+    /// not for this.
     pub fn pick(&self, row: NSInteger, flags: NSEventModifierFlags) -> bool {
         let clip = self.entry(row).and_then(|e| e.clip());
         let flags = self.not_held(flags);
         let picks = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Control);
+        let stretches = !picks && flags.contains(NSEventModifierFlags::Shift);
+        if clip.is_some() && stretches && !self.ivars().chosen.borrow().is_empty() {
+            let more = stretched(&self.ivars().entries.borrow(), &self.chosen(), row as usize);
+            if let Some(more) = more {
+                self.set_chosen(more);
+                self.say_chosen();
+            }
+            return true;
+        }
         let Some(id) = clip.filter(|_| picks) else { return false };
         self.stop_naming(true);
         // Selected by the mouse that came to click it, it has not been chosen yet.
-        let already = self.ivars().chosen.borrow().contains(&id);
+        let already = self.order(id).is_some();
         let mut chosen = self.chosen();
         chosen.retain(|c| *c != id);
         if !already {
@@ -1699,7 +1916,7 @@ impl Panel {
         v.found.set(false);
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
-        self.schedule_preview(REST);
+        self.schedule_preview(self.rest());
     }
 
     /// From here on there is only one selected clip again, or none.
@@ -1747,7 +1964,7 @@ impl Panel {
     /// One clip or several, at once: they can come back until the panel closes.
     fn delete(&self) {
         let chosen = self.chosen();
-        if !chosen.is_empty() {
+        if !chosen.is_empty() && !self.just_landed(&chosen) {
             self.settle_text();
             app().delete(&chosen);
         }
@@ -1919,78 +2136,225 @@ impl Panel {
     pub fn select_first(&self) {
         self.ignore_mouse();
         self.ivars().table.scrollRowToVisible(0);
-        match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.is_clip(*r)) {
+        match (0..self.ivars().entries.borrow().len() as NSInteger).find(|r| self.can_select(*r)) {
             Some(r) => self.show_row(r),
             None => self.select_none(),
         }
     }
 
-    /// Moves by `step` clips, skipping titles. Single steps wrap around, and with
-    /// nothing selected they start from either end. With several clips, from the last one.
+    /// Moves by `step` rows, skipping titles. Single steps wrap around, but not those of a
+    /// key held down: nobody could stop at the end. With nothing selected they start from
+    /// either end, and with several clips from the last one.
     pub fn step(&self, step: isize) {
-        let clips: Vec<NSInteger> =
-            (0..self.ivars().entries.borrow().len() as NSInteger).filter(|r| self.is_clip(*r)).collect();
-        if clips.is_empty() {
+        let v = self.ivars();
+        let rows: Vec<NSInteger> = (0..v.entries.borrow().len() as NSInteger).filter(|r| self.can_select(*r)).collect();
+        if rows.is_empty() {
             return;
         }
         self.ignore_mouse();
-        let row = self.chosen().last().and_then(|id| self.row_of(*id)).unwrap_or(-1);
-        let len = clips.len() as isize;
+        let held = v.by.get() == By::HeldKey;
+        let several = v.chosen.borrow().last().and_then(|id| self.row_of(*id));
+        let row = several.unwrap_or_else(|| v.table.selectedRow());
+        let len = rows.len() as isize;
         let outside = if step == -1 { len } else { -1 };
-        let at = clips.iter().position(|r| *r == row).map_or(outside, |p| p as isize);
-        let next = if step.abs() == 1 { (at + step).rem_euclid(len) } else { (at + step).clamp(0, len - 1) };
+        let at = rows.iter().position(|r| *r == row).map_or(outside, |p| p as isize);
+        let wraps = step.abs() == 1 && !held;
+        let next = if wraps { (at + step).rem_euclid(len) } else { at.saturating_add(step).clamp(0, len - 1) };
+        if held && next == at && several.is_none() {
+            // Already there, and already said.
+            return;
+        }
         if next == 0 {
             self.select_first()
         } else {
-            self.select(clips[next as usize])
+            self.select(rows[next as usize])
         }
         self.say_selected();
     }
 
-    /// From here on the mouse counts once it moves: a list that opens or scrolls
-    /// under it, or a preview that comes there, means nothing.
+    /// How long the preview waits. Whoever goes from clip to clip with a key wants to see
+    /// each one. The mouse and a key held down also cross those nobody wants.
+    fn rest(&self) -> f64 {
+        let v = self.ivars();
+        if v.by.get() == By::Key && v.preview.borrow().is_some() { 0.0 } else { REST }
+    }
+
+    // MARK: Mouse
+
+    /// From here on the mouse counts once it moves by more than a bump: a list that opens
+    /// or scrolls under it, or a preview that comes there, means nothing.
     fn ignore_mouse(&self) {
-        self.ivars().resting.set(NSEvent::mouseLocation());
+        let v = self.ivars();
+        v.resting.set(Some(self.mouse()));
+        v.trail.set(None);
+        self.forget_stop();
+        let wheel = v.wheel.get();
+        let ignored = wheel.last.is_some_and(|t| t.elapsed().as_secs_f64() < SAME_TURN);
+        v.wheel.set(Wheel { turned: 0.0, ignored, ..wheel });
         self.point_at(None);
     }
 
     fn mouse_counts(&self) -> bool {
-        // Whoever runs the tests may move it over the panel.
-        app().live() && NSEvent::mouseLocation() != self.ivars().resting.get() && self.ivars().naming.borrow().is_none()
+        let v = self.ivars();
+        if v.naming.borrow().is_some() {
+            return false;
+        }
+        let (from, now) = (v.resting.get(), self.mouse());
+        if from.is_some_and(|from| distance(from, now) <= SLIP) {
+            return false;
+        }
+        v.resting.set(None);
+        if let Some(from) = from {
+            v.trail.set(Some(Trail { from, later: now, last: now, time: uptime() }));
+        }
+        true
+    }
+
+    /// Where the mouse is on the screen.
+    fn mouse(&self) -> NSPoint {
+        #[cfg(feature = "self-test")]
+        if !app().live() {
+            return self.ivars().mouse.get();
+        }
+        NSEvent::mouseLocation()
     }
 
     /// The mouse is on a row, or on none.
     pub fn hover(&self, row: NSInteger) {
-        if self.mouse_counts() {
+        // Whoever runs the tests may move it over the panel.
+        if app().live() && self.mouse_counts() {
             self.point_at_row(row);
         }
     }
 
     fn hover_preview(&self, event: Option<&NSEvent>) {
-        if self.mouse_counts() {
+        if app().live() && self.mouse_counts() {
+            self.ivars().trail.set(None);
             self.point_at_preview(event.map(|e| e.locationInWindow()));
         }
     }
 
     pub fn point_at_row(&self, row: NSInteger) {
+        let v = self.ivars();
         // The mouse only has to be bumped, and letting go would use another clip.
-        if self.ivars().held.get().is_some_and(|h| h.choosing) {
+        if v.held.get().is_some_and(|h| h.choosing) {
             return;
         }
-        let clip = match self.entry(row) {
-            Some(Entry::Clip { id, .. }) => Some(id),
-            _ => None,
-        };
-        self.point_at(clip);
+        let from = self.follow_mouse(row);
         // Chosen clips stay: the mouse is only on its way to the next one.
-        let follows = self.ivars().chosen.borrow().is_empty();
-        if follows && clip.is_some() {
-            self.ivars().found.set(false);
-            if row != self.ivars().table.selectedRow() {
+        let follows = v.chosen.borrow().is_empty();
+        if follows && from.is_some_and(|from| self.heads_for_preview(from, row)) {
+            // Asked again at every move, so it only comes when the mouse stops.
+            v.passing.set(true);
+            return self.soon(sel!(mouseStopped:), STOPPED_AFTER);
+        }
+        self.forget_stop();
+        self.point_at(self.entry(row).and_then(|e| e.clip()));
+        if follows && self.can_select(row) {
+            v.found.set(false);
+            if row != v.table.selectedRow() {
                 let set = NSIndexSet::indexSetWithIndex(row as usize);
-                self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
+                v.table.selectRowIndexes_byExtendingSelection(&set, false);
             }
         }
+    }
+
+    /// Takes note of where the mouse is, and gives where it was a moment ago. Outside the
+    /// list it starts again, and after a pause from where it stood still.
+    fn follow_mouse(&self, row: NSInteger) -> Option<NSPoint> {
+        let (trail, now, time) = (&self.ivars().trail, self.mouse(), uptime());
+        if row < 0 {
+            trail.set(None);
+            return None;
+        }
+        let mut t = trail.get().unwrap_or(Trail { from: now, later: now, last: now, time });
+        if time - t.time > STOPPED_AFTER {
+            (t.from, t.later) = (t.last, t.last);
+        }
+        let from = t.from;
+        if distance(t.later, now) >= STRIDE {
+            (t.from, t.later) = (t.later, now);
+        }
+        trail.set(Some(Trail { last: now, time, ..t }));
+        Some(from)
+    }
+
+    /// Going to the buttons of the preview, the mouse crosses other clips. If it selected
+    /// them, those buttons would be about another clip.
+    fn heads_for_preview(&self, from: NSPoint, row: NSInteger) -> bool {
+        let v = self.ivars();
+        let selected = v.table.selectedRow();
+        let preview = v.preview.borrow().as_ref().map(|p| p.window().frame());
+        selected >= 0 && row != selected && preview.is_some_and(|window| heads_for(window, from, self.mouse()))
+    }
+
+    fn forget_stop(&self) {
+        self.ivars().passing.set(false);
+        // SAFETY: cancels only a request made by this object.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(mouseStopped:), None);
+        }
+    }
+
+    fn row_under_mouse(&self) -> NSInteger {
+        self.row_at(self.ivars().window.convertPointFromScreen(self.mouse()))
+    }
+
+    /// The row at a point of the window, if that part of the list is on show.
+    fn row_at(&self, point: NSPoint) -> NSInteger {
+        let table = &self.ivars().table;
+        let at = table.convertPoint_fromView(point, None);
+        if table.mouse_inRect(at, table.visibleRect()) { table.rowAtPoint(at) } else { -1 }
+    }
+
+    /// The wheel counts like the mouse, after as many points. Where the list goes by
+    /// itself, after a flick, a key that came meanwhile wins until the next turn.
+    fn turned(&self) {
+        let v = self.ivars();
+        // With a button down it is the scroll bar, or a clip on its way.
+        if v.naming.borrow().is_some() || app().live() && NSEvent::pressedMouseButtons() != 0 {
+            return;
+        }
+        let wheel = v.wheel.get();
+        let same = wheel.last.is_some_and(|t| t.elapsed().as_secs_f64() < SAME_TURN);
+        let ignored = wheel.ignored && same;
+        let turned = if ignored { 0.0 } else { wheel.turned + wheel.step.abs() };
+        v.wheel.set(Wheel { turned, ignored, step: 0.0, last: Some(Instant::now()), ..wheel });
+        if ignored || v.resting.get().is_some() && turned <= SLIP {
+            return;
+        }
+        v.resting.set(None);
+        self.land();
+    }
+
+    /// A click says that the mouse was not on its way to anything else. It is about the clip
+    /// where it happened: by now the mouse may be somewhere else.
+    fn arrive(&self, click: &NSEvent) {
+        let v = self.ivars();
+        v.landed.set(None);
+        if v.passing.get() {
+            v.trail.set(None);
+            self.point_at_row(self.row_at(click.locationInWindow()));
+        }
+    }
+
+    /// Points at the row that is now under a mouse that stands still.
+    fn land(&self) {
+        let v = self.ivars();
+        v.trail.set(None);
+        let before = v.table.selectedRow();
+        self.point_at_row(self.row_under_mouse());
+        if let Some(id) = self.selected().filter(|_| v.table.selectedRow() != before) {
+            v.landed.set(Some((id, uptime())));
+        }
+    }
+
+    /// Whether this clip came under the mouse by itself, and nobody could have seen it yet
+    /// when the key went down. On a busy Mac the key may be handled much later.
+    fn just_landed(&self, chosen: &[i64]) -> bool {
+        let v = self.ivars();
+        let when = v.pressed.get().unwrap_or_else(uptime);
+        v.landed.get().is_some_and(|(id, landed)| chosen == [id] && when - landed < SEEN_AFTER)
     }
 
     /// The same, on a point of the preview or outside it.
@@ -2029,19 +2393,9 @@ impl Panel {
         self.say_filter();
     }
 
-    /// The filter in use has the same color as the selected clip. Only the one of
-    /// the Mac comes by itself.
     fn mark_filter(&self) {
-        let tint = app().look().tint;
-        for (i, b) in self.ivars().chips.borrow().iter().enumerate() {
-            let on = i == self.ivars().filter.get();
-            b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-            if tint != Tint::Mac {
-                views::fill(b, on.then(|| views::color(tint)).as_deref(), 6.0);
-                b.setBordered(!on);
-                b.setContentTintColor(on.then(|| views::color_over(tint)).as_deref());
-            }
-        }
+        let v = self.ivars();
+        v.chips.borrow().iter().enumerate().for_each(|(i, b)| b.turn(i == v.filter.get()));
     }
 
     // MARK: Names
@@ -2135,7 +2489,9 @@ impl Panel {
         let Some(held) = v.held.get() else { return false };
         v.held.set(Some(Held { choosing: true, ..held }));
         if self.selected().is_some() {
+            v.by.set(By::Key);
             self.step(1);
+            v.by.set(By::Mouse);
             return true;
         }
         self.ignore_mouse();
@@ -2193,6 +2549,19 @@ impl Panel {
 
     // MARK: Keyboard
 
+    /// A key is down. After any of them the mouse has to move again, and a check that was
+    /// waiting for it to stop would change the clip that the key is about.
+    pub fn key_down(&self, event: &NSEvent) -> bool {
+        let (by, pressed) = (&self.ivars().by, &self.ivars().pressed);
+        self.ignore_mouse();
+        pressed.set(Some(event.timestamp()));
+        by.set(if event.isARepeat() { By::HeldKey } else { By::Key });
+        let done = self.key(event);
+        by.set(By::Mouse);
+        pressed.set(None);
+        done
+    }
+
     /// Handles a key before the search field sees it. True when consumed.
     pub fn key(&self, event: &NSEvent) -> bool {
         let v = self.ivars();
@@ -2207,6 +2576,9 @@ impl Panel {
         self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
         let editor = editor(name.as_deref().unwrap_or(&v.search));
+        // ⌫ and the forward delete of full keyboards. What is being composed is text too.
+        let erases = matches!(code, 51 | 117);
+        let about_text = erases && self.still_erasing_text(event);
         // Never interfere with accents and Asian input methods while composing.
         if editor.as_ref().is_some_and(|e| {
             let marked: bool = unsafe { msg_send![&**e, hasMarkedText] };
@@ -2227,8 +2599,12 @@ impl Panel {
         let control = flags.contains(NSEventModifierFlags::Control);
         let option = flags.contains(NSEventModifierFlags::Option);
         let page = 8;
+        // ⌫ alone, also when the modifiers of the shortcut are still down, is for clips
+        // once there is no text left.
+        let for_clips =
+            erases && v.search.stringValue().is_empty() && system::to_carbon(self.not_held(event.modifierFlags())) == 0;
         // One press is one clip deleted or pinned, however long it is.
-        if command && event.isARepeat() && (code == 51 || letter(event) == "p") {
+        if event.isARepeat() && (for_clips || command && (code == 51 || letter(event) == "p")) {
             return true;
         }
         let undo = command && !shift && letter(event) == "z";
@@ -2265,6 +2641,11 @@ impl Panel {
                 }
             }
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
+            51 | 117 if for_clips => {
+                if !about_text {
+                    self.delete();
+                }
+            }
             // Whoever is still writing means the text, as everywhere else on the Mac.
             51 if command && v.found.get() => {
                 if let Some(e) = editor {
@@ -2288,6 +2669,20 @@ impl Panel {
             v.held.set(held);
         }
         true
+    }
+
+    /// Whether this ⌫ is still about the text of the search. Whoever empties it with many
+    /// presses, or a long one, does not stop at the last letter, and a mouse that is only
+    /// bumped selects a clip meanwhile. So the ones that follow do nothing, until a pause.
+    fn still_erasing_text(&self, event: &NSEvent) -> bool {
+        let v = self.ivars();
+        let now = event.timestamp();
+        let goes_on = v.emptied.get().is_some_and(|last| event.isARepeat() || now - last < EMPTIED_PAUSE);
+        let about_text = goes_on || !v.search.stringValue().is_empty();
+        // Keys pressed before the search was emptied may arrive after.
+        let last = v.emptied.get().map_or(now, |last| last.max(now));
+        v.emptied.set(about_text.then_some(last));
+        about_text
     }
 
     /// `key` was pressed with Command, or else with Control.
@@ -2416,11 +2811,12 @@ impl Panel {
         };
         let typed = format!("{} ", Query::redated(&search.stringValue().to_string(), &date));
         search.setStringValue(&NSString::from_str(&typed));
+        // Before the selection: it brings the keyboard back from a name being written.
+        self.search();
         if let Some(e) = search.currentEditor() {
             let until = if selected > 0 { &date } else { &typed };
             e.setSelectedRange(NSRange::new(until.encode_utf16().count() - selected, selected));
         }
-        self.search();
     }
 
     /// What can be done with the clip in a row.
@@ -2442,6 +2838,8 @@ impl Panel {
             self.select_first();
         }
         let Some(row) = self.chosen().last().and_then(|id| self.row_of(*id)) else { return };
+        // What is chosen in a menu is chosen on purpose.
+        self.ivars().landed.set(None);
         let menu = NSMenu::new(self.mtm());
         self.add_actions_to_chosen(&menu);
         let table = &self.ivars().table;
@@ -2494,7 +2892,7 @@ impl Panel {
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| self.add_action(menu, title, action);
-        let formatted = matches!(clip.kind, Kind::Text | Kind::Link);
+        let formatted = app().has_format(&clip);
         if app().settings().paste_directly {
             add(tr().paste, sel!(pasteClip:));
             if formatted {
@@ -2612,6 +3010,10 @@ impl Panel {
 
     /// The same as a click on a clip.
     pub fn press(&self, id: i64) -> bool {
+        if self.order(id).is_some() {
+            self.soon(sel!(pasteClip:), 0.0);
+            return true;
+        }
         self.run(id, sel!(pasteClip:))
     }
 
@@ -2725,7 +3127,6 @@ impl Panel {
         self.icon_buttons().find(|b| b.action() == Some(sel!(openDays:)))
     }
 
-    #[cfg(feature = "self-test")]
     fn icon_buttons(&self) -> impl Iterator<Item = Retained<IconButton>> {
         let page = self.ivars().window.contentView().expect("contents");
         page.subviews().to_vec().into_iter().filter_map(|v| v.downcast::<IconButton>().ok())
@@ -2769,6 +3170,21 @@ impl Panel {
         // Queued first: from the press on, the list waits for the button to come up.
         window.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
         window.sendEvent(&event(NSEventType::LeftMouseDown));
+    }
+
+    /// The mouse goes to a point of the screen, as the self-tests say.
+    #[cfg(feature = "self-test")]
+    pub fn move_mouse(&self, to: NSPoint) {
+        self.ivars().mouse.set(to);
+        if self.mouse_counts() {
+            self.point_at_row(self.row_under_mouse());
+        }
+    }
+
+    /// The same, before the panel hears about it.
+    #[cfg(feature = "self-test")]
+    pub fn mouse_is_at(&self, at: NSPoint) {
+        self.ivars().mouse.set(at);
     }
 
     /// The button of what the footer says, when it has one.
@@ -2930,6 +3346,23 @@ mod tests {
     }
 
     #[test]
+    fn the_selection_stretches_to_a_row() {
+        let clip = |id| Entry::Clip { id, nth: id as u32 };
+        // Clip 1 is in row 1, clip 3 in row 4.
+        let mut list = vec![Entry::Header(Section::Pinned), clip(1), clip(2), Entry::Header(Section::Today)];
+        list.extend((3..=6).map(clip));
+        let to = |chosen: &[i64], row| stretched(&list, chosen, row);
+        assert_eq!(to(&[2], 5), Some(vec![2, 3, 4]), "past a title");
+        assert_eq!(to(&[4], 1), Some(vec![4, 3, 2, 1]), "upwards, in that order");
+        assert_eq!(to(&[1, 5, 3], 7), Some(vec![1, 5, 3, 4, 6]), "from the last one, over those already there");
+        assert_eq!(to(&[2, 3], 4), Some(vec![2, 3]), "to the last one");
+        assert_eq!(to(&[2, 3], 2), Some(vec![2, 3]), "nothing new on the way");
+        assert_eq!(to(&[], 4), None);
+        assert_eq!(to(&[99], 4), None, "a clip that is gone");
+        assert_eq!(to(&[2], 8), None, "a row that is gone");
+    }
+
+    #[test]
     fn pinned_clips_land_among_themselves() {
         let clip = |id| Entry::Clip { id, nth: id as u32 };
         let list = [
@@ -2977,6 +3410,33 @@ mod tests {
         assert_eq!(start(&list[..3], Some(1)), Some(2), "there are no others");
         assert_eq!(start(&[today, c(3)], Some(3)), Some(1), "it is the only one");
         assert_eq!(start(&[], None), None);
+    }
+
+    #[test]
+    fn the_mouse_goes_to_the_preview_or_not() {
+        let from = NSPoint::new(100.0, 200.0);
+        let to = |x: f64, y: f64| NSPoint::new(from.x + x, from.y + y);
+        // On the right, from 100 points under the mouse to 300 over it, with some margin.
+        let right = rect(300.0, 100.0 + WIDER, 272.0, 400.0 - 2.0 * WIDER);
+        for (x, y) in [(10.0, 0.0), (10.0, 14.0), (10.0, -4.0), (200.0, 300.0), (200.0, -100.0)] {
+            assert!(heads_for(right, from, to(x, y)), "to {x}, {y}");
+        }
+        for (x, y) in [(0.0, 0.0), (0.0, 10.0), (0.0, -10.0), (10.0, 16.0), (10.0, -6.0), (-10.0, 0.0), (210.0, 0.0)] {
+            assert!(!heads_for(right, from, to(x, y)), "not to {x}, {y}");
+        }
+        // The same on the left.
+        let left = rect(-372.0, right.origin.y, 272.0, right.size.height);
+        assert!(heads_for(left, from, to(-10.0, 14.0)) && heads_for(left, from, to(-200.0, -100.0)));
+        assert!(!heads_for(left, from, to(-10.0, 16.0)) && !heads_for(left, from, to(10.0, 0.0)));
+        // From below, a button at the far end is on a line that passes under the near corner.
+        let above = rect(300.0, 400.0 + WIDER, 300.0, 100.0);
+        assert!(heads_for(above, from, to(10.0, 5.0)) && heads_for(above, from, to(10.0, 15.0)));
+        assert!(!heads_for(above, from, to(10.0, 3.0)) && !heads_for(above, from, to(10.0, 18.0)));
+        // Under or over it, as with a very wide panel, there is no way to go.
+        let over = rect(50.0, 300.0, 272.0, 400.0);
+        assert!(!heads_for(over, from, to(0.0, 50.0)) && !heads_for(over, from, to(50.0, 50.0)));
+        let touching = rect(100.0, 100.0, 272.0, 400.0);
+        assert!(!heads_for(touching, from, to(10.0, 0.0)));
     }
 
     #[test]

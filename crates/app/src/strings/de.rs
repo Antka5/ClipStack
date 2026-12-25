@@ -60,7 +60,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fixieren",
     unpin: "Lösen",
     save: "Sichern\u{a0}…",
-    plain_text: "Ohne Format",
     open_page: "Seite öffnen",
 
     selected: |n| format!("{n} Elemente ausgewählt"),
@@ -127,8 +126,9 @@ pub const STRINGS: Strings = Strings {
     shortcut: "Kurzbefehl",
     shortcut_tip: "Klicke und drücke dann den neuen Kurzbefehl",
     press_keys: "Tasten drücken\u{a0}…",
+    needs_modifier: "Mit ⌘, ⌥ oder ⌃",
     shortcut_taken: "Dieser Kurzbefehl wird bereits verwendet",
-    open: "Öffnen",
+    open: "Fenster öffnen",
     at_pointer: "Am Mauszeiger",
     under_icon: "Unter dem Menüleistensymbol",
     in_the_middle: "In der Bildschirmmitte",
@@ -148,6 +148,7 @@ pub const STRINGS: Strings = Strings {
     startup: "Start",
     open_at_login: "Bei der Anmeldung öffnen",
     change_refused: "macOS hat die Änderung abgelehnt",
+    settings_file: "Einstellungsdatei",
     settings: "Einstellungen",
     export: "Exportieren\u{a0}…",
     import: "Importieren\u{a0}…",
@@ -195,16 +196,15 @@ pub const STRINGS: Strings = Strings {
 
     also_save: "Auch sichern",
     text_in_images: "Text in Bildern",
-    read_images: "Lesen, zum Suchen und Kopieren",
+    read_images: "Erkennen, zum Suchen und Kopieren",
     read_images_note: "Das geschieht auf deinem Mac, nichts wird verschickt.",
     keep_text: "Text behalten",
     keep_images: "Bilder behalten",
     keep_files: "Dateien behalten",
-    use_at_most: "Höchstens belegen",
+    use_at_most: "Maximaler Platz",
     limits_note: "Neue Limits gelten nach einigen Minuten. Fixierte Elemente bleiben immer erhalten.",
     in_use: "Belegt",
     clips: |n, size| if n == 1 { format!("1 Element, {size}") } else { format!("{n} Elemente, {size}") },
-    clear_button: "Löschen\u{a0}…",
     one_day: "1 Tag",
     one_week: "1 Woche",
     one_month: "1 Monat",
@@ -220,7 +220,7 @@ pub const STRINGS: Strings = Strings {
     confidential_note: "Inhalte, die Passwortmanager als vertraulich markieren, werden nie gesichert, egal aus welcher App.",
 
     version: "Version",
-    code: "Code auf GitHub",
+    code: "Auf GitHub ansehen",
     daily_check: "Automatisch nach Updates suchen",
     uninstall: "Copylatch deinstallieren\u{a0}…",
 
@@ -252,7 +252,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Was du kopiert hast, wurde bewegt, umbenannt oder gelöscht.",
     update_not_installed: "Das Update wurde nicht installiert",
     cannot_look: "Copylatch konnte nicht nach Updates suchen",
+    check_connection: "Prüfe deine Internetverbindung und versuche es erneut.",
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch konnte nicht an seinen Platz zurückgelegt werden. Deine bisherige Version liegt in diesem Ordner:\n{folder}"
+        )
+    },
 };

@@ -58,7 +58,6 @@ pub const STRINGS: Strings = Strings {
     pin: "置顶",
     unpin: "取消置顶",
     save: "存储…",
-    plain_text: "纯文本",
     open_page: "打开网页",
 
     selected: |n| format!("已选择 {n} 个项目"),
@@ -125,6 +124,7 @@ pub const STRINGS: Strings = Strings {
     shortcut: "快捷键",
     shortcut_tip: "点按，然后按下新的快捷键",
     press_keys: "请按下按键…",
+    needs_modifier: "请加上 ⌘、⌥ 或 ⌃",
     shortcut_taken: "此快捷键已被占用",
     open: "打开位置",
     at_pointer: "鼠标指针处",
@@ -146,6 +146,7 @@ pub const STRINGS: Strings = Strings {
     startup: "启动",
     open_at_login: "登录时打开",
     change_refused: "macOS 拒绝了此更改",
+    settings_file: "设置文件",
     settings: "设置",
     export: "导出…",
     import: "导入…",
@@ -202,7 +203,6 @@ pub const STRINGS: Strings = Strings {
     limits_note: "新的限制会在几分钟后生效。置顶的项目始终保留。",
     in_use: "已占用",
     clips: |n, size| format!("{n} 个项目，{size}"),
-    clear_button: "清除…",
     one_day: "1 天",
     one_week: "1 周",
     one_month: "1 个月",
@@ -218,7 +218,7 @@ pub const STRINGS: Strings = Strings {
     confidential_note: "无论来自哪个 App，密码管理器标记为机密的内容都不会被存储。",
 
     version: "版本",
-    code: "GitHub 上的代码",
+    code: "在 GitHub 上查看",
     daily_check: "自动检查更新",
     uninstall: "卸载 Copylatch…",
 
@@ -250,7 +250,9 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "你拷贝的项目已被移动、重新命名或删除。",
     update_not_installed: "更新未能安装",
     cannot_look: "Copylatch 无法检查更新",
+    check_connection: "请检查互联网连接，然后重试。",
     bad_answer: "GitHub 的响应无效。",
     not_genuine: "下载的文件不是正版 Copylatch 更新，因此已被删除。",
     cannot_replace: "macOS 不允许 Copylatch 替换自身。",
+    old_version_kept: |folder| format!("无法将 Copylatch 放回原位。之前的版本位于此文件夹：\n{folder}"),
 };

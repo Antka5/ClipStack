@@ -79,7 +79,6 @@ pub struct Strings {
     pub pin: &'static str,
     pub unpin: &'static str,
     pub save: &'static str,
-    pub plain_text: &'static str,
     pub open_page: &'static str,
 
     pub selected: fn(u64) -> String,
@@ -146,6 +145,7 @@ pub struct Strings {
     pub shortcut: &'static str,
     pub shortcut_tip: &'static str,
     pub press_keys: &'static str,
+    pub needs_modifier: &'static str,
     pub shortcut_taken: &'static str,
     pub open: &'static str,
     pub at_pointer: &'static str,
@@ -167,6 +167,7 @@ pub struct Strings {
     pub startup: &'static str,
     pub open_at_login: &'static str,
     pub change_refused: &'static str,
+    pub settings_file: &'static str,
     pub settings: &'static str,
     pub export: &'static str,
     pub import: &'static str,
@@ -195,7 +196,6 @@ pub struct Strings {
     pub limits_note: &'static str,
     pub in_use: &'static str,
     pub clips: fn(u64, &str) -> String,
-    pub clear_button: &'static str,
     pub one_day: &'static str,
     pub one_week: &'static str,
     pub one_month: &'static str,
@@ -243,9 +243,11 @@ pub struct Strings {
     pub nothing_to_share_detail: &'static str,
     pub update_not_installed: &'static str,
     pub cannot_look: &'static str,
+    pub check_connection: &'static str,
     pub bad_answer: &'static str,
     pub not_genuine: &'static str,
     pub cannot_replace: &'static str,
+    pub old_version_kept: fn(&str) -> String,
 }
 
 pub struct SoundNames {
