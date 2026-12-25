@@ -1,5 +1,5 @@
-//! A small window to change a text before pasting it, or for good. It takes the
-//! place of the panel, and like the panel it leaves the app in use where it is.
+//! A small window to change a text before pasting it, or for good, and to write a new one.
+//! It takes the place of the panel, and like the panel it leaves the app in use where it is.
 
 use crate::app::app;
 use crate::panel::fit;
@@ -12,11 +12,14 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSFont, NSPanel, NSScrollView, NSStackView, NSStackViewGravity, NSTextDelegate, NSTextField,
-    NSTextView, NSTextViewDelegate, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSControlTextEditingDelegate, NSEvent,
+    NSEventModifierFlags, NSEventType, NSFloatingWindowLevel, NSFont, NSPanel, NSScrollView, NSStackView,
+    NSStackViewGravity, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
+    NSWindow, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSRange, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+};
 use std::cell::{Cell, OnceCell};
 
 /// The longest text that opens here. What is longer is for a real editor.
@@ -29,6 +32,9 @@ const NOTE: f64 = 22.0;
 /// The room for the text. It has the height it needs, between these two.
 const WIDTH: f64 = 440.0;
 const HEIGHTS: [f64; 2] = [110.0, 380.0];
+/// The field for the name of a new text, and what is between it and its label.
+const NAME: f64 = 26.0;
+const GAP: f64 = 10.0;
 
 define_class!(
     // SAFETY: NSPanel may be subclassed and EditorPanel has no Drop.
@@ -56,6 +62,8 @@ pub struct Ivars {
     /// The clip it comes from. Nothing for a new text.
     clip: Option<i64>,
     text: OnceCell<Retained<NSTextView>>,
+    /// Only for a new text: the others get their name in the panel.
+    name: OnceCell<Retained<NSTextField>>,
     /// To tell whether anything changed.
     before: Retained<NSString>,
     /// What can be done, or else the question before throwing the changes away.
@@ -65,7 +73,7 @@ pub struct Ivars {
     /// Over the buttons: what would be lost, or why the text is still here.
     note: Retained<NSTextField>,
     /// Without a text there is nothing to save or to use.
-    needs_text: OnceCell<[Retained<NSButton>; 2]>,
+    needs_text: OnceCell<Vec<Retained<NSButton>>>,
     closed: Cell<bool>,
 }
 
@@ -93,6 +101,10 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _: &NSNotification) {
             self.ivars().window.setDelegate(None);
+            if let Some(name) = self.ivars().name.get() {
+                // SAFETY: nobody has to hear about a field that goes away.
+                unsafe { name.setDelegate(None) };
+            }
             self.ivars().closed.set(true);
             app().editor_closed();
         }
@@ -100,16 +112,15 @@ define_class!(
 
     unsafe impl NSTextDelegate for Editor {
         #[unsafe(method(textDidChange:))]
-        fn text_changed(&self, _: &NSNotification) {
-            self.ask(false);
-            // Also when it is another text that is asking.
-            app().kept_editing();
-            self.update_buttons();
-            // A dot in the red button.
-            self.ivars().window.setDocumentEdited(self.is_changed());
-        }
+        fn text_changed(&self, _: &NSNotification) { self.changed() }
     }
     unsafe impl NSTextViewDelegate for Editor {}
+
+    unsafe impl NSControlTextEditingDelegate for Editor {
+        #[unsafe(method(controlTextDidChange:))]
+        fn name_changed(&self, _: &NSNotification) { self.changed() }
+    }
+    unsafe impl NSTextFieldDelegate for Editor {}
 
     impl Editor {
         #[unsafe(method(useText:))]
@@ -131,7 +142,8 @@ define_class!(
 
 impl Editor {
     /// Opens where the panel is, given its frame, inside `area`. `formatted` texts
-    /// stay so only as long as nobody changes them. Without a `clip` the text is new.
+    /// stay so only as long as nobody changes them. Without a `clip` the text is new, and
+    /// can get a name.
     pub fn new(
         mtm: MainThreadMarker,
         clip: Option<i64>,
@@ -159,6 +171,7 @@ impl Editor {
             window,
             clip,
             text: OnceCell::new(),
+            name: OnceCell::new(),
             before: NSString::from_str(text),
             choices: NSStackView::new(mtm),
             question: NSStackView::new(mtm),
@@ -186,20 +199,22 @@ impl Editor {
         let discard = self.button(tr().discard, "⌘⌫", sel!(discardText:));
         let keep = self.button(tr().keep_editing, "↩", sel!(keepEditing:));
         discard.setHasDestructiveAction(true);
+        let pin = self.button(tr().save_and_pin, "⌘↩", sel!(saveText:));
         // Only for their looks: Return goes to the text, and `key` sees it first.
-        for b in [&choose, &keep] {
+        for b in [&choose, &pin, &keep] {
             b.setKeyEquivalent(ns_string!("\r"));
         }
+        let ways = if self.is_new() { vec![pin] } else { vec![save, choose] };
         let question = views::label(mtm, tr().discard_question, 13.0, &NSColor::labelColor());
         for (bar, first, others) in
-            [(&v.choices, &*cancel as &NSView, [&save, &choose]), (&v.question, &question, [&discard, &keep])]
+            [(&v.choices, &*cancel as &NSView, &ways), (&v.question, &question, &vec![discard, keep])]
         {
             bar.addView_inGravity(first, NSStackViewGravity::Leading);
             for b in others {
                 bar.addView_inGravity(b, NSStackViewGravity::Trailing);
             }
         }
-        let _ = v.needs_text.set([save, choose]);
+        let _ = v.needs_text.set(ways);
 
         let least = [&v.choices, &v.question].map(|b| b.fittingSize().width).into_iter().fold(0.0, f64::max);
         let least = (least + 2.0 * PAD).ceil();
@@ -208,10 +223,19 @@ impl Editor {
         let needed = views::text_height(mtm, text, &font, width - 2.0 * PAD) + 2.0 * PAD;
         let height = needed.clamp(HEIGHTS[0], HEIGHTS[1]);
         let w = &v.window;
-        w.setContentSize(NSSize::new(width, height + below));
-        w.setContentMinSize(NSSize::new(least, HEIGHTS[0] / 2.0 + below));
+        let title = if self.is_new() { tr().new_text_title } else { tr().edit_text };
+        // Over the text, whose own margin is the space between the two.
+        let line = self.is_new().then(|| self.name_line(&font, width));
+        let above = line.as_ref().map_or(0.0, |l| l.frame().size.height);
+        w.setContentSize(NSSize::new(width, height + below + above));
+        w.setContentMinSize(NSSize::new(least, HEIGHTS[0] / 2.0 + below + above));
         let page = NSView::new(mtm);
         w.setContentView(Some(&page));
+        if let Some(line) = line {
+            line.setFrameOrigin(NSPoint::new(0.0, below + height));
+            line.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin);
+            page.addSubview(&line);
+        }
 
         let scroll = NSTextView::scrollableTextView(mtm);
         scroll.setFrame(rect(0.0, below, width, height));
@@ -246,7 +270,8 @@ impl Editor {
             t.setFont(Some(&font));
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setString(&v.before);
-            t.setAccessibilityLabel(Some(&NSString::from_str(tr().edit_text)));
+            let name = if self.is_new() { tr().text } else { tr().edit_text };
+            t.setAccessibilityLabel(Some(&NSString::from_str(name)));
             t.setInsertionPointColor(Some(&views::color(app().look().tint)));
             // At the end of a text that is all on show, to go on from there.
             let caret = if needed > height { 0 } else { v.before.length() };
@@ -256,8 +281,9 @@ impl Editor {
         }
 
         let _ = v.scroll.set(scroll);
+        self.update_buttons();
 
-        w.setTitle(&NSString::from_str(tr().edit_text));
+        w.setTitle(&NSString::from_str(title));
         // Above the window the user is working in, also when that is full screen.
         w.setLevel(NSFloatingWindowLevel);
         w.setHidesOnDeactivate(false);
@@ -268,6 +294,31 @@ impl Editor {
         let size = w.frame().size;
         let corner = rect(panel.origin.x, panel.max().y - size.height, size.width, size.height);
         w.setFrame_display(fit(corner, area), false);
+    }
+
+    /// The field for the name, after its label, with the space above it.
+    fn name_line(&self, font: &NSFont, width: f64) -> Retained<NSView> {
+        let mtm = self.mtm();
+        let label = views::label(mtm, tr().name, font.pointSize(), &NSColor::secondaryLabelColor());
+        // The field says it, for VoiceOver.
+        views::decorative(&label);
+        let text = label.fittingSize();
+        let height = NAME.max(text.height + 6.0).ceil();
+        let line = NSView::new(mtm);
+        line.setFrame(rect(0.0, 0.0, width, height + PAD));
+        // Labels and fields keep a margin of two points for themselves.
+        let (x, bottom) = (PAD - 2.0, ((height - text.height) / 2.0).floor());
+        label.setFrame(rect(x, bottom, text.width.ceil(), text.height));
+        let after = (x + text.width).ceil() - 2.0 + GAP;
+        let (around, name) = views::boxed_field(mtm, rect(after, 0.0, width - after - PAD, height), font, bottom);
+        name.setPlaceholderString(Some(&NSString::from_str(tr().optional)));
+        name.setAccessibilityLabel(Some(&NSString::from_str(tr().name)));
+        // SAFETY: this object takes itself away when the window closes.
+        unsafe { name.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        line.addSubview(&label);
+        line.addSubview(&around);
+        let _ = self.ivars().name.set(name);
+        line
     }
 
     /// `keys` do the same as the button.
@@ -283,12 +334,35 @@ impl Editor {
 
     pub fn show(&self) {
         let v = self.ivars();
+        // Whoever comes back goes on from where they were.
+        let first = !v.window.isVisible();
         crate::app::present(&v.window, true);
+        match v.name.get() {
+            Some(name) if first => self.write_in_name(name),
+            Some(_) => {}
+            None => self.write_in_text(),
+        }
+    }
+
+    fn write_in_text(&self) {
+        let v = self.ivars();
         v.window.makeFirstResponder(v.text.get().map(|t| t.as_super().as_super().as_super()));
+    }
+
+    fn write_in_name(&self, name: &NSTextField) {
+        self.ivars().window.makeFirstResponder(Some(name));
+        if let Some(e) = views::writer(name) {
+            e.setInsertionPointColor(Some(&views::color(app().look().tint)));
+        }
     }
 
     pub fn clip(&self) -> Option<i64> {
         self.ivars().clip
+    }
+
+    /// Whether it is for a text that is not in the history yet.
+    pub fn is_new(&self) -> bool {
+        self.clip().is_none()
     }
 
     pub fn is(&self, window: &NSWindow) -> bool {
@@ -308,7 +382,22 @@ impl Editor {
     }
 
     pub fn is_changed(&self) -> bool {
-        !self.now().isEqualToString(&self.ivars().before)
+        !self.now().isEqualToString(&self.ivars().before) || !self.name().is_empty()
+    }
+
+    /// The one written for a new text. Empty when there is none.
+    fn name(&self) -> String {
+        self.ivars().name.get().map(|n| n.stringValue().to_string()).unwrap_or_default()
+    }
+
+    /// Somebody wrote something.
+    fn changed(&self) {
+        self.ask(false);
+        // Also when it is another text that is asking.
+        app().kept_editing();
+        self.update_buttons();
+        // A dot in the red button.
+        self.ivars().window.setDocumentEdited(self.is_changed());
     }
 
     /// The text to use in place of the clip. Nothing when the clip itself will do,
@@ -319,9 +408,10 @@ impl Editor {
     }
 
     fn is_blank(&self) -> bool {
-        // Blanks alone are not a clip. Nobody writes that many of them.
+        // Blanks alone are not a clip. A long text is not read any further than its first letter.
         let now = self.now();
-        now.length() < 1000 && now.to_string().trim().is_empty()
+        let blank = |i| char::from_u32(now.characterAtIndex(i).into()).is_some_and(char::is_whitespace);
+        (0..now.length()).all(blank)
     }
 
     fn update_buttons(&self) {
@@ -331,7 +421,7 @@ impl Editor {
 
     /// The button does what choosing a clip in the panel would.
     fn name_buttons(&self) {
-        if let Some([_, choose]) = self.ivars().needs_text.get() {
+        if let Some([_, choose]) = self.ivars().needs_text.get().map(Vec::as_slice) {
             choose.setTitle(&NSString::from_str(if app().pastes() { tr().paste } else { tr().copy }));
         }
     }
@@ -351,10 +441,13 @@ impl Editor {
         self.leave_if(used, tr().copy_refused)
     }
 
-    /// The same.
+    /// The same. A new text is pinned too.
     fn save(&self) -> bool {
         if self.is_blank() {
             return false;
+        }
+        if self.is_new() {
+            return self.leave_if(app().add_text(&self.name(), &self.now().to_string()), tr().text_not_saved);
         }
         let saved = self.other_text().is_none_or(|text| app().rewrite(self.clip(), &text));
         self.leave_if(saved, tr().text_not_saved)
@@ -416,6 +509,10 @@ impl Editor {
     /// Handles a key before the text sees it. True when consumed.
     fn key(&self, event: &NSEvent) -> bool {
         let Some(text) = self.ivars().text.get() else { return false };
+        // The name, or else the text.
+        let naming = self.ivars().name.get().and_then(|n| views::writer(n));
+        let in_name = naming.is_some();
+        let text = naming.as_ref().unwrap_or(text);
         // Never interfere with accents and Asian input methods while composing.
         // SAFETY: a method of every text view.
         let composing: bool = unsafe { msg_send![&**text, hasMarkedText] };
@@ -432,8 +529,11 @@ impl Editor {
             51 if event.isARepeat() && command && self.is_asking() => {}
             53 if self.is_asking() => self.ask(false),
             53 => self.cancel(),
-            36 | 76 if command => _ = self.use_text(),
+            36 | 76 if command => _ = if self.is_new() { self.save() } else { self.use_text() },
             36 | 76 if self.is_asking() => self.ask(false),
+            // From the name to the text. Tab is a character there, so only with Shift it goes back.
+            36 | 48 | 76 if in_name => self.write_in_text(),
+            48 if shift && self.is_new() => _ = self.ivars().name.get().map(|n| self.write_in_name(n)),
             // The keys that delete a clip in the panel. In the text they delete a line.
             51 if command && self.is_asking() => self.ivars().window.close(),
             code if command => {
@@ -459,6 +559,11 @@ impl Editor {
     #[cfg(feature = "self-test")]
     pub fn text(&self) -> Retained<NSTextView> {
         self.ivars().text.get().expect("a text").clone()
+    }
+
+    #[cfg(feature = "self-test")]
+    pub fn name_field(&self) -> Option<Retained<NSTextField>> {
+        self.ivars().name.get().cloned()
     }
 
     #[cfg(feature = "self-test")]

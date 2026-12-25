@@ -178,7 +178,8 @@ fn clip(
         return Ok((Some(bytes), false));
     };
     // Up to 0.3.0 the fingerprint of several items was made in another way.
-    if c.reps.is_empty() || f.print != c.fingerprint(f.kind) && c.reps.iter().all(|r| r.item == 0) {
+    let prints = [c.fingerprint(f.kind), c.written_fingerprint()];
+    if c.reps.is_empty() || !prints.iter().any(|p| f.print == p) && c.reps.iter().all(|r| r.item == 0) {
         return Ok((None, false));
     }
     *at = f.first_at;

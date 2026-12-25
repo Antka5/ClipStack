@@ -14,7 +14,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/incoming.rs` | Reads what was copied, on a thread of its own |
 | `crates/app/src/queue.rs` | Several clips pasted one by one |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
-| `crates/app/src/editor.rs` | The window to change a text |
+| `crates/app/src/editor.rs` | The window to change a text, or to write a new one |
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them, and keeps a copy next to the history |
 | `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |

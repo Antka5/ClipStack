@@ -106,6 +106,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Odrzuć",
     keep_editing: "Edytuj dalej",
 
+    new_text: "Nowy tekst…",
+    new_text_title: "Nowy tekst",
+    name: "Nazwa",
+    optional: "Opcjonalnie",
+    save_and_pin: "Zachowaj i przypnij",
+
     stop_one_by_one: "Przestań wklejać po kolei",
     open_history: "Otwórz historię",
     clear_history: "Wymaż historię…",
@@ -132,6 +138,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Wklejono",
     did_pin: "Przypięto",
     did_unpin: "Odpięto",
+    did_save_and_pin: "Zachowano i przypięto",
     did_delete: "Usunięto",
     did_ignore: |app| format!("Bez zachowywania z: {app}"),
     did_restore: "Przywrócono",

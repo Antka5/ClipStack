@@ -328,6 +328,9 @@ define_class!(
         #[unsafe(method(showPanel:))]
         fn show_panel(&self, _: &NSNotification) { self.open_panel(true) }
 
+        #[unsafe(method(newText:))]
+        fn new_text_action(&self, _: Option<&AnyObject>) { self.new_text() }
+
         /// The item says for how long.
         #[unsafe(method(pause:))]
         fn pause(&self, item: &NSMenuItem) {
@@ -967,7 +970,7 @@ impl App {
 
     /// Tells the user a clip was copied, in the ways they chose. It may be new, or
     /// an old one taken from the panel. One that we paste is there to be seen: only the
-    /// icon says it.
+    /// icon says it. The same goes for a new text, which was written here.
     fn signal(&self, id: i64, pasted: bool) {
         let s = self.ivars().settings.borrow();
         if s.sound && !pasted {
@@ -1489,6 +1492,33 @@ impl App {
         Some(editor)
     }
 
+    /// Opens an empty text to write, where the panel is or else under the icon. There is
+    /// one at a time: the second time it comes back, with what is in it.
+    pub fn new_text(&self) {
+        let open = self.ivars().editors.borrow().iter().find(|e| e.is_new() && !e.is_closed()).cloned();
+        let editor = open.unwrap_or_else(|| {
+            let (place, area) = self.with_panel(Panel::place).unwrap_or_else(|| self.under_icon());
+            let editor = Editor::new(self.mtm(), None, "", false, place, area);
+            self.ivars().editors.borrow_mut().push(editor.clone());
+            editor
+        });
+        self.close_panel();
+        editor.show();
+    }
+
+    /// A point to open a window from, and the part of its screen that windows can use. In the
+    /// middle, if the menu bar has no room for the icon.
+    fn under_icon(&self) -> (NSRect, NSRect) {
+        let screens = NSScreen::screens(self.mtm());
+        let icon = self.icon_frame();
+        let on = icon.and_then(|i| Some((i, screens.iter().find(|s| is_on_top(i, s.frame()))?.visibleFrame())));
+        if let Some((icon, area)) = on {
+            return (views::rect(icon.origin.x, icon.origin.y - 4.0, 0.0, 0.0), area);
+        }
+        let area = NSScreen::mainScreen(self.mtm()).map_or(NSRect::ZERO, |s| s.visibleFrame());
+        (views::rect(area.mid().x - 220.0, area.mid().y, 440.0, 100.0), area)
+    }
+
     pub fn with_editor<R>(&self, window: &NSWindow, f: impl FnOnce(&Editor) -> R) -> Option<R> {
         let editor = self.ivars().editors.borrow().iter().find(|e| e.is(window)).cloned();
         editor.map(|e| f(&e))
@@ -1640,6 +1670,20 @@ impl App {
         });
         self.with_panel(Panel::reload);
         saved
+    }
+
+    /// Adds a text written by hand to the pinned clips, with a name unless it is empty. Not a
+    /// copy: nothing goes on the pasteboard, and it works also in a pause. False if it is not
+    /// in the history.
+    pub fn add_text(&self, name: &str, text: &str) -> bool {
+        let Some((capture, kind)) = self.changed(None, text) else { return false };
+        let stored = self.ivars().store.borrow_mut().insert_pinned(&capture, kind, name, system::now());
+        let Some(stored) = check("cannot store a clip", stored) else { return false };
+        self.not_deleted(stored.id);
+        voice::say(|| tr().did_save_and_pin.into());
+        self.signal(stored.id, true);
+        self.with_panel(Panel::reload);
+        true
     }
 
     /// Puts the text inside an image on the pasteboard. It does not become a clip: the
@@ -2541,6 +2585,7 @@ impl App {
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         }
         self.add_way_out(&menu);
+        self.add_new_text(&menu);
         let open = self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
         if !self.shortcut_refused() {
             views::set_keys(&open, &system::describe(self.settings().hotkey));
@@ -2566,12 +2611,18 @@ impl App {
         menu
     }
 
-    /// The menu of the gear in the panel, where ⌘, works even without the menu.
+    /// The menu of the gear in the panel, where ⌘N and ⌘, work even without the menu.
     pub fn gear_menu(&self) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
         self.add_way_out(&menu);
+        views::set_keys(&self.add_new_text(&menu), "⌘N");
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         views::set_keys(&self.add_app_items(&menu), "⌘,");
         menu
+    }
+
+    fn add_new_text(&self, menu: &NSMenu) -> Retained<NSMenuItem> {
+        self.add_item(menu, tr().new_text, "doc.badge.plus", sel!(newText:))
     }
 
     /// While clips are pasted one by one, how to stop. In both menus: one is next to the

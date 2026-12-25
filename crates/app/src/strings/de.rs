@@ -98,6 +98,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Verwerfen",
     keep_editing: "Weiter bearbeiten",
 
+    new_text: "Neuer Text\u{a0}…",
+    new_text_title: "Neuer Text",
+    name: "Name",
+    optional: "Optional",
+    save_and_pin: "Sichern und fixieren",
+
     stop_one_by_one: "Nicht mehr nacheinander einsetzen",
     open_history: "Verlauf öffnen",
     clear_history: "Verlauf löschen\u{a0}…",
@@ -124,6 +130,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Eingesetzt",
     did_pin: "Fixiert",
     did_unpin: "Nicht mehr fixiert",
+    did_save_and_pin: "Gesichert und fixiert",
     did_delete: "Gelöscht",
     did_ignore: |app| format!("Wird ignoriert: {app}"),
     did_restore: "Wiederhergestellt",

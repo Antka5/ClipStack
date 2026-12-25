@@ -376,33 +376,44 @@ impl Store {
                 }
                 id
             }
+            None => add(&tx, c, kind, thumb, &print, bytes, now)?,
+        };
+        fill(&tx, id, c)?;
+        tx.commit()?;
+        Ok(Inserted { id, new: old.is_none() })
+    }
+
+    /// Stores a text that nobody copied, after the other pinned clips, with a name unless it
+    /// is empty. If it is there already, that clip gets the pin and the name, and nothing
+    /// else changes. All of it is done, or nothing is.
+    pub fn insert_pinned(&mut self, c: &Capture, kind: Kind, name: &str, now: i64) -> Result<Inserted> {
+        let r = self.try_insert_pinned(c, kind, name, now);
+        self.noting(r)
+    }
+
+    fn try_insert_pinned(&mut self, c: &Capture, kind: Kind, name: &str, now: i64) -> Result<Inserted> {
+        let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
+        if self.is_full() {
+            return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
+        }
+        let there = self.there("clips");
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for print in [c.fingerprint(kind), c.written_fingerprint()] {
+            forget_cleared(&tx, &print, self.clearing.get())?;
+        }
+        let (old, print) = same_text(&tx, c, kind, 0)?;
+        let id = match old {
+            Some(id) => id,
             None => {
-                tx.execute(
-                    "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
-                     first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
-                    params![
-                        kind as i64,
-                        c.title(kind),
-                        &print[..],
-                        c.app_id,
-                        c.app_name,
-                        c.app_name.as_deref().map(crate::text::fold),
-                        c.source_url,
-                        now,
-                        bytes as i64,
-                        thumb.map(|t| t.width),
-                        thumb.map(|t| t.height),
-                    ],
-                )?;
-                let id = tx.last_insert_rowid();
-                tx.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
-                if let Some(t) = thumb {
-                    tx.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
-                }
+                let id = add(&tx, c, kind, None, &print, bytes, now)?;
+                fill(&tx, id, c)?;
                 id
             }
         };
-        fill(&tx, id, c)?;
+        pin(&tx, id, &there)?;
+        if !text::title(name).is_empty() {
+            call(&tx, id, name, &there)?;
+        }
         tx.commit()?;
         Ok(Inserted { id, new: old.is_none() })
     }
@@ -415,23 +426,25 @@ impl Store {
     }
 
     fn try_rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
-        let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
         let there = format!("SELECT EXISTS(SELECT 1 FROM clips WHERE id = ?1 AND {})", self.there("clips"));
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !tx.query_row(&there, [id], |r| r.get::<_, bool>(0))? {
             return Ok(false);
         }
-        forget_cleared(&tx, &print, self.clearing.get())?;
+        for print in [c.fingerprint(kind), c.written_fingerprint()] {
+            forget_cleared(&tx, &print, self.clearing.get())?;
+        }
+        let (twin, print) = same_text(&tx, c, kind, id)?;
         // Another clip with that same text leaves its pin and its name, and goes.
         tx.execute(
             "UPDATE clips SET pin = COALESCE(clips.pin, twin.pin), name = COALESCE(clips.name, twin.name),
              name_folded = COALESCE(clips.name_folded, twin.name_folded)
-             FROM (SELECT pin, name, name_folded FROM clips WHERE fingerprint = ?2 AND id <> ?1) AS twin
+             FROM (SELECT pin, name, name_folded FROM clips WHERE id = ?2) AS twin
              WHERE clips.id = ?1",
-            params![id, &print[..]],
+            params![id, twin],
         )?;
-        tx.execute("DELETE FROM clips WHERE fingerprint = ?2 AND id <> ?1", params![id, &print[..]])?;
+        tx.execute("DELETE FROM clips WHERE id = ?1", [twin])?;
         tx.execute(
             "UPDATE clips SET kind = ?2, title = ?3, fingerprint = ?4, bytes = ?5 WHERE id = ?1",
             params![id, kind as i64, c.title(kind), &print[..], bytes as i64],
@@ -687,20 +700,16 @@ impl Store {
     }
 
     fn pin(&self, id: i64, pinned: bool) -> Result<()> {
-        let sql = if pinned {
-            "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL"
-        } else {
-            "UPDATE clips SET pin = NULL WHERE id = ?1"
-        };
-        self.db.execute(&format!("{sql} AND {}", self.there("clips")), [id]).map(drop)
+        let there = self.there("clips");
+        if pinned {
+            return pin(&self.db, id, &there);
+        }
+        self.db.execute(&format!("UPDATE clips SET pin = NULL WHERE id = ?1 AND {there}"), [id]).map(drop)
     }
 
     /// Shows a name in place of the title of a clip. An empty one gives the title back.
     pub fn set_name(&self, id: i64, name: &str) -> Result<()> {
-        let name = Some(text::title(name)).filter(|n| !n.is_empty());
-        let folded = name.as_deref().map(text::fold);
-        let sql = format!("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1 AND {}", self.there("clips"));
-        self.db.execute(&sql, params![id, name, folded]).map(drop)
+        call(&self.db, id, name, &self.there("clips"))
     }
 
     /// The first one goes above the others, under what is pinned already.
@@ -969,6 +978,77 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
 fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
     let sql = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
     db.execute(sql, params![print, last]).map(drop)
+}
+
+/// Adds a clip, without its contents, and returns it.
+fn add(
+    db: &Connection,
+    c: &Capture,
+    kind: Kind,
+    thumb: Option<&Thumbnail>,
+    print: &[u8],
+    bytes: usize,
+    now: i64,
+) -> Result<i64> {
+    db.execute(
+        "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
+         first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
+        params![
+            kind as i64,
+            c.title(kind),
+            print,
+            c.app_id,
+            c.app_name,
+            c.app_name.as_deref().map(text::fold),
+            c.source_url,
+            now,
+            bytes as i64,
+            thumb.map(|t| t.width),
+            thumb.map(|t| t.height),
+        ],
+    )?;
+    let id = db.last_insert_rowid();
+    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
+    if let Some(t) = thumb {
+        db.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
+    }
+    Ok(id)
+}
+
+/// Pins a clip after the others, if it is `there`. One that is pinned already stays in its place.
+fn pin(db: &Connection, id: i64, there: &str) -> Result<()> {
+    let sql = "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL";
+    db.execute(&format!("{sql} AND {there}"), [id]).map(drop)
+}
+
+/// Gives a name to a clip that is `there`, or takes it away with an empty one.
+fn call(db: &Connection, id: i64, name: &str, there: &str) -> Result<()> {
+    let name = Some(text::title(name)).filter(|n| !n.is_empty());
+    let folded = name.as_deref().map(text::fold);
+    let sql = format!("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1 AND {there}");
+    db.execute(&sql, params![id, name, folded]).map(drop)
+}
+
+/// The clip that has the text of `c`, unless it is `not`, and the fingerprint to store it with.
+fn same_text(db: &Connection, c: &Capture, kind: Kind, not: i64) -> Result<(Option<i64>, [u8; 32])> {
+    let find = |print: &[u8]| -> Result<Option<i64>> {
+        let sql = "SELECT id FROM clips WHERE fingerprint = ?1 AND id <> ?2";
+        db.query_row(sql, params![print, not], |r| r.get(0)).optional()
+    };
+    let [usual, other] = [c.fingerprint(kind), c.written_fingerprint()];
+    Ok(match find(&usual)? {
+        Some(id) if plain_text(db, id)? == c.text().unwrap_or_default().as_bytes() => (Some(id), usual),
+        Some(_) => (find(&other)?, other),
+        None => (find(&other)?, usual),
+    })
+}
+
+/// All the plain text of a clip, as it was copied. Empty when there is none.
+fn plain_text(db: &Connection, id: i64) -> Result<Vec<u8>> {
+    let mut texts =
+        db.prepare_cached("SELECT data FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item")?;
+    let texts: Vec<Vec<u8>> = texts.query_map([id], |r| r.get(0))?.collect::<Result<_>>()?;
+    Ok(texts.join(&b'\n'))
 }
 
 /// Writes the contents of a clip.

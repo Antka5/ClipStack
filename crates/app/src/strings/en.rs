@@ -138,6 +138,14 @@ pub const STRINGS: Strings = Strings {
     discard: "Discard",
     keep_editing: "Keep Editing",
 
+    // The menus of the gear and of the icon, and the window it opens, which has two fields. The
+    // name is "Optional", in grey where it goes. The last one is a button, the blue one.
+    new_text: "New Text…",
+    new_text_title: "New Text",
+    name: "Name",
+    optional: "Optional",
+    save_and_pin: "Save and Pin",
+
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     // The first one is there while clips are being pasted one by one.
     stop_one_by_one: "Stop Pasting One by One",
@@ -175,6 +183,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Pasted",
     did_pin: "Pinned",
     did_unpin: "Unpinned",
+    did_save_and_pin: "Saved and pinned",
     did_delete: "Deleted",
     did_ignore: |app| format!("No longer saved: {app}"),
     did_restore: "Restored",
@@ -354,7 +363,8 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
     // A window, with the reason that macOS gives under it.
     not_cleared: "Not all of the history was cleared",
-    // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
+    // For a moment, at the bottom of the panel or over the buttons of "Edit Text". The second
+    // also over that of "New Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",
     // A window, when Copylatch opens or later. Under the first there is one of the next two:

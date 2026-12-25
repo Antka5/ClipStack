@@ -18,14 +18,14 @@ use objc2_app_kit::{
 };
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
-    NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSColorSpace,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep, NSBox,
+    NSBoxType, NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSColorSpace,
     NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
     NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
     NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode,
     NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell,
     NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
-    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSTextView, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSCalendar, NSCalendarUnit, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect,
@@ -1658,21 +1658,53 @@ pub fn name_field(mtm: MainThreadMarker, title: NSRect, sizes: &Sizes) -> (Retai
     let paint = StackBlock::new(|| fill(&around, Some(&NSColor::textBackgroundColor()), 5.0));
     NSApplication::sharedApplication(mtm).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
 
+    let field = one_line(mtm, rect(AROUND.width, AROUND.height, width, height), &title_font(sizes));
+    around.addSubview(&field);
+    (around, field)
+}
+
+/// A field to write a name in a window, and the box around it, which follows the theme.
+/// `bottom` is what is left under the text.
+pub fn boxed_field(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    font: &NSFont,
+    bottom: f64,
+) -> (Retained<NSView>, Retained<NSTextField>) {
+    let around = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+    around.setBoxType(NSBoxType::Custom);
+    around.setTitlePosition(NSTitlePosition::NoTitle);
+    around.setContentViewMargins(NSSize::ZERO);
+    around.setCornerRadius(6.0);
+    around.setFillColor(&NSColor::tertiarySystemFillColor());
+    around.setBorderColor(&NSColor::secondaryLabelColor());
+    around.setBorderWidth(if more_contrast() { 1.0 } else { 0.0 });
+    around.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let field = one_line(mtm, rect(6.0, bottom, frame.size.width - 12.0, frame.size.height - 2.0 * bottom), font);
+    around.addSubview(&field);
+    (around.into_super(), field)
+}
+
+/// A field with nothing around it, on one line that scrolls however long the text is.
+fn one_line(mtm: MainThreadMarker, frame: NSRect, font: &NSFont) -> Retained<NSTextField> {
     let field = NSTextField::new(mtm);
-    field.setFrame(rect(AROUND.width, AROUND.height, width, height));
+    field.setFrame(frame);
     field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
     field.setBezeled(false);
     field.setDrawsBackground(false);
     field.setFocusRingType(NSFocusRingType::None);
-    field.setFont(Some(&title_font(sizes)));
-    // On one line that scrolls, however long the name is.
+    field.setFont(Some(font));
     field.setUsesSingleLineMode(true);
     field.setLineBreakMode(NSLineBreakMode::ByClipping);
     if let Some(cell) = field.cell() {
         cell.setScrollable(true);
     }
-    around.addSubview(&field);
-    (around, field)
+    field
+}
+
+/// What writes in a field, while it has the keyboard.
+pub fn writer(field: &NSTextField) -> Option<Retained<NSTextView>> {
+    field.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok())
 }
 
 /// Where some parts of a label are, from its top left corner. What is cut at the end

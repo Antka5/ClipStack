@@ -66,6 +66,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
+| ⌘N | Write a new text. In its window, ⌘↩ or ⌘S saves and pins it |
 | ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
@@ -79,7 +80,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 
 The bottom of the panel shows the most useful ones at each moment, and the right-click menu of a clip shows the keys of its actions.
 
-The gear in the panel opens a menu to check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+The gear in the panel opens a menu to write a new text, check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
 
 ## Privacy
 

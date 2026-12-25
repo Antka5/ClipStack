@@ -96,6 +96,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Descartar",
     keep_editing: "Seguir editando",
 
+    new_text: "Nuevo texto…",
+    new_text_title: "Nuevo texto",
+    name: "Nombre",
+    optional: "Opcional",
+    save_and_pin: "Guardar y fijar",
+
     stop_one_by_one: "Dejar de pegar uno por uno",
     open_history: "Abrir historial",
     clear_history: "Borrar historial…",
@@ -122,6 +128,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Pegado",
     did_pin: "Fijado",
     did_unpin: "Ya no está fijado",
+    did_save_and_pin: "Guardado y fijado",
     did_delete: "Eliminado",
     did_ignore: |app| format!("Ya no se guarda de {app}"),
     did_restore: "Restaurado",

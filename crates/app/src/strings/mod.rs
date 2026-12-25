@@ -117,6 +117,12 @@ pub struct Strings {
     pub discard: &'static str,
     pub keep_editing: &'static str,
 
+    pub new_text: &'static str,
+    pub new_text_title: &'static str,
+    pub name: &'static str,
+    pub optional: &'static str,
+    pub save_and_pin: &'static str,
+
     pub stop_one_by_one: &'static str,
     pub open_history: &'static str,
     pub clear_history: &'static str,
@@ -143,6 +149,7 @@ pub struct Strings {
     pub did_paste: &'static str,
     pub did_pin: &'static str,
     pub did_unpin: &'static str,
+    pub did_save_and_pin: &'static str,
     pub did_delete: &'static str,
     pub did_ignore: fn(&str) -> String,
     pub did_restore: &'static str,

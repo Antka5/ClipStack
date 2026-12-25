@@ -1458,7 +1458,7 @@ impl Panel {
     /// Gives the keyboard to a text field, with the caret in the chosen color.
     fn write_in(&self, field: &NSTextField) {
         self.ivars().window.makeFirstResponder(Some(field));
-        if let Some(e) = editor(field) {
+        if let Some(e) = views::writer(field) {
             e.setInsertionPointColor(Some(&views::color(app().look().tint)));
         }
     }
@@ -2324,7 +2324,7 @@ impl Panel {
     fn settle_text(&self) {
         let v = self.ivars();
         v.typed.replace(v.search.stringValue().to_string());
-        if let Some(e) = editor(&v.search) {
+        if let Some(e) = views::writer(&v.search) {
             // Or the letters before and after would go away together.
             e.breakUndoCoalescing();
         }
@@ -2333,7 +2333,7 @@ impl Panel {
     /// ⌘Z takes back the last thing done, whether to the text of the search or to clips.
     fn undo(&self) {
         let v = self.ivars();
-        let editor = editor(&v.search).filter(|e| e.undoManager().is_some_and(|u| u.canUndo()));
+        let editor = views::writer(&v.search).filter(|e| e.undoManager().is_some_and(|u| u.canUndo()));
         let edited = *v.typed.borrow() != v.search.stringValue().to_string();
         match editor.filter(|_| edited || !app().can_undo()) {
             Some(e) => {
@@ -2864,7 +2864,7 @@ impl Panel {
         if v.search.currentEditor().is_none() {
             self.write_in(&v.search);
             // It would select what was searched, and the next key would replace it.
-            if let Some(e) = editor(&v.search) {
+            if let Some(e) = views::writer(&v.search) {
                 e.setSelectedRange(NSRange::new(e.string().length(), 0));
             }
         }
@@ -3016,7 +3016,7 @@ impl Panel {
         v.held.set(held);
         self.stop_choosing();
         let name = v.naming.borrow().as_ref().map(|n| n.field.clone());
-        let editor = editor(name.as_deref().unwrap_or(&v.search));
+        let editor = views::writer(name.as_deref().unwrap_or(&v.search));
         // ⌫ and the forward delete of full keyboards. What is being composed is text too.
         let erases = matches!(code, 51 | 117);
         let about_text = erases && self.still_erasing_text(event);
@@ -3155,6 +3155,7 @@ impl Panel {
             }),
             "o" => self.act(|id| app().open_source(id)),
             "e" => self.act(|id| app().edit(id)),
+            "n" => app().new_text(),
             "," => app().open_settings(),
             // Copies the clip, unless part of the search text is selected.
             "c" if editor.is_none_or(|e| e.selectedRange().length == 0) => {
@@ -3727,11 +3728,6 @@ impl Panel {
     pub fn count(&self) -> usize {
         self.ivars().entries.borrow().iter().filter(|e| matches!(e, Entry::Clip { .. })).count()
     }
-}
-
-/// Where the text of a field is being written, if it is.
-fn editor(field: &NSTextField) -> Option<Retained<NSTextView>> {
-    field.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok())
 }
 
 /// What a key is called in shortcuts.
