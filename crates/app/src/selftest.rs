@@ -288,7 +288,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("speaking", &|| speaking(mtm, &board, &dir)),
             ("exploring", &|| exploring(mtm, &board)),
             ("telling", &|| telling(mtm, &board)),
-            ("names", &|| names(mtm)),
+            ("names", &|| names(mtm, &board)),
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
@@ -7890,7 +7890,11 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
                 continue;
             }
             let says: Vec<String> = find::<NSTextField>(&view).iter().map(|f| f.stringValue().to_string()).collect();
-            let key = if nth <= 9 { format!("⌘{nth}") } else { String::new() };
+            let key = match nth {
+                1 if t.selectedRow() < 0 => "↩".into(),
+                1..=9 => format!("⌘{nth}"),
+                _ => String::new(),
+            };
             if titles_now.get(nth - 1) != says.first() || says.last() != Some(&key) {
                 wrong.push(format!("row {row} says {says:?}, not {:?} and {key}", titles_now.get(nth - 1)));
             }
@@ -9384,7 +9388,7 @@ fn nameless(view: &NSView) -> Vec<String> {
     bad.into_iter().chain(view.subviews().iter().flat_map(|v| nameless(&v))).collect()
 }
 
-fn names(mtm: MainThreadMarker) {
+fn names(mtm: MainThreadMarker, board: &NSPasteboard) {
     let check = |window: &NSWindow, what: &str| {
         let bad = nameless(&window.contentView().expect("contents"));
         check!(format!("{what}: every control has a name {}", bad.join(", ")), bad.is_empty());
@@ -9400,6 +9404,8 @@ fn names(mtm: MainThreadMarker) {
     app().apply(Settings { panel, paste_directly: true, ..Settings::default() });
     app().open_panel(false);
     // The picture is the last one.
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &painting(640, 400, 8, NSBitmapImageFileType::PNG))]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nota")]]);
     press(mtm, 126, "\u{F700}", NSEventModifierFlags::empty());
     check!("the preview is open", preview(mtm).is_some());
     let (main, side) = app().with_panel(|p| p.windows()).expect("the panel is open");

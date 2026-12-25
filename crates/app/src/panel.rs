@@ -2203,6 +2203,8 @@ impl Panel {
             if let (Some(cell), Some(Entry::Clip { id, nth })) = (cell, self.entry(row)) {
                 cell.set_nth((nth <= 9).then_some(nth as usize));
                 cell.set_order(self.order(id));
+                // The first one, until another takes its place, is what Return would use.
+                cell.set_next(nth == 1 && self.chosen().is_empty());
             }
         });
         self.ivars().table.enumerateAvailableRowViewsUsingBlock(&number);
