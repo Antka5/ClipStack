@@ -7,6 +7,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | Path | What it does |
 | --- | --- |
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
+| `crates/core/src/secrets.rs`, `hidden.rs` | Recognizes keys and card numbers, and holds them only in memory |
 | `crates/core/src/rescue.rs`, `erasing.rs` | Takes clips out of a damaged history, and off the disk |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
 | `crates/app/src/alone.rs` | Lets only one copy of the app use a history |
@@ -14,7 +15,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/incoming.rs` | Reads what was copied, on a thread of its own |
 | `crates/app/src/queue.rs` | Several clips pasted one by one |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
-| `crates/app/src/editor.rs` | The window to change a text |
+| `crates/app/src/editor.rs` | The window to change a text, or to write a new one |
 | `crates/app/src/prefs.rs` | Settings window |
 | `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them, and keeps a copy next to the history |
 | `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |

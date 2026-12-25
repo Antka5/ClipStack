@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0
+
+- Copied keys, tokens and card numbers show as dots, are never written in the history, and go away after ten minutes.
+- Write your own texts with ⌘N, give them a name, and find them among the pinned clips.
+- Fold the pinned clips with a click on their title, or with ←, so recent copies come first.
+
+### Details
+
+**Keys and card numbers**
+
+- **Show** in the preview shows one of them until you move on. **Keep**, or ⌘P, makes it an ordinary clip.
+- Using one starts its ten minutes again. They all go when you quit or clear the history.
+- When you paste one, it is marked like a password, so it does not go to your other devices.
+- Only the most common kinds are known, and a simple password is not one of them. You can turn this off in **Settings → Privacy**.
+
+**Your own texts**
+
+- **New Text** is in the menu of the icon and in the one of the gear too. ⌘↩ or ⌘S saves and pins it.
+- A text that is already there gets the pin and the name, instead of a copy.
+
+**Pinned clips**
+
+- The title says how many they are while they are folded. A search or a filter always finds them.
+
+**Fixes**
+
+- Saving a changed text no longer deletes a formatted clip whose code is that same text.
+- Buttons, menus and VoiceOver act on the clip they were opened for, also if the list has changed meanwhile.
+
 ## 0.6.1
 
 - An app that is slow or stuck no longer stops Copylatch when you copy from it.

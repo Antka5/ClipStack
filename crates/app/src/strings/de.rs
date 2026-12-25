@@ -22,6 +22,8 @@ pub const STRINGS: Strings = Strings {
     last_month: "Letzte 30 Tage",
     another_day: "Anderer Tag\u{a0}…",
     older: "Älter",
+    show_clips: "Einblenden",
+    hide_clips: "Ausblenden",
     no_results: "Keine Ergebnisse",
     nothing_yet: "Kopiere etwas, um loszulegen",
     then_press: |shortcut| format!("Drücke dann {shortcut}, um es hier zu finden"),
@@ -31,6 +33,7 @@ pub const STRINGS: Strings = Strings {
     key_pin: "fixieren",
     key_unpin: "lösen",
     key_choose: "auswählen",
+    key_open: "öffnen",
     key_one_by_one: "nacheinander",
     key_delete: "löschen",
     key_save: "sichern",
@@ -52,6 +55,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "jetzt",
     minutes_ago: |n| format!("vor {n} Min."),
+    minutes_left: |n| format!("noch {n} Min."),
     copied_times: |n| format!("{n}-mal kopiert"),
     image: "Bild",
     formatted_text: "Formatierter Text",
@@ -68,6 +72,18 @@ pub const STRINGS: Strings = Strings {
     unpin: "Lösen",
     save: "Sichern\u{a0}…",
     open_page: "Seite öffnen",
+    text_with_key: |n| {
+        if n == 1 {
+            "Text mit einem Schlüssel, 1 Zeile".into()
+        } else {
+            format!("Text mit einem Schlüssel, {n} Zeilen")
+        }
+    },
+    time_left: "Verbleibend",
+    minutes: |n| format!("{n} Min."),
+    show: "Einblenden",
+    hide: "Ausblenden",
+    keep: "Behalten",
 
     selected: |n| format!("{n} Elemente ausgewählt"),
     and_more: |n| format!("und {n} weitere"),
@@ -95,6 +111,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Verwerfen",
     keep_editing: "Weiter bearbeiten",
 
+    new_text: "Neuer Text\u{a0}…",
+    new_text_title: "Neuer Text",
+    name: "Name",
+    optional: "Optional",
+    save_and_pin: "Sichern und fixieren",
+
     stop_one_by_one: "Nicht mehr nacheinander einsetzen",
     open_history: "Verlauf öffnen",
     clear_history: "Verlauf löschen\u{a0}…",
@@ -114,15 +136,25 @@ pub const STRINGS: Strings = Strings {
     link: "Link",
     file: "Datei",
     is_pinned: "fixiert",
+    is_folded: "eingeklappt",
+    is_open: "ausgeklappt",
+    did_open: "Ausgeklappt",
     did_copy: "Kopiert",
     did_paste: "Eingesetzt",
     did_pin: "Fixiert",
     did_unpin: "Nicht mehr fixiert",
+    did_save_and_pin: "Gesichert und fixiert",
     did_delete: "Gelöscht",
     did_ignore: |app| format!("Wird ignoriert: {app}"),
     did_restore: "Wiederhergestellt",
     did_resume: "Kopien werden wieder gesichert",
     undo_hint: "⌘Z zum Widerrufen",
+    hidden_key: "Verborgener Schlüssel",
+    hidden_card: "Verborgene Kartennummer",
+    ends_with: |end| format!("endet auf {end}"),
+    did_show: "Eingeblendet",
+    did_hide: "Ausgeblendet",
+    did_keep: "Behalten",
 
     general: "Allgemein",
     appearance: "Darstellung",
@@ -223,6 +255,8 @@ pub const STRINGS: Strings = Strings {
     add: "Hinzufügen\u{a0}…",
     remove: "Entfernen",
     confidential_note: "Inhalte, die Passwortmanager als vertraulich markieren, werden nie gesichert, egal aus welcher App.",
+    hide_secrets: "Schlüssel und Kartennummern verbergen",
+    hide_secrets_note: "Sie erscheinen als Punkte, verschwinden nach 10 Minuten und werden nie im Verlauf gesichert, außer du behältst oder fixierst sie.",
 
     version: "Version",
     code: "Auf GitHub ansehen",

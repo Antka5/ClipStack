@@ -1719,3 +1719,110 @@ fn an_older_copy_stored_late_is_only_counted() {
     assert_eq!(s.clip(id).unwrap().unwrap().app_name.as_deref(), Some("Vecchia"));
     assert!(!s.is_formatted(id).unwrap());
 }
+
+#[test]
+fn a_written_text_is_pinned_once() {
+    let mut s = Store::in_memory().unwrap();
+    let written = |t: &str| {
+        let reps = vec![Representation { item: 0, uti: uti::TEXT.into(), data: t.into() }];
+        Capture { reps, app_id: None, app_name: None, source_url: None }.normalize().unwrap()
+    };
+    let old = text(&mut s, "copiato", 1);
+    let first = text(&mut s, "primo", 2);
+    s.set_pinned(first, true).unwrap();
+    let (c, k) = written("Buongiorno,\nin allegato");
+    let new = s.insert_pinned(&c, k, " Risposta\n", 3).unwrap();
+    assert!(new.new);
+    // After the others, and found by its name and by its words.
+    assert_eq!(ids(&s, ""), [first, new.id, old]);
+    assert_eq!((ids(&s, "risposta"), ids(&s, "allegato")), (vec![new.id], vec![new.id]));
+    let clip = s.clip(new.id).unwrap().unwrap();
+    assert_eq!((clip.name.as_deref(), clip.app_name, clip.copies, clip.last_at), (Some("Risposta"), None, 1, 3));
+    assert_eq!(s.text(new.id, 100).unwrap().unwrap(), "Buongiorno,\nin allegato");
+    // The one that is there gets the pin, and stays as it was.
+    let (c, k) = written("copiato");
+    assert_eq!(s.insert_pinned(&c, k, "", 4).unwrap().id, old);
+    let clip = s.clip(old).unwrap().unwrap();
+    assert_eq!((clip.pinned, clip.name, clip.copies, clip.last_at), (true, None, 1, 1));
+    assert_eq!(clip.app_name.as_deref(), Some("Safari"));
+    s.insert_pinned(&c, k, "Mio", 5).unwrap();
+    // Without a name the one it had stays, and so does its place.
+    s.insert_pinned(&c, k, " ", 6).unwrap();
+    assert_eq!(s.clip(old).unwrap().unwrap().name.as_deref(), Some("Mio"));
+    assert_eq!(ids(&s, ""), [first, new.id, old]);
+}
+
+#[test]
+fn a_written_text_is_not_the_code_of_a_format() {
+    let mut s = Store::in_memory().unwrap();
+    let code = "<b>uno</b>";
+    let html = add(&mut s, uti::HTML, code.as_bytes(), "Safari", 1);
+    let (c, k) = clip(uti::TEXT, code.as_bytes(), "Notes");
+    let new = s.insert_pinned(&c, k, "Mio", 2).unwrap();
+    assert!(new.new && new.id != html);
+    assert_eq!(s.text(new.id, 100).unwrap().as_deref(), Some(code));
+    let other = s.clip(html).unwrap().unwrap();
+    assert_eq!((other.pinned, other.name, s.is_formatted(html).unwrap()), (false, None, true));
+    // Found again, also once the other one has gone.
+    assert_eq!(s.insert_pinned(&c, k, "", 3).unwrap().id, new.id);
+    s.delete(html).unwrap();
+    assert_eq!(s.insert_pinned(&c, k, "", 4).unwrap().id, new.id);
+    assert_eq!(ids(&s, ""), [new.id]);
+}
+
+#[test]
+fn changing_a_text_leaves_a_format_with_that_code() {
+    let mut s = Store::in_memory().unwrap();
+    let code = "<b>uno</b>";
+    let html = add(&mut s, uti::HTML, code.as_bytes(), "Safari", 1);
+    let old = text(&mut s, "altro", 2);
+    let (c, k) = clip(uti::TEXT, code.as_bytes(), "Notes");
+    assert!(s.rewrite(old, &c, k).unwrap());
+    assert_eq!(ids(&s, ""), [old, html]);
+    assert_eq!((s.text(old, 100).unwrap().as_deref(), s.is_formatted(html).unwrap()), (Some(code), true));
+    // A third one with the same text takes the place of the first only.
+    let third = text(&mut s, "terzo", 3);
+    assert!(s.rewrite(third, &c, k).unwrap());
+    assert_eq!(ids(&s, ""), [third, html]);
+}
+
+#[test]
+fn a_text_written_while_clearing_is_a_new_one() {
+    let mut s = Store::in_memory().unwrap();
+    let old = text(&mut s, "firma", 1);
+    text(&mut s, "altro", 2);
+    s.start_clearing().unwrap();
+    let (c, k) = clip(uti::TEXT, b"firma", "Notes");
+    let new = s.insert_pinned(&c, k, "Mia", 3).unwrap();
+    assert!(new.new && new.id != old);
+    while s.clear_some().unwrap() {}
+    assert_eq!(ids(&s, ""), [new.id]);
+    assert_eq!(s.clip(new.id).unwrap().unwrap().name.as_deref(), Some("Mia"));
+}
+
+#[test]
+fn a_recovery_keeps_a_written_text_like_the_code_of_a_format() {
+    let dir = TempDir::new("rescue-written");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let html = add(&mut s, uti::HTML, b"<b>uno</b>", "Safari", 1);
+    let (c, k) = clip(uti::TEXT, b"<b>uno</b>", "Notes");
+    let new = s.insert_pinned(&c, k, "Mio", 2).unwrap().id;
+    drop(s);
+    let (s, found) = Store::recover(&path, 1_000, None).unwrap();
+    assert_eq!((ids(&s, ""), found.clips), (vec![new, html], 2));
+    assert_eq!(s.clip(new).unwrap().unwrap().name.as_deref(), Some("Mio"));
+}
+
+#[test]
+fn a_hidden_text_that_is_written_by_hand_is_an_ordinary_one() {
+    let mut s = Store::in_memory().unwrap();
+    let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let (c, k) = clip(uti::TEXT, key.as_bytes(), "Terminal");
+    let secret = copylatch_core::secrets::find(key).expect("a key");
+    let hidden = s.insert_hidden(&c, k, &secret, 1, 1, &[]).unwrap().id;
+    assert!(s.is_hidden(hidden).unwrap());
+    let new = s.insert_pinned(&c, k, "Mia", 2).unwrap().id;
+    assert_eq!((ids(&s, ""), s.is_hidden(new).unwrap()), (vec![new], false));
+    assert_eq!(s.text(new, 100).unwrap().as_deref(), Some(key));
+}

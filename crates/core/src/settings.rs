@@ -132,6 +132,8 @@ pub struct Settings {
     pub save_files: bool,
     /// Read the text inside images, to search and copy it.
     pub read_images: bool,
+    /// Hold keys and card numbers only in memory, for some minutes.
+    pub hide_secrets: bool,
     /// Days to keep each kind. 0 means forever.
     pub text_days: u32,
     pub image_days: u32,
@@ -140,6 +142,9 @@ pub struct Settings {
     pub max_mb: u32,
     /// Bundle identifiers whose copies are never stored.
     pub ignored_apps: Vec<String>,
+    /// The sections of the list that show only their title. The pinned clips have no name
+    /// here, because theirs changes with the language.
+    pub folded: Vec<String>,
     /// Look for a new version once a day.
     pub check_updates: bool,
     /// When the last check went well, in milliseconds since 1970.
@@ -166,6 +171,7 @@ impl Default for Settings {
             save_images: true,
             save_files: true,
             read_images: true,
+            hide_secrets: true,
             text_days: 0,
             image_days: 90,
             file_days: 90,
@@ -180,6 +186,7 @@ impl Default for Settings {
             ]
             .map(String::from)
             .to_vec(),
+            folded: Vec::new(),
             check_updates: true,
             last_update_check: 0,
             skipped_version: String::new(),
@@ -194,9 +201,9 @@ impl Settings {
     pub const SPACES: [u32; 6] = [100, 250, 500, 1000, 5000, 0];
 
     /// What makes sense on another Mac too: not what this copy of the app did, nor a
-    /// pause that is about now.
+    /// pause that is about now, nor what is folded among the clips that are here.
     pub fn portable_pairs(&self) -> Vec<(&'static str, String)> {
-        const HERE_ONLY: [&str; 3] = ["last_update_check", "skipped_version", "paused_until"];
+        const HERE_ONLY: [&str; 4] = ["last_update_check", "skipped_version", "paused_until", "folded"];
         self.to_pairs().into_iter().filter(|(k, _)| !HERE_ONLY.contains(k)).collect()
     }
 
@@ -266,11 +273,14 @@ impl Settings {
             ("save_images", b(self.save_images)),
             ("save_files", b(self.save_files)),
             ("read_images", b(self.read_images)),
+            ("hide_secrets", b(self.hide_secrets)),
             ("text_days", self.text_days.to_string()),
             ("image_days", self.image_days.to_string()),
             ("file_days", self.file_days.to_string()),
             ("max_mb", self.max_mb.to_string()),
             ("ignored_apps", self.ignored_apps.join("\n")),
+            // Each name ends its line, or an empty one alone would be the same as none.
+            ("folded", self.folded.iter().map(|name| format!("{name}\n")).collect()),
             ("check_updates", b(self.check_updates)),
             ("last_update_check", self.last_update_check.to_string()),
             ("skipped_version", self.skipped_version.clone()),
@@ -316,6 +326,7 @@ impl Settings {
             save_images: flag("save_images", d.save_images),
             save_files: flag("save_files", d.save_files),
             read_images: flag("read_images", d.read_images),
+            hide_secrets: flag("hide_secrets", d.hide_secrets),
             text_days: number("text_days", d.text_days),
             image_days: number("image_days", d.image_days),
             file_days: number("file_days", d.file_days),
@@ -324,6 +335,7 @@ impl Settings {
                 Some(v) => v.lines().filter(|l| !l.is_empty()).map(String::from).collect(),
                 None => d.ignored_apps,
             },
+            folded: map.get("folded").map(|v| v.lines().map(String::from).collect()).unwrap_or_default(),
             check_updates: flag("check_updates", d.check_updates),
             last_update_check: time("last_update_check"),
             skipped_version: map.get("skipped_version").cloned().unwrap_or_default(),
@@ -353,6 +365,7 @@ mod tests {
             read_images: false,
             text_days: 7,
             ignored_apps: vec!["a.b".into(), "c.d".into()],
+            folded: vec!["".into(), "Work".into()],
             check_updates: false,
             last_update_check: 1_800_000_000_000,
             skipped_version: "0.2.0".into(),
@@ -366,6 +379,15 @@ mod tests {
     fn a_pause_for_the_next_copy_is_kept() {
         let s = Settings { paused_until: Settings::UNTIL_NEXT_COPY, ..Default::default() };
         assert_eq!(Settings::from_pairs(&map(&s)), s);
+    }
+
+    #[test]
+    fn the_pinned_clips_can_be_the_only_ones_folded() {
+        for folded in [vec![], vec![String::new()]] {
+            let s = Settings { folded, ..Default::default() };
+            assert_eq!(Settings::from_pairs(&map(&s)), s);
+        }
+        assert!(Settings::default().folded.is_empty());
     }
 
     #[test]
@@ -409,14 +431,21 @@ mod tests {
             ignored_apps: vec!["a.b".into(), "c.d".into()],
             last_update_check: 5,
             skipped_version: "9.9.9".into(),
+            folded: vec!["Work".into()],
             paused_until: Settings::UNTIL_RESUMED,
             ..Default::default()
         };
         let file: HashMap<_, _> = there.portable_pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        let here = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), ..Default::default() };
+        let folded = vec![String::new()];
+        let here = Settings {
+            last_update_check: 7,
+            skipped_version: "0.5.0".into(),
+            folded: folded.clone(),
+            ..Default::default()
+        };
         // Those of this Mac stay, and the others come after them.
         let ignored_apps = [here.ignored_apps.clone(), there.ignored_apps.clone()].concat();
-        let kept = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), paused_until: 0, ..there };
+        let kept = Settings { last_update_check: 7, skipped_version: "0.5.0".into(), folded, paused_until: 0, ..there };
         assert_eq!(here.updated(&file), Some(Settings { ignored_apps, ..kept }));
     }
 

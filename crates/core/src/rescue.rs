@@ -7,6 +7,7 @@
 use crate::{
     Capture, Kind, Representation,
     erasing::{CLEARING, cleared},
+    hidden::is_hidden,
     store::STEPS,
     text,
 };
@@ -144,8 +145,10 @@ fn clip(
              width, height FROM clips NOT INDEXED WHERE id = ?1",
         )
         .and_then(|mut st| st.query_row([id], Facts::read));
-    // Nor is anything missing without the one that was being overwritten.
-    if cleared && !facts.as_ref().is_ok_and(|f| f.pin.is_some()) || facts.as_ref().is_ok_and(|f| f.print.is_empty()) {
+    // Nor is anything missing without the one that was being overwritten, or the hidden ones,
+    // whose contents were never there.
+    let empty = |f: &Facts| f.print.is_empty() || is_hidden(&f.print);
+    if cleared && !facts.as_ref().is_ok_and(|f| f.pin.is_some()) || facts.as_ref().is_ok_and(empty) {
         return Ok((None, true));
     }
     let mut parts: Vec<(i64, Representation)> = Vec::new();
@@ -178,7 +181,8 @@ fn clip(
         return Ok((Some(bytes), false));
     };
     // Up to 0.3.0 the fingerprint of several items was made in another way.
-    if c.reps.is_empty() || f.print != c.fingerprint(f.kind) && c.reps.iter().all(|r| r.item == 0) {
+    let prints = [c.fingerprint(f.kind), c.written_fingerprint()];
+    if c.reps.is_empty() || !prints.iter().any(|p| f.print == p) && c.reps.iter().all(|r| r.item == 0) {
         return Ok((None, false));
     }
     *at = f.first_at;

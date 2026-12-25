@@ -13,6 +13,7 @@
 - **Testo nelle immagini.** La ricerca trova una schermata dal testo che contiene, e quel testo si può copiare. Lo legge macOS sul tuo Mac, e si può disattivare.
 - **Filtra** per testo, immagini, link e file, oppure con `app:safari` e `tipo:immagini` nella ricerca.
 - **Cerca per giorno:** il calendario in fondo alla ricerca ha un menu con oggi, ieri, gli ultimi 7 e gli ultimi 30 giorni. Puoi anche scrivere una data, come `data:24/12`, e aggiungere altre parole.
+- **Testi tuoi:** con ⌘N ne scrivi uno nuovo, come una risposta che mandi spesso. Se vuoi gli dai un nome, e resta tra gli elementi fissati, pronto da incollare.
 - **Dà un nome alle cose.** Con ⌘R un elemento diventa «IBAN» o «Indirizzo ufficio», e la lista lo mostra al posto delle prime parole. La ricerca trova sia il nome sia il contenuto, e ciò che incolli non cambia.
 - **Dice da dove viene una copia:** app, data, numero di copie e, quando il browser lo comunica, il sito.
 - **Colori.** Il codice di un colore, come `#FF8800`, mostra il suo colore nell'elenco, e più grande nell'anteprima.
@@ -28,7 +29,7 @@
 
 ## Conservare
 
-- **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù.
+- **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù. Con un clic sul loro titolo si nascondono.
 - **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
 - **Eliminato per sbaglio?** ⌫ elimina gli elementi selezionati senza chiedere, e ⌘Z li riporta indietro, un'eliminazione dopo l'altra, finché il pannello è aperto.
 - **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.

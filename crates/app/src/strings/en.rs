@@ -37,6 +37,9 @@ pub const STRINGS: Strings = Strings {
     last_month: "Last 30 Days",
     another_day: "Another Day…",
     older: "Older",
+    // The tips of the title "Pinned": a click shows its clips or hides them.
+    show_clips: "Show",
+    hide_clips: "Hide",
     no_results: "No results",
     nothing_yet: "Copy something to get started",
     // Under it, with the real keys in place of ⇧⌘C. One line.
@@ -49,6 +52,8 @@ pub const STRINGS: Strings = Strings {
     key_unpin: "unpin",
     // Up and down the list, before anything is selected: ↩ copy ↑↓ choose.
     key_choose: "choose",
+    // On the title of the pinned clips, when it hides them: ↩ open ↑↓ choose.
+    key_open: "open",
     // With several clips: ↩ copy ⌥↩ one by one ⌘⌫ delete.
     key_one_by_one: "one by one",
     key_delete: "delete",
@@ -79,6 +84,8 @@ pub const STRINGS: Strings = Strings {
     // "Image" is also the name of saved pictures.
     now: "now",
     minutes_ago: |n| format!("{n} min ago"),
+    // After the app of a key, which goes away by itself: "Terminal · 9 min left".
+    minutes_left: |n| format!("{n} min left"),
     copied_times: |n| format!("copied {n} times"),
     image: "Image",
     formatted_text: "Formatted text",
@@ -96,6 +103,15 @@ pub const STRINGS: Strings = Strings {
     unpin: "Unpin",
     save: "Save…",
     open_page: "Open Page",
+    // A key or a card number, which is hidden and goes away by itself. The first is its title in
+    // the list, when it is inside a longer text. "Time left" is followed by the next one, and then
+    // three buttons: "Keep" writes it in the history.
+    text_with_key: |n| if n == 1 { "Text with a key, 1 line".into() } else { format!("Text with a key, {n} lines") },
+    time_left: "Time left",
+    minutes: |n| format!("{n} min"),
+    show: "Show",
+    hide: "Hide",
+    keep: "Keep",
 
     // The same with several clips, always two or more. The first ones are listed, and
     // "and 5 more" follows. Then one of the next two when they cannot be copied.
@@ -133,6 +149,14 @@ pub const STRINGS: Strings = Strings {
     discard: "Discard",
     keep_editing: "Keep Editing",
 
+    // The menus of the gear and of the icon, and the window it opens, which has two fields. The
+    // name is "Optional", in grey where it goes. The last one is a button, the blue one.
+    new_text: "New Text…",
+    new_text_title: "New Text",
+    name: "Name",
+    optional: "Optional",
+    save_and_pin: "Save and Pin",
+
     // Right click on the menu bar icon. From "About" on, also the gear in the panel.
     // The first one is there while clips are being pasted one by one.
     stop_one_by_one: "Stop Pasting One by One",
@@ -161,15 +185,29 @@ pub const STRINGS: Strings = Strings {
     link: "Link",
     file: "File",
     is_pinned: "pinned",
+    // The title "Pinned": "Pinned, 12 clips, folded", or "open". Then, when its clips are
+    // shown, "Open" with the first of them.
+    is_folded: "folded",
+    is_open: "open",
+    did_open: "Open",
     did_copy: "Copied",
     did_paste: "Pasted",
     did_pin: "Pinned",
     did_unpin: "Unpinned",
+    did_save_and_pin: "Saved and pinned",
     did_delete: "Deleted",
     did_ignore: |app| format!("No longer saved: {app}"),
     did_restore: "Restored",
     did_resume: "Copies are saved again",
     undo_hint: "⌘Z to undo",
+    // Read in place of a key: "Hidden key, ends with 3 f 9 a, Terminal, 9 min left". The first two
+    // are also the text of a notification. Then what was done with it, after the buttons above.
+    hidden_key: "Hidden key",
+    hidden_card: "Hidden card number",
+    ends_with: |end| format!("ends with {end}"),
+    did_show: "Shown",
+    did_hide: "Hidden",
+    did_keep: "Kept",
 
     // Settings: the pages.
     general: "General",
@@ -286,6 +324,8 @@ pub const STRINGS: Strings = Strings {
     add: "Add…",
     remove: "Remove",
     confidential_note: "Content marked as confidential by password managers is never saved, whatever the app.",
+    hide_secrets: "Hide keys and card numbers",
+    hide_secrets_note: "They appear as dots, go away after 10 minutes and are never saved in the history, unless you keep or pin them.",
 
     // Settings, About.
     version: "Version",
@@ -344,7 +384,8 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
     // A window, with the reason that macOS gives under it.
     not_cleared: "Not all of the history was cleared",
-    // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
+    // For a moment, at the bottom of the panel or over the buttons of "Edit Text". The second
+    // also over that of "New Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",
     // A window, when Copylatch opens or later. Under the first there is one of the next two:

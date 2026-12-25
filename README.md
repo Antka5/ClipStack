@@ -66,9 +66,11 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
+| ⌘N | Write a new text. In its window, ⌘↩ or ⌘S saves and pins it |
 | ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
+| ← | On a pinned clip, fold the pinned ones under their title. → or ↩ there shows them again |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
 | ⌫ or ⌘⌫ | Delete the selected clip or clips. With text in the search, ⌫ always deletes the text, and so does ⌘⌫ while you type |
@@ -78,13 +80,14 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 
 The bottom of the panel shows the most useful ones at each moment, and the right-click menu of a clip shows the keys of its actions.
 
-The gear in the panel opens a menu to check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+The gear in the panel opens a menu to write a new text, check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
 
 ## Privacy
 
 - Copylatch never sends your clips anywhere, unless you share one yourself, and the text in images is read on your Mac too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that an app marks as confidential, as password managers do, is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
 - The browser extensions of password managers cannot mark what they copy. In Chrome and similar browsers, Copylatch leaves out what the browser says was copied in the window of the 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, NordPass, KeePassXC or Enpass extension. **A password copied from an extension in Safari or Firefox, or from what an extension shows inside a page, is saved like any other text**: copy it from the app of your password manager, or pause Copylatch for the next copy.
+- Access keys, tokens and card numbers appear as dots. They stay only in memory, never in the history, and go away after 10 minutes, unless you keep or pin them. Copylatch knows the most common kinds, not every one: a simple password looks like any other word. You can turn this off in the settings.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted, as soon as the panel closes.
 

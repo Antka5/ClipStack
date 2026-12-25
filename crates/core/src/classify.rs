@@ -136,6 +136,26 @@ impl Capture {
         self.image().is_some() && matches!(self.files().as_slice(), [path] if is_picture(path))
     }
 
+    /// For a written text when `fingerprint` belongs to a clip that is not the same: one with
+    /// only HTML, or RTF, whose code is what was written.
+    pub fn written_fingerprint(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"written\0");
+        h.update(self.text().as_deref().unwrap_or_default().as_bytes());
+        h.finalize().into()
+    }
+
+    /// The same for a hidden clip when the text does not say what is hidden, such as a key in
+    /// the address of a link: everything that was copied counts, and in which item it was.
+    pub(crate) fn whole_fingerprint(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        for r in &self.reps {
+            h.update(format!("{}\0{}\0{}\0", r.item, r.uti, r.data.len()));
+            h.update(&r.data);
+        }
+        h.finalize().into()
+    }
+
     /// The texts of all the items, one under the other. There is nearly always one.
     pub fn text(&self) -> Option<Cow<'_, str>> {
         let texts = self.reps.iter().filter(|r| r.uti == uti::TEXT);

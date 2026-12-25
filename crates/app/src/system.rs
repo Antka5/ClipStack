@@ -96,6 +96,17 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Milliseconds of a clock that nobody can put back, and that goes on while the Mac sleeps.
+pub fn steady() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only fills what it is given. This clock always exists.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    let now = t.tv_sec * 1000 + t.tv_nsec / 1_000_000;
+    #[cfg(feature = "self-test")]
+    let now = now + crate::selftest::LATER.load(std::sync::atomic::Ordering::Relaxed);
+    now
+}
+
 /// Seconds since the last key, click or movement of the mouse, in any app.
 pub fn idle_seconds() -> f64 {
     const WHOLE_SESSION: i32 = 0;
