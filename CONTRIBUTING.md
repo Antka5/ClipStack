@@ -86,7 +86,7 @@ The self-tests write down what would be said and never turn VoiceOver on. How it
 
 `gh attestation verify <file> --repo Antka5/Copylatch` says whether a file comes from this repository. Add `--signer-workflow Antka5/Copylatch/.github/workflows/release.yml` to accept only what this workflow made. There are no `.sha256` files because they only prove that a file is the one next to them: whoever changes one can change the other.
 
-The section of `CHANGELOG.md` becomes the text of the update window, so write it for users.
+The section of `CHANGELOG.md` becomes the text of the update window, so write it for users: at most five points of at most 15 words, first what one can now do and last the fixes. Anything longer goes under a line `### Details`, where the window stops.
 
 Releases are signed with a self-signed certificate, kept in the `release` environment of the repository. It does not avoid the first-launch warning, which takes a paid Apple account, but it lets installed copies recognize a genuine update and macOS recognize the app after it. **Installed copies refuse updates signed with any other certificate**, so changing it means asking everyone to download the app again.
 

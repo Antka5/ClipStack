@@ -7,7 +7,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'o',
     colon: "\u{a0}:",
 
-    search: "Rechercher, ou app:safari",
+    search: "Rechercher, ex. app:safari",
+    search_by_day: "Rechercher par jour",
     dates: ["date:aujourd’hui", "date:hier", "date:semaine", "date:mois"],
     all: "Tout",
     text: "Texte",
@@ -59,7 +60,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Épingler",
     unpin: "Désépingler",
     save: "Enregistrer…",
-    plain_text: "Texte brut",
     open_page: "Ouvrir la page",
 
     selected: |n| format!("{n} éléments sélectionnés"),
@@ -254,9 +254,15 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Ce que vous avez copié a été déplacé, renommé ou supprimé.",
     update_not_installed: "La mise à jour n’a pas été installée",
     cannot_look: "Copylatch n’a pas pu rechercher les mises à jour",
+    check_connection: "Vérifiez votre connexion à Internet, puis réessayez.",
     bad_answer: "La réponse de GitHub n’est pas valide.",
     not_genuine: "Le fichier téléchargé n’est pas une mise à jour authentique de Copylatch. Il a donc été supprimé.",
     cannot_replace: "macOS n’a pas autorisé Copylatch à se remplacer.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch n’a pas pu être remise à sa place. La version que vous aviez est dans ce dossier\u{a0}:\n{folder}"
+        )
+    },
 
     copy_not_saved: "Dernière copie non enregistrée",
     copy_too_large: |size| format!("Dernière copie non enregistrée\u{a0}: plus de {size}"),

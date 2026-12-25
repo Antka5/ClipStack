@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Cerca, oppure app:safari",
+    search: "Cerca, o prova app:safari",
+    search_by_day: "Cerca per giorno",
     dates: ["data:oggi", "data:ieri", "data:settimana", "data:mese"],
     all: "Tutto",
     text: "Testo",
@@ -23,7 +24,7 @@ pub const STRINGS: Strings = Strings {
     nothing_yet: "Copia qualcosa per iniziare",
     key_copy: "copia",
     key_paste: "incolla",
-    key_plain: "senza formato",
+    key_plain: "solo testo",
     key_pin: "fissa",
     undo: "Annulla",
     paused: "In pausa: le copie non vengono salvate",
@@ -57,7 +58,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fissa",
     unpin: "Non fissare più",
     save: "Salva…",
-    plain_text: "Senza formato",
     open_page: "Apri pagina",
 
     selected: |n| format!("{n} elementi selezionati"),
@@ -68,9 +68,9 @@ pub const STRINGS: Strings = Strings {
     one_by_one: "Incolla uno alla volta",
 
     paste: "Incolla",
-    paste_plain: "Incolla senza formato",
+    paste_plain: "Incolla solo testo",
     copy: "Copia",
-    copy_plain: "Copia senza formato",
+    copy_plain: "Copia solo testo",
     rename: "Rinomina",
     copy_text: "Copia testo",
     save_image: "Salva immagine…",
@@ -251,9 +251,15 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Quello che hai copiato è stato spostato, rinominato o eliminato.",
     update_not_installed: "L'aggiornamento non è stato installato",
     cannot_look: "Copylatch non è riuscita a cercare aggiornamenti",
+    check_connection: "Controlla la connessione a internet e riprova.",
     bad_answer: "La risposta di GitHub non è valida.",
     not_genuine: "Il file scaricato non è un aggiornamento autentico di Copylatch, quindi è stato eliminato.",
     cannot_replace: "macOS non ha permesso a Copylatch di sostituirsi.",
+    old_version_kept: |folder| {
+        format!(
+            "Non è stato possibile rimettere Copylatch al suo posto. La versione che avevi è in questa cartella:\n{folder}"
+        )
+    },
 
     copy_not_saved: "L’ultima copia non è stata salvata",
     copy_too_large: |size| format!("Ultima copia non salvata: oltre {size}"),

@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: "：",
 
-    search: "搜索，或输入 app:safari",
+    search: "搜索，例如 app:safari",
+    search_by_day: "按日期搜索",
     dates: ["日期:今天", "日期:昨天", "日期:周", "日期:月"],
     all: "全部",
     text: "文本",
@@ -57,7 +58,6 @@ pub const STRINGS: Strings = Strings {
     pin: "置顶",
     unpin: "取消置顶",
     save: "存储…",
-    plain_text: "纯文本",
     open_page: "打开网页",
 
     selected: |n| format!("已选择 {n} 个项目"),
@@ -251,9 +251,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "你拷贝的项目已被移动、重新命名或删除。",
     update_not_installed: "更新未能安装",
     cannot_look: "Copylatch 无法检查更新",
+    check_connection: "请检查互联网连接，然后重试。",
     bad_answer: "GitHub 的响应无效。",
     not_genuine: "下载的文件不是正版 Copylatch 更新，因此已被删除。",
     cannot_replace: "macOS 不允许 Copylatch 替换自身。",
+    old_version_kept: |folder| format!("无法将 Copylatch 放回原位。之前的版本位于此文件夹：\n{folder}"),
 
     copy_not_saved: "上次拷贝未能存储",
     copy_too_large: |size| format!("上次拷贝未存储：超过 {size}"),

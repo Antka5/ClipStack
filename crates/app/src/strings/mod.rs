@@ -27,6 +27,7 @@ pub struct Strings {
     pub colon: &'static str,
 
     pub search: &'static str,
+    pub search_by_day: &'static str,
     pub dates: [&'static str; 4],
     pub all: &'static str,
     pub text: &'static str,
@@ -78,7 +79,6 @@ pub struct Strings {
     pub pin: &'static str,
     pub unpin: &'static str,
     pub save: &'static str,
-    pub plain_text: &'static str,
     pub open_page: &'static str,
 
     pub selected: fn(u64) -> String,
@@ -244,9 +244,11 @@ pub struct Strings {
     pub nothing_to_share_detail: &'static str,
     pub update_not_installed: &'static str,
     pub cannot_look: &'static str,
+    pub check_connection: &'static str,
     pub bad_answer: &'static str,
     pub not_genuine: &'static str,
     pub cannot_replace: &'static str,
+    pub old_version_kept: fn(&str) -> String,
 
     pub copy_not_saved: &'static str,
     pub copy_too_large: fn(&str) -> String,

@@ -266,7 +266,7 @@ impl Recorder {
             views::fill(self, Some(&NSColor::textBackgroundColor()), FIELD_RADIUS);
             let (edge, width) =
                 if waiting { (NSColor::controlAccentColor(), 2.0) } else { (NSColor::separatorColor(), 1.0) };
-            views::outline(self, &edge, width);
+            views::outline(self, Some(&edge), width);
         });
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
     }

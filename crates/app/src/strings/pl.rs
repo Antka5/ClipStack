@@ -14,7 +14,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Szukaj lub app:safari",
+    search: "Szukaj, np. app:safari",
+    search_by_day: "Szukaj według dnia",
     dates: ["data:dzisiaj", "data:wczoraj", "data:tydzień", "data:miesiąc"],
     all: "Wszystko",
     text: "Tekst",
@@ -32,7 +33,7 @@ pub const STRINGS: Strings = Strings {
     nothing_yet: "Skopiuj coś, aby zacząć",
     key_copy: "kopiuj",
     key_paste: "wklej",
-    key_plain: "bez formatu",
+    key_plain: "bez formatowania",
     key_pin: "przypnij",
     undo: "Cofnij",
     paused: "Wstrzymano: kopie nie są zachowywane",
@@ -67,7 +68,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Przypnij",
     unpin: "Odepnij",
     save: "Zachowaj…",
-    plain_text: "Bez formatu",
     open_page: "Otwórz stronę",
 
     selected: |n| format!("Zaznaczono {n} {}", plural(n, "element", "elementy", "elementów")),
@@ -261,9 +261,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Skopiowane elementy zostały przeniesione, usunięte lub mają inną nazwę.",
     update_not_installed: "Uaktualnienie nie zostało zainstalowane",
     cannot_look: "Copylatch nie mógł wyszukać uaktualnień",
+    check_connection: "Sprawdź połączenie z Internetem i spróbuj ponownie.",
     bad_answer: "Odpowiedź GitHuba jest nieprawidłowa.",
     not_genuine: "Pobrany plik nie jest prawdziwym uaktualnieniem Copylatch, dlatego został usunięty.",
     cannot_replace: "macOS nie pozwolił Copylatch zastąpić samego siebie.",
+    old_version_kept: |folder| {
+        format!("Nie udało się przywrócić Copylatch na miejsce. Poprzednia wersja jest w tym folderze:\n{folder}")
+    },
 
     copy_not_saved: "Ostatnia kopia nie została zachowana",
     copy_too_large: |size| format!("Ostatnia kopia niezachowana: ponad {size}"),

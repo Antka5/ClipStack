@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "検索、または app:safari",
+    search: "検索、または例: app:safari",
+    search_by_day: "日付で検索",
     dates: ["日付:今日", "日付:昨日", "日付:週", "日付:月"],
     all: "すべて",
     text: "テキスト",
@@ -57,7 +58,6 @@ pub const STRINGS: Strings = Strings {
     pin: "固定",
     unpin: "固定を解除",
     save: "保存…",
-    plain_text: "書式なし",
     open_page: "ページを開く",
 
     selected: |n| format!("{n}項目を選択中"),
@@ -251,9 +251,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "コピーした項目は、移動、名称変更、または削除されています。",
     update_not_installed: "アップデートをインストールできませんでした",
     cannot_look: "アップデートを確認できませんでした",
+    check_connection: "インターネット接続を確認して、もう一度お試しください。",
     bad_answer: "GitHubからの応答が正しくありません。",
     not_genuine: "ダウンロードしたファイルは正規のCopylatchアップデートではないため、削除しました。",
     cannot_replace: "macOSがCopylatchの置き換えを許可しませんでした。",
+    old_version_kept: |folder| {
+        format!("Copylatchを元の場所に戻せませんでした。以前のバージョンは次のフォルダにあります：\n{folder}")
+    },
 
     copy_not_saved: "最後のコピーを保存できませんでした",
     copy_too_large: |size| format!("最後のコピーは{size}を超えるため未保存です"),

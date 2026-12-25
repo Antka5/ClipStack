@@ -302,12 +302,14 @@ define_class!(
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise, or to erase what was deleted. And after
-        /// an update the new version has to open.
+        /// Nobody will be there to keep a promise, to erase what was deleted, or to finish an
+        /// update. After one that is done, the new version has to open. Nothing can stop
+        /// the app any more: every changed text has had its answer.
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
+            self.ivars().updates.leave();
             self.ivars().updates.open_next();
         }
 
@@ -970,6 +972,14 @@ impl App {
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
     }
 
+    /// Whether pasting it as plain text would make a difference. Not without a plain text
+    /// of its own: then the format is all there is, and it is pasted as it is.
+    pub fn has_format(&self, clip: &Clip) -> bool {
+        matches!(clip.kind, Kind::Text | Kind::Link)
+            && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
+            && check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0) > 0
+    }
+
     /// Opens a text in a window of its own, where the panel was.
     pub fn edit(&self, id: i64) {
         let open = self.ivars().editors.borrow().iter().find(|e| e.clip() == Some(id) && !e.is_closed()).cloned();
@@ -1077,6 +1087,12 @@ impl App {
         // Later: inside a block of the main queue, the others would wait for the answer.
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(restart:), None, 0.0) };
+    }
+
+    /// The tests never quit for good, and the next app would not have to restart.
+    #[cfg(feature = "self-test")]
+    pub fn start_afresh(&self) {
+        self.ivars().restarting.set(false)
     }
 
     // MARK: Changed texts
