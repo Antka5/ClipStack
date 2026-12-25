@@ -488,7 +488,8 @@ pub fn listing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         spin(mtm, 0.6);
         photograph(mtm, &area, &dir.join(name));
         app().close_panel();
-        spin(mtm, 0.3);
+        // For a few seconds macOS shows a dot in the bar, because the screen was recorded.
+        spin(mtm, 8.0);
     };
     let (light, dark) = (ns_string!("NSAppearanceNameAqua"), ns_string!("NSAppearanceNameDarkAqua"));
     shoot("listing-a-list.png", light, &|_| ());
