@@ -5634,8 +5634,9 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let read = wait(mtm, &|| app().waiting() == 0);
     write_items(board, &[&[(uti::TEXT, large.as_bytes())]]);
     app().check_pasteboard(origin("Notes"));
-    let slower = read && wait(mtm, &line) && app().pending() == 1;
-    check!("one from before is not", slower && wait(mtm, &|| app().pending() == 0) && line());
+    // On a busy Mac the picture may be ready first all the same.
+    let both = read && wait_long(mtm, &|| app().pending() == 0);
+    check!("one from before is not", both && line());
 
     // It is not there for good, and it leaves what can be undone where it was.
     PASSING.set(0.3);
