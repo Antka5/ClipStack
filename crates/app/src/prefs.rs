@@ -396,7 +396,10 @@ define_class!(
 
         /// Back from System Settings: the permission may have changed.
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self, _: &NSNotification) { self.refresh() }
+        fn became_key(&self, _: &NSNotification) {
+            self.refresh();
+            app().say_settings_soon();
+        }
     }
 
     unsafe impl NSTableViewDataSource for Prefs {

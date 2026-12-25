@@ -1234,6 +1234,13 @@ impl Panel {
         }
     }
 
+    /// There is nothing left to undo. What was not done has nothing to do with it.
+    pub fn end_undo(&self) {
+        if self.ivars().notice.take().is_some() {
+            self.update_footer();
+        }
+    }
+
     pub fn end_notice(&self) {
         let v = self.ivars();
         let (passing, notice) = (v.passing.take(), v.notice.take());

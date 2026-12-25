@@ -342,7 +342,8 @@ impl Editor {
 
     /// The window closes only once the text is somewhere else. Returns whether it is.
     fn use_text(&self) -> bool {
-        if self.is_blank() {
+        // It would take the place of another text that is about to be pasted.
+        if self.is_blank() || app().is_pasting() {
             return false;
         }
         // Nothing is pasted before the next turn of the loop: by then the window is gone

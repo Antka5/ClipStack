@@ -142,6 +142,8 @@ pub struct Ivars {
     troubles: Troubles,
     /// The last copy was too large, and the panel has not said it yet.
     unsaid: Cell<bool>,
+    /// The settings could not be saved, and the alert has still to be shown.
+    settings_unsaid: Cell<bool>,
     /// The change count of the last copy over the limit.
     too_large_at: Cell<isize>,
     /// The history was damaged, and nobody knows yet.
@@ -327,7 +329,7 @@ define_class!(
         fn say_settings(&self, _: Option<&AnyObject>) {
             // Somebody who has gone elsewhere sees the icon, and it may work again by now.
             let in_use = self.ivars().prefs.borrow().as_ref().is_some_and(|p| p.is_in_use());
-            if in_use && self.ivars().troubles.has(Trouble::Settings) {
+            if in_use && self.ivars().settings_unsaid.take() {
                 self.alert(&settings_alert(self.mtm()));
             }
         }
@@ -484,6 +486,7 @@ impl App {
             to_erase: RefCell::default(),
             troubles: Troubles::default(),
             unsaid: Cell::default(),
+            settings_unsaid: Cell::default(),
             too_large_at: Cell::default(),
             damaged: Cell::new(damaged.is_some()),
             shortcut_refused: Cell::default(),
@@ -1347,7 +1350,7 @@ impl App {
         });
         drop(undo);
         if last {
-            self.with_panel(Panel::end_notice);
+            self.with_panel(Panel::end_undo);
         }
         if self.ivars().to_erase.borrow().is_empty() {
             self.set_trouble(Trouble::Erasing, false);
@@ -1553,7 +1556,7 @@ impl App {
         true
     }
 
-    /// macOS did not take the clip whose turn it was, and the others do not wait any more.
+    /// The clip whose turn it was could not go on the pasteboard, and the others do not wait any more.
     pub fn turn_refused(&self) {
         self.beep();
         self.with_panel(|p| p.show_passing(tr().copy_refused));
@@ -1568,10 +1571,10 @@ impl App {
         &self.ivars().board
     }
 
-    /// What a clip puts on the pasteboard. Nothing if it was deleted.
-    pub fn contents(&self, id: i64) -> Vec<Representation> {
-        let reps = check("cannot read a clip", self.store().representations(id)).unwrap_or_default();
-        pasteboard::without_lost_file(reps)
+    /// What a clip puts on the pasteboard: an empty list if it was deleted, and nothing if
+    /// it cannot be read.
+    pub fn contents(&self, id: i64) -> Option<Vec<Representation>> {
+        check("cannot read a clip", self.store().representations(id)).map(pasteboard::without_lost_file)
     }
 
     /// The pasteboard has a clip of the queue.
@@ -1582,7 +1585,7 @@ impl App {
 
     /// The same clip, but no longer for the time of a paste.
     pub fn put_for_good(&self, id: i64, plain: bool) {
-        if self.write(&self.contents(id), plain) {
+        if self.write(&self.contents(id).unwrap_or_default(), plain) {
             self.ivars().current.set(Some((self.ivars().seen.get(), id)));
         }
     }
@@ -1666,9 +1669,16 @@ impl App {
         let saved = v.store.borrow_mut().save_settings(&v.settings.borrow());
         let saved = check("cannot save the settings", saved).is_some();
         let news = !saved && !v.troubles.has(Trouble::Settings);
+        v.settings_unsaid.set(!saved && (news || v.settings_unsaid.get()));
         self.set_trouble(Trouble::Settings, !saved);
-        // Where they are being changed the bottom of the panel is not there to say it.
-        if news && v.prefs.borrow().is_some() {
+        self.say_settings_soon();
+    }
+
+    /// Where the settings are being changed the bottom of the panel is not there to say that
+    /// they were not saved. Until somebody is there to read it, the alert waits.
+    pub fn say_settings_soon(&self) {
+        let v = self.ivars();
+        if v.settings_unsaid.get() && v.prefs.borrow().is_some() {
             // Later: this one may still be changing.
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(saySettings:), None, 0.0) };
@@ -1771,6 +1781,10 @@ impl App {
 
     pub fn update_window_closed(&self) {
         self.ivars().updates.window_closed();
+        // The texts have nothing to answer any more, or the next offer would install itself.
+        if self.ivars().leaving.get() == Some(Leaving::Updating) {
+            self.kept_editing();
+        }
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
     }
@@ -2012,7 +2026,7 @@ impl App {
         self.ivars().editors.borrow().clone()
     }
 
-    #[cfg(feature = "self-test")]
+    /// Whether ⌘V is still to be pressed. Until then the pasteboard must stay as it is.
     pub fn is_pasting(&self) -> bool {
         self.ivars().pasting.get()
     }

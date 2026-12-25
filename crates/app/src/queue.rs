@@ -51,7 +51,11 @@ define_class!(
         fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, _: &NSPasteboardType) {
             let (v, queue) = (self.ivars(), app().queue());
             let (clip, rest) = queue.asked(self).unwrap_or((v.clip, REST));
-            pasteboard::fill(item, &app().contents(clip), v.plain, v.item);
+            match app().contents(clip) {
+                Some(reps) => pasteboard::fill(item, &reps, v.plain, v.item),
+                // An empty answer. Moving on would leave this one out without a word.
+                None => queue.unread.set(true),
+            }
             queue.go_on_in(rest);
         }
     }
@@ -105,7 +109,7 @@ enum Put {
     Done,
     /// It is not in the history any more.
     Gone,
-    /// macOS did not take it, and by now there is nothing on the pasteboard.
+    /// macOS did not take it, or it cannot be read. There is nothing on the pasteboard.
     Refused,
 }
 
@@ -115,6 +119,8 @@ pub struct Queue {
     next: RefCell<VecDeque<i64>>,
     /// How many there were at the beginning.
     begun: Cell<usize>,
+    /// Somebody asked for a clip, and it could not be read.
+    unread: Cell<bool>,
     /// Rings when it is time for the next one.
     alarm: OnceCell<Alarm>,
 }
@@ -130,15 +136,16 @@ impl Queue {
         self.begun.get()
     }
 
-    /// False if macOS did not take the first one: then nothing has begun.
+    /// False if the first one could not go on the pasteboard: then nothing has begun.
     pub fn start(&self, clips: &[i64], plain: bool) -> bool {
         self.begun.set(clips.len());
+        self.unread.set(false);
         self.next.replace(clips.iter().copied().collect());
         self.turn(plain, Past::nothing())
     }
 
-    /// The next clip. Those deleted in the meantime are skipped. One that macOS does not
-    /// take ends everything, and gives false: with the one after it in its place, somebody
+    /// The next clip. Those deleted in the meantime are skipped. One that cannot be read, or
+    /// that macOS does not take, ends everything, and gives false: with the one after it in its place, somebody
     /// would paste the wrong thing.
     fn turn(&self, plain: bool, past: Past) -> bool {
         loop {
@@ -168,9 +175,23 @@ impl Queue {
         }
     }
 
+    /// Ends here, with nothing on the pasteboard.
+    fn refused(&self) {
+        self.end();
+        app().turn_refused();
+    }
+
     /// Puts a clip on the pasteboard.
     fn promise(&self, clip: i64, plain: bool, past: Past, tries: u32) -> Put {
-        let reps = app().contents(clip);
+        let Some(reps) = app().contents(clip) else {
+            // The one before is still there, and would be pasted again. Unless somebody has
+            // copied something else.
+            self.check();
+            if self.now.borrow().is_some() {
+                app().board().clearContents();
+            }
+            return Put::Refused;
+        };
         if reps.is_empty() {
             return Put::Gone;
         }
@@ -213,6 +234,10 @@ impl Queue {
 
     fn go_on(&self) {
         self.check();
+        if self.unread.take() && self.now.borrow().is_some() {
+            app().board().clearContents();
+            return self.refused();
+        }
         let now = self.now.borrow().as_ref().filter(|t| !t.last).map(|t| (t.clip, t.plain, t.past, t.asked, t.tries));
         let Some((clip, plain, past, Some((since, pastes)), tries)) = now else { return };
         if pastes > 0 {
@@ -223,10 +248,14 @@ impl Queue {
         }
         // The answer stays on the pasteboard, so nobody would ask again to paste it.
         let tries = if past.since.ago() > SOON { 0 } else { tries + 1 };
+        if tries > MOST_TRIES {
+            return;
+        }
         let past = Past { since, clip: None, behind: 0 };
-        if tries <= MOST_TRIES && self.promise(clip, plain, past, tries) == Put::Refused {
-            self.end();
-            app().turn_refused();
+        match self.promise(clip, plain, past, tries) {
+            Put::Done => {}
+            Put::Gone => self.turn_or_say(plain, past),
+            Put::Refused => self.refused(),
         }
     }
 

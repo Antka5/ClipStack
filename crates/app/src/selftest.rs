@@ -238,7 +238,7 @@ pub fn run(mtm: MainThreadMarker) {
         undoing(mtm, &board, &dir);
         failing(mtm, &board, &dir);
         leaving(mtm, &board);
-        in_turn(mtm, &board);
+        in_turn(mtm, &board, &dir);
         holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
@@ -4501,6 +4501,13 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("the other one has no hurry", footer() == tr().did_delete && undo());
     press(mtm, 6, "z", command);
     check!("and still works", titles("")[0] == "da eliminare");
+    open();
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 51, "\u{7f}", command);
+    app().with_panel(|p| p.show_passing(tr().copy_refused));
+    text("da eliminare");
+    check!("what is no longer deleted leaves the other notice alone", footer() == tr().copy_refused);
+    check!("and nothing to undo under it", wait(mtm, &|| footer() != tr().copy_refused) && !undo());
     drop(large);
     text("cinque");
 
@@ -4678,6 +4685,23 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         text("nove");
     };
     check!("nor when it has worked in the meantime", alerts(true, &and_then_works).is_empty() && !warns());
+    alerts(false, &fail);
+    let change = || app().apply(Settings { max_mb: 250, ..usual() });
+    check!("who changes another one later is told then", alerts(true, &change) == [tr().settings_not_saved]);
+    check!("once", alerts(true, &change).is_empty() && warns());
+    allow();
+    text("nove");
+    alerts(false, &fail);
+    let back = || {
+        // SAFETY: the method takes a notification, with no object, and returns nothing.
+        unsafe {
+            let news = NSNotification::notificationWithName_object(ns_string!("test"), None);
+            let _: () = msg_send![&*app().prefs().expect("the settings"), windowDidBecomeKey: &*news];
+        }
+    };
+    check!("and so is who comes back to them", alerts(true, &back) == [tr().settings_not_saved]);
+    allow();
+    text("nove");
     if let Some(p) = app().prefs() {
         p.window().close();
     }
@@ -4858,6 +4882,24 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     });
     drop(e);
     spin(mtm, 0.6);
+    let (one, two) = (edit(0), edit(1));
+    write(&one, "da incollare per primo");
+    write(&two, "da incollare per secondo");
+    ask();
+    // Before the first has been pasted.
+    // SAFETY: the method takes one object, or nothing.
+    [&one, &two].iter().for_each(|e| unsafe { msg_send![&***e, useText: None::<&AnyObject>] });
+    let there = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("a second text does not take the place of the first", {
+        there.as_deref() == Some("da incollare per primo") && two.window().isVisible() && !one.window().isVisible()
+    });
+    spin(mtm, 0.2);
+    check!("and Copylatch waits for it", !quit() && two.asks());
+    press_in(mtm, two.window(), 36, "\r", command);
+    spin(mtm, 0.2);
+    check!("which can be pasted after that", quit() && !TOO_SOON.get() && !two.window().isVisible());
+    drop((one, two));
+    spin(mtm, 0.6);
     app().apply(Settings { paste_directly: false, ..app().settings() });
     let e = edit(0);
     write(&e, "cambiato ancora");
@@ -4896,6 +4938,20 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.6);
     check!("it is not, if one goes on writing, but it is still offered", !failed() && u.window().is_some());
     install();
+    let asked = e.asks();
+    u.window().expect("the new version").click(1);
+    spin(mtm, 0.1);
+    check!("whoever then puts it off is not asked any more", asked && !e.asks() && u.window().is_none());
+    offer();
+    e.window().close();
+    drop(e);
+    spin(mtm, 0.6);
+    check!("and the next time it waits for a click", !failed() && u.window().is_some());
+    // The restart of before was still waiting for this text.
+    quit();
+    let e = edit(0);
+    write(&e, "un altro cambiato");
+    install();
     discard(&e);
     check!("without the text it goes on by itself", wait(mtm, &failed));
     drop(e);
@@ -4926,7 +4982,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
 }
 
 /// Several clips, pasted one by one.
-fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
+fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let none = NSEventModifierFlags::empty();
     let (command, option) = (NSEventModifierFlags::Command, NSEventModifierFlags::Option);
     let shift = NSEventModifierFlags::Shift;
@@ -5067,6 +5123,37 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     };
     check!("and so does the same one after a look", stops(&looks));
     check!("or after deleting the one whose turn it was", stops(&|| app().delete(&[id("uno")])));
+    text("uno");
+    // The history cannot be read for a while, which is not the same as a clip that is gone.
+    let unreadable = |what: &dyn Fn()| {
+        start(&["uno", "due", "tre"], none);
+        let beeps = app().beeps();
+        what();
+        meddle(dir, "ALTER TABLE reps RENAME TO away");
+        spin(mtm, 0.3);
+        meddle(dir, "ALTER TABLE away RENAME TO reps");
+        left() == 0 && app().beeps() == beeps + 1 && read(uti::TEXT).is_empty()
+    };
+    let pastes = || {
+        app().set_pressing(1);
+        read(uti::TEXT);
+    };
+    check!("one that cannot be read ends it with a beep too", unreadable(&pastes));
+    check!("also after a look", unreadable(&looks));
+    start(&["uno", "due", "tre"], none);
+    let beeps = app().beeps();
+    meddle(dir, "ALTER TABLE reps RENAME TO away");
+    app().set_pressing(1);
+    let nothing = read(uti::TEXT).is_empty();
+    meddle(dir, "ALTER TABLE away RENAME TO reps");
+    spin(mtm, 0.3);
+    check!("or when an app asks for it", nothing && left() == 0 && app().beeps() == beeps + 1);
+    // Gone while an app was only having a look, as the oldest ones may be.
+    start(&["uno", "due", "tre"], none);
+    looks();
+    meddle(dir, &format!("PRAGMA foreign_keys = ON; DELETE FROM clips WHERE id = {}", id("uno")));
+    spin(mtm, 0.3);
+    check!("one that is gone after a look is skipped", left() == 2 && paste_all(2) == ["due", "tre"]);
     text("uno");
 
     // Deleted while they wait.
