@@ -13,10 +13,11 @@ pub const STRINGS: Strings = Strings {
     colon: ":",
 
     // The panel. The five filters share one line. `app:` works in every language.
-    search: "Search, or app:safari",
-    // What the menu of the magnifying glass types for today, yesterday, the last 7 and
-    // the last 30 days. `query.rs` knows these words. "Another day" types today's date,
-    // to be changed.
+    search: "Search, or try app:safari",
+    // The name of the calendar at the end of the search, which opens a menu.
+    search_by_day: "Search by day",
+    // What that menu types for today, yesterday, the last 7 and the last 30 days.
+    // `query.rs` knows these words. "Another day" types today's date, to be changed.
     dates: ["date:today", "date:yesterday", "date:week", "date:month"],
     all: "All",
     text: "Text",
@@ -76,7 +77,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Pin",
     unpin: "Unpin",
     save: "Save…",
-    plain_text: "Plain text",
     open_page: "Open page",
 
     // The same with several clips, always two or more. The first ones are listed, and
@@ -87,11 +87,13 @@ pub const STRINGS: Strings = Strings {
     not_together: "Text and links cannot be copied together with images and files.",
     too_large: |size| format!("Together they are over {size}, too much for one copy."),
     delete_clips: |n| format!("Delete {n} clips"),
-    // A button for them, also in their menu: from then on each ⌘V gives the next one.
+    // A button for them, also in their menu: from then on each ⌘V gives the next one. It
+    // comes after "Paste" or "Copy", below.
     one_by_one: "Paste one by one",
 
     // Right click on a clip. "Rename" is the word of the Finder. "Copy text" is for an
-    // image with a text in it, and is a button of the preview too, next to "Save…".
+    // image with a text in it, and is a button of the preview too, next to "Save…". So is
+    // "as plain text", for a text that has a format.
     paste: "Paste",
     paste_plain: "Paste as plain text",
     copy: "Copy",
@@ -294,9 +296,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "What you copied was moved, renamed or deleted.",
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
+    check_connection: "Check your internet connection and try again.",
     bad_answer: "The answer from GitHub is not valid.",
     not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
     cannot_replace: "macOS did not let Copylatch replace itself.",
+    old_version_kept: |folder| {
+        format!("Copylatch could not be put back in its place. The version you had is in this folder:\n{folder}")
+    },
 
     // What did not work. The first four are the first line of the menu of the icon, and are
     // at the bottom of the panel, with little room. "Last copy" is the last thing copied.
@@ -306,6 +312,8 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved: "The settings were not saved",
     // Under "The settings were not saved", in a window. "They" are the settings.
     settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
+    // A window, with the reason that macOS gives under it.
+    not_cleared: "Not all of the history was cleared",
     // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",

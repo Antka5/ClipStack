@@ -7,7 +7,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Suchen oder app:safari",
+    search: "Suchen, z. B. app:safari",
+    search_by_day: "Nach Tag suchen",
     dates: ["datum:heute", "datum:gestern", "datum:woche", "datum:monat"],
     all: "Alle",
     text: "Text",
@@ -59,7 +60,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fixieren",
     unpin: "Lösen",
     save: "Sichern\u{a0}…",
-    plain_text: "Ohne Format",
     open_page: "Seite öffnen",
 
     selected: |n| format!("{n} Elemente ausgewählt"),
@@ -244,15 +244,22 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Was du kopiert hast, wurde bewegt, umbenannt oder gelöscht.",
     update_not_installed: "Das Update wurde nicht installiert",
     cannot_look: "Copylatch konnte nicht nach Updates suchen",
+    check_connection: "Prüfe deine Internetverbindung und versuche es erneut.",
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch konnte nicht an seinen Platz zurückgelegt werden. Deine bisherige Version liegt in diesem Ordner:\n{folder}"
+        )
+    },
 
     copy_not_saved: "Letzte Kopie wurde nicht gesichert",
     copy_too_large: |size| format!("Letzte Kopie nicht gesichert: über {size}"),
     not_erased: "Gelöschtes Element ist noch auf dem Volume",
     settings_not_saved: "Einstellungen wurden nicht gesichert",
     settings_not_saved_detail: "Sie gelten, bis du Copylatch beendest. Copylatch versucht weiter, sie zu sichern. Stelle sicher, dass dein Volume nicht voll ist.",
+    not_cleared: "Nicht der ganze Verlauf wurde gelöscht",
     copy_refused: "macOS hat diese Kopie nicht angenommen",
     text_not_saved: "Der Text wurde nicht gesichert",
     history_damaged: "Der Verlauf war beschädigt",

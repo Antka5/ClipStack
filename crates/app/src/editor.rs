@@ -7,7 +7,6 @@ use crate::strings::tr;
 use crate::system;
 use crate::views::{self, Sizes, rect};
 use crate::voice;
-use copylatch_core::Tint;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -103,6 +102,8 @@ define_class!(
         #[unsafe(method(textDidChange:))]
         fn text_changed(&self, _: &NSNotification) {
             self.ask(false);
+            // Also when it is another text that is asking.
+            app().kept_editing();
             self.update_buttons();
             // A dot in the red button.
             self.ivars().window.setDocumentEdited(self.is_changed());
@@ -246,10 +247,7 @@ impl Editor {
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setString(&v.before);
             t.setAccessibilityLabel(Some(&NSString::from_str(tr().edit_text)));
-            let tint = app().look().tint;
-            if tint != Tint::Mac {
-                t.setInsertionPointColor(Some(&views::color(tint)));
-            }
+            t.setInsertionPointColor(Some(&views::color(app().look().tint)));
             // At the end of a text that is all on show, to go on from there.
             let caret = if needed > height { 0 } else { v.before.length() };
             t.setSelectedRange(NSRange::new(caret, 0));
@@ -340,7 +338,8 @@ impl Editor {
 
     /// The window closes only once the text is somewhere else. Returns whether it is.
     fn use_text(&self) -> bool {
-        if self.is_blank() {
+        // It would take the place of another text that is about to be pasted.
+        if self.is_blank() || app().is_pasting() {
             return false;
         }
         // Nothing is pasted before the next turn of the loop: by then the window is gone

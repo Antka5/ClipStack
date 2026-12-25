@@ -104,6 +104,8 @@ pub enum Leaving {
     /// macOS is waiting too.
     Quitting,
     Uninstalling,
+    /// Before the new version is downloaded.
+    Updating,
 }
 
 pub struct Ivars {
@@ -147,6 +149,10 @@ pub struct Ivars {
     troubles: Troubles,
     /// The last copy was too large, and the panel has not said it yet.
     unsaid: Cell<bool>,
+    /// The settings could not be saved, and the alert has still to be shown.
+    settings_unsaid: Cell<bool>,
+    /// The change count of the last copy over the limit.
+    too_large_at: Cell<isize>,
     /// The history was damaged, and nobody knows yet.
     damaged: Cell<bool>,
     /// Another app has our shortcut.
@@ -154,6 +160,8 @@ pub struct Ivars {
     /// macOS lets us paste, as far as we know.
     may_paste: Cell<bool>,
     leaving: Cell<Option<Leaving>>,
+    /// ⌘V is about to be pressed, in the app behind.
+    pasting: Cell<bool>,
     /// A new version is in place and waits for this one to quit.
     restarting: Cell<bool>,
     beeps: Cell<u32>,
@@ -191,7 +199,13 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let waiting = self.ivars().leaving.get() == Some(Leaving::Quitting);
-            match self.settle_texts(Leaving::Quitting) {
+            let mut settled = self.settle_texts(Leaving::Quitting);
+            if settled && self.ivars().pasting.get() {
+                // Pressing ⌘V goes on from here.
+                self.ivars().leaving.set(Some(Leaving::Quitting));
+                settled = false;
+            }
+            match settled {
                 #[cfg(feature = "self-test")]
                 true if !self.ivars().live => {
                     crate::selftest::has_quit();
@@ -289,30 +303,34 @@ define_class!(
 
         #[unsafe(method(pressPaste:))]
         fn press_paste(&self, _: Option<&AnyObject>) {
-            self.ivars().pressed.set(Some((1, Instant::now())));
-            system::press_paste();
+            self.ivars().pasting.set(false);
+            if self.ivars().live {
+                self.ivars().pressed.set(Some((1, Instant::now())));
+                system::press_paste();
+            }
+            if self.ivars().leaving.get().is_some() && self.changed_texts().is_empty() {
+                self.leave();
+            }
         }
 
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise, or to erase what was deleted.
+        /// Nobody will be there to keep a promise, to erase what was deleted, or to finish an
+        /// update. After one that is done, the new version has to open. Nothing can stop
+        /// the app any more: every changed text has had its answer.
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
             self.end_notification();
+            self.ivars().updates.leave();
+            self.ivars().updates.open_next();
         }
 
         /// Every changed text has had its answer.
         #[unsafe(method(goOn:))]
-        fn go_on(&self, _: Option<&AnyObject>) {
-            match self.ivars().leaving.take() {
-                Some(Leaving::Quitting) => self.answer_quitting(true),
-                Some(Leaving::Uninstalling) => uninstall::start(),
-                None => {}
-            }
-        }
+        fn go_on(&self, _: Option<&AnyObject>) { self.leave() }
 
         #[unsafe(method(restart:))]
         fn restart_action(&self, _: Option<&AnyObject>) {
@@ -325,7 +343,13 @@ define_class!(
         }
 
         #[unsafe(method(saySettings:))]
-        fn say_settings(&self, _: Option<&AnyObject>) { settings_alert(self.mtm()).runModal(); }
+        fn say_settings(&self, _: Option<&AnyObject>) {
+            // Somebody who has gone elsewhere sees the icon, and it may work again by now.
+            let in_use = self.ivars().prefs.borrow().as_ref().is_some_and(|p| p.is_in_use());
+            if in_use && self.ivars().settings_unsaid.take() {
+                self.alert(&settings_alert(self.mtm()));
+            }
+        }
 
         #[unsafe(method(reap:))]
         fn reap(&self, _: Option<&AnyObject>) {
@@ -415,25 +439,31 @@ pub fn run(mtm: MainThreadMarker) {
     let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
         Ok(a) => a,
         Err(e) => {
+            eprintln!("copylatch: cannot open the history: {e}");
+            // Whoever then opens it, because the icon is not there, will read why.
             if !login::just_now() {
                 come_forward(mtm);
+                cannot_open(mtm, &e).runModal();
             }
-            cannot_open(mtm, &e).runModal();
             return;
         }
     };
     app.go_live();
     login::keep_up();
-    // At login somebody may already be working: then it waits for them to come here. The
-    // first time ever it is they who opened it.
+    // At login somebody may already be working: then it waits for them to come here.
     let by_hand = !login::just_now();
-    if first_run || by_hand && app.shortcut_refused() {
+    if opens_settings(by_hand, first_run, app.shortcut_refused()) {
         app.open_settings();
     }
     if by_hand {
         app.explain_damage();
     }
     ns.run();
+}
+
+/// Whether the settings open by themselves with Copylatch.
+fn opens_settings(by_hand: bool, first_run: bool, refused: bool) -> bool {
+    by_hand && (first_run || refused)
 }
 
 impl App {
@@ -484,10 +514,13 @@ impl App {
             to_erase: RefCell::default(),
             troubles: Troubles::default(),
             unsaid: Cell::default(),
+            settings_unsaid: Cell::default(),
+            too_large_at: Cell::default(),
             damaged: Cell::new(damaged.is_some()),
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
             leaving: Cell::default(),
+            pasting: Cell::default(),
             restarting: Cell::default(),
             beeps: Cell::default(),
             taps: Cell::default(),
@@ -578,6 +611,10 @@ impl App {
         let v = self.ivars();
         v.queue.check();
         let count = v.board.changeCount();
+        // Also when what is there now will not be saved, or not even looked at.
+        if v.too_large_at.get() != count {
+            self.set_trouble(Trouble::TooLarge, false);
+        }
         let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
         if (self.paused() && !skipping) || v.seen.get() == count {
@@ -597,7 +634,7 @@ impl App {
         }
         let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
         if let Err(pasteboard::Skipped::TooLarge) = read {
-            return self.too_large();
+            return self.too_large(count);
         }
         let Some((capture, kind)) = read.ok().and_then(Capture::normalize) else { return };
         let at = system::now();
@@ -625,7 +662,6 @@ impl App {
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize, pasted: bool) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
         let stored = check("cannot store a clip", stored);
-        self.set_trouble(Trouble::TooLarge, false);
         self.set_trouble(Trouble::Copy, stored.is_none());
         let Some(stored) = stored else { return };
         if self.ivars().troubles.has(Trouble::Settings) {
@@ -801,6 +837,9 @@ impl App {
         }
         if what == Trouble::TooLarge {
             v.unsaid.set(on);
+            if !on {
+                self.with_panel(|p| p.stop_saying(&what.text()));
+            }
         }
         let now = v.troubles.fault();
         if before.is_none()
@@ -813,15 +852,17 @@ impl App {
         self.with_panel(Panel::update_footer);
     }
 
-    /// The bottom of the panel says it for a moment, now or when it opens.
-    fn too_large(&self) {
+    /// The bottom of the panel says it for a moment, now or when it opens. It is about the
+    /// copy with this change count, and ends with any other.
+    fn too_large(&self, count: isize) {
+        self.ivars().too_large_at.set(count);
         self.set_trouble(Trouble::TooLarge, true);
         self.with_panel(|p| self.say_too_large(p));
     }
 
     fn say_too_large(&self, panel: &Panel) {
         if self.ivars().unsaid.take() {
-            panel.show_notice(&Trouble::TooLarge.text(), None);
+            panel.show_passing(&Trouble::TooLarge.text());
             voice::say(|| Trouble::TooLarge.text());
         }
     }
@@ -834,7 +875,7 @@ impl App {
     fn refused(&self) {
         // A text being changed says it in its own window.
         self.with_panel(|p| {
-            p.show_notice(tr().copy_refused, None);
+            p.show_passing(tr().copy_refused);
             voice::say(|| tr().copy_refused.into());
         });
     }
@@ -855,6 +896,15 @@ impl App {
                 NSHapticFeedbackPattern::Alignment,
                 NSHapticFeedbackPerformanceTime::DrawCompleted,
             );
+        }
+    }
+
+    /// Shows a message and waits. Nothing in self-tests, where nobody would answer.
+    fn alert(&self, alert: &NSAlert) {
+        #[cfg(feature = "self-test")]
+        crate::selftest::alerted(&alert.messageText().to_string());
+        if self.ivars().live {
+            in_front_while(self.mtm(), || alert.runModal());
         }
     }
 
@@ -1029,25 +1079,39 @@ impl App {
             v.current.set(Some((v.seen.get(), *id)));
         }
         check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
+        self.finish_choice(ids, paste);
+        true
+    }
+
+    /// These clips are on the pasteboard, or the first of them: says so, and pastes it if
+    /// asked to.
+    fn finish_choice(&self, ids: &[i64], paste: bool) {
         self.look_at_permission();
         let pasted = paste && self.pastes();
         // Before the panel closes, or there would be no window to say it from.
         self.say_used(pasted);
         self.close_panel();
-        // Once for several clips.
+        // Once for several clips, also when the others come later.
         if let Some(id) = ids.first() {
             self.signal(*id, pasted);
         }
         if paste {
             self.paste();
         }
-        true
     }
 
     /// Texts can be changed, unless they are as long as a book.
     pub fn can_edit(&self, clip: &Clip) -> bool {
         let long = || check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0);
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
+    }
+
+    /// Whether pasting it as plain text would make a difference. Not without a plain text
+    /// of its own: then the format is all there is, and it is pasted as it is.
+    pub fn has_format(&self, clip: &Clip) -> bool {
+        matches!(clip.kind, Kind::Text | Kind::Link)
+            && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
+            && check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0) > 0
     }
 
     /// Opens a text in a window of its own, where the panel was.
@@ -1114,7 +1178,25 @@ impl App {
         false
     }
 
-    /// One answer of this kind is enough to stay.
+    /// Goes on with what was waiting for the changed texts.
+    fn leave(&self) {
+        // The app behind is still waiting for its ⌘V, which then comes back here.
+        if self.ivars().pasting.get() {
+            return;
+        }
+        // One of the others may have changed since they were looked at.
+        if !self.changed_texts().is_empty() {
+            return self.kept_editing();
+        }
+        match self.ivars().leaving.take() {
+            Some(Leaving::Quitting) => self.answer_quitting(true),
+            Some(Leaving::Uninstalling) => uninstall::start(),
+            Some(Leaving::Updating) => self.ivars().updates.install(),
+            None => {}
+        }
+    }
+
+    /// One answer of this kind is enough to stay, and so is writing in any of the texts.
     pub fn kept_editing(&self) {
         let Some(leaving) = self.ivars().leaving.take() else { return };
         self.changed_texts().iter().for_each(|e| e.ask(false));
@@ -1126,7 +1208,8 @@ impl App {
     fn answer_quitting(&self, quit: bool) {
         #[cfg(feature = "self-test")]
         if quit && !self.ivars().live {
-            return crate::selftest::has_quit();
+            crate::selftest::has_quit();
+            return self.answer_quitting(false);
         }
         NSApplication::sharedApplication(self.mtm()).replyToApplicationShouldTerminate(quit);
     }
@@ -1138,6 +1221,12 @@ impl App {
         // Later: inside a block of the main queue, the others would wait for the answer.
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(restart:), None, 0.0) };
+    }
+
+    /// The tests never quit for good, and the next app would not have to restart.
+    #[cfg(feature = "self-test")]
+    pub fn start_afresh(&self) {
+        self.ivars().restarting.set(false)
     }
 
     // MARK: Changed texts
@@ -1284,12 +1373,17 @@ impl App {
         v.pastes.set(v.pastes.get() + 1);
         // The paste comes first.
         v.erase_after.set(v.erase_after.get().max(Instant::now() + Duration::from_secs_f64(PASTED_AFTER)));
+        v.pasting.set(true);
+        // The app behind needs a moment to get the keyboard back. Also while macOS waits to
+        // quit.
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe {
+            let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+            self.performSelector_withObject_afterDelay_inModes(sel!(pressPaste:), None, 0.06, &modes);
+        }
         if !v.live {
             return;
         }
-        // The app behind needs a moment to get the keyboard back.
-        // SAFETY: the selector exists and takes one object argument.
-        unsafe { self.performSelector_withObject_afterDelay(sel!(pressPaste:), None, 0.06) };
         if !self.deleted().is_empty() {
             // Erasing many clips takes longer than that, and the paste comes first.
             // SAFETY: as above, and it cancels only a request made by this object.
@@ -1323,7 +1417,7 @@ impl App {
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
             p.reload();
-            p.show_notice(tr().did_delete, Some((tr().undo, sel!(undoLast:))));
+            p.show_notice(tr().did_delete, (tr().undo, sel!(undoLast:)));
         });
         voice::say(|| {
             let what = several_clips(tr().did_delete, ids.len());
@@ -1409,7 +1503,7 @@ impl App {
         });
         drop(undo);
         if last {
-            self.with_panel(Panel::end_notice);
+            self.with_panel(Panel::end_undo);
         }
         if self.ivars().to_erase.borrow().is_empty() {
             self.set_trouble(Trouble::Erasing, false);
@@ -1431,8 +1525,12 @@ impl App {
         self.finish_deleting();
         self.ivars().queue.stop();
         self.end_notification();
-        check("cannot clear the history", self.ivars().store.borrow().clear());
+        let cleared = self.ivars().store.borrow().clear();
         self.remove_dragged(|_| true);
+        if let Err(why) = cleared {
+            eprintln!("copylatch: cannot clear the history: {why}");
+            self.alert(&not_cleared(self.mtm(), &why.to_string()));
+        }
     }
 
     /// Pins the clips, or unpins them if they all are.
@@ -1472,7 +1570,7 @@ impl App {
         self.ignore_app(id);
         self.ivars().undo.borrow_mut().push(Undo::Ignored { id: id.into(), name: name.into() });
         let done = (tr().never_save_from)(name);
-        self.with_panel(|p| p.show_notice(&done, Some((tr().undo, sel!(undoLast:)))));
+        self.with_panel(|p| p.show_notice(&done, (tr().undo, sel!(undoLast:))));
         voice::say(|| format!("{done}. {}", tr().undo_hint));
     }
 
@@ -1599,24 +1697,24 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
-        v.queue.start(ids, plain);
-        if v.queue.left() == 0 {
-            v.queue.end();
+        if !v.queue.start(ids, plain) {
             self.refused();
             return false;
         }
-        self.look_at_permission();
-        let pasted = paste && self.pastes();
-        self.say_used(pasted);
-        self.close_panel();
-        // Once, like several clips together: the others come when they are pasted.
-        if let Some(id) = ids.first() {
-            self.signal(*id, pasted);
+        if v.queue.left() == 0 {
+            // All of them are gone.
+            v.queue.end();
+            return false;
         }
-        if paste {
-            self.paste();
-        }
+        self.finish_choice(ids, paste);
         true
+    }
+
+    /// The clip whose turn it was could not go on the pasteboard, and the others do not wait any more.
+    pub fn turn_refused(&self) {
+        self.beep();
+        self.with_panel(|p| p.show_passing(tr().copy_refused));
+        voice::say(|| tr().copy_refused.into());
     }
 
     pub fn queue(&self) -> &Queue {
@@ -1627,10 +1725,10 @@ impl App {
         &self.ivars().board
     }
 
-    /// What a clip puts on the pasteboard. Nothing if it was deleted.
-    pub fn contents(&self, id: i64) -> Vec<Representation> {
-        let reps = check("cannot read a clip", self.store().representations(id)).unwrap_or_default();
-        pasteboard::without_lost_file(reps)
+    /// What a clip puts on the pasteboard: an empty list if it was deleted, and nothing if
+    /// it cannot be read.
+    pub fn contents(&self, id: i64) -> Option<Vec<Representation>> {
+        check("cannot read a clip", self.store().representations(id)).map(pasteboard::without_lost_file)
     }
 
     /// The pasteboard has a clip of the queue.
@@ -1641,7 +1739,7 @@ impl App {
 
     /// The same clip, but no longer for the time of a paste.
     pub fn put_for_good(&self, id: i64, plain: bool) {
-        if self.write(&self.contents(id), plain) {
+        if self.write(&self.contents(id).unwrap_or_default(), plain) {
             self.ivars().current.set(Some((self.ivars().seen.get(), id)));
         }
     }
@@ -1725,9 +1823,16 @@ impl App {
         let saved = v.store.borrow_mut().save_settings(&v.settings.borrow());
         let saved = check("cannot save the settings", saved).is_some();
         let news = !saved && !v.troubles.has(Trouble::Settings);
+        v.settings_unsaid.set(!saved && (news || v.settings_unsaid.get()));
         self.set_trouble(Trouble::Settings, !saved);
-        // Where they are being changed the bottom of the panel is not there to say it.
-        if news && v.live && v.prefs.borrow().is_some() {
+        self.say_settings_soon();
+    }
+
+    /// Where the settings are being changed the bottom of the panel is not there to say that
+    /// they were not saved. Until somebody is there to read it, the alert waits.
+    pub fn say_settings_soon(&self) {
+        let v = self.ivars();
+        if v.settings_unsaid.get() && v.prefs.borrow().is_some() {
             // Later: this one may still be changing.
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(saySettings:), None, 0.0) };
@@ -1830,6 +1935,10 @@ impl App {
 
     pub fn update_window_closed(&self) {
         self.ivars().updates.window_closed();
+        // The texts have nothing to answer any more, or the next offer would install itself.
+        if self.ivars().leaving.get() == Some(Leaving::Updating) {
+            self.kept_editing();
+        }
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
     }
@@ -2089,6 +2198,11 @@ impl App {
         self.ivars().editors.borrow().clone()
     }
 
+    /// Whether ⌘V is still to be pressed. Until then the pasteboard must stay as it is.
+    pub fn is_pasting(&self) -> bool {
+        self.ivars().pasting.get()
+    }
+
     #[cfg(feature = "self-test")]
     pub fn beeps(&self) -> u32 {
         self.ivars().beeps.get()
@@ -2178,6 +2292,13 @@ pub fn settings_alert(mtm: MainThreadMarker) -> Retained<NSAlert> {
     alert
 }
 
+pub fn not_cleared(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().not_cleared));
+    alert.setInformativeText(&NSString::from_str(why));
+    alert
+}
+
 pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(tr().clear_question));
@@ -2236,6 +2357,13 @@ fn image_name(image: &Representation, nth: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_window_opens_at_login() {
+        let all = [(false, false), (false, true), (true, false), (true, true)];
+        assert!(!all.iter().any(|(first, refused)| opens_settings(false, *first, *refused)));
+        assert!(all.iter().all(|(first, refused)| opens_settings(true, *first, *refused) == (*first || *refused)));
+    }
 
     #[test]
     fn the_limits_do_not_wait_for_a_clock_moved_back() {

@@ -12,12 +12,14 @@ use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly
 use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl, NSDraggingInfo};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
-    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling,
-    NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu,
-    NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField,
-    NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
+    NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSColorSpace,
+    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageInterpolation,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
+    NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell, NSTableCellView,
+    NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -39,7 +41,7 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 #[derive(Clone, Copy)]
 pub struct Sizes {
     pub row: f64,
-    pub header: f64,
+    header: f64,
     /// Compared with the usual text.
     pub scale: f64,
     lines: u32,
@@ -53,7 +55,29 @@ pub struct Sizes {
     pub detail: f64,
 }
 
+/// The lines that the parts of the panel share, whatever the size of the text. From the
+/// left: the edge of what is selected, the pictures and, with `text`, the titles.
 impl Sizes {
+    /// From the sides of the panel to the list, the search and the first filter.
+    pub const MARGIN: f64 = 8.0;
+    /// From there to the tiles, the titles of the sections, the magnifying glass and the
+    /// word in the first filter.
+    pub const LEFT: f64 = 12.0;
+    /// From the right side of the panel to the buttons at the end of the search and of the
+    /// footer. So what is drawn in them ends where ⌘1 to ⌘9 do, 20 points from the side.
+    pub const CALENDAR: f64 = 40.0;
+    pub const GEAR: f64 = 41.0;
+    /// Above the title of a section, but the first one: with it, the title is closer to its
+    /// own clips than to those before. It is not part of the title.
+    const ABOVE: f64 = 6.0;
+
+    /// The search, the filters and the list, from the top of the panel.
+    pub const SEARCH: f64 = 8.0;
+    pub const FILTERS: f64 = 45.0;
+    pub const LIST: f64 = 74.0;
+    pub const SEARCH_HEIGHT: f64 = 28.0;
+    pub const FILTER_HEIGHT: f64 = 22.0;
+
     pub fn chosen() -> Sizes {
         let look = app().look();
         let scale = f64::from(look.text_size) / 100.0;
@@ -77,14 +101,22 @@ impl Sizes {
         redraw(image, all, rect((all - side) / 2.0, (all - side) / 2.0, side, side))
     }
 
+    /// From the side of a row to the labels of a clip, and of the search to what is written
+    /// there. Both keep two points free before the first letter.
+    pub fn text(&self) -> f64 {
+        Self::LEFT + self.tile + if self.lines == 1 { 6.0 } else { 8.0 }
+    }
+
+    /// How high the title of a section is, with the space above it.
+    pub fn section(&self, first: bool) -> f64 {
+        self.header + if first { 0.0 } else { Self::ABOVE }
+    }
+
     /// The room for what an icon has around its body, on each side.
     fn shadow(&self) -> f64 {
         (self.tile / 8.0).ceil()
     }
 }
-
-/// Where the tiles begin, and the titles of the sections above them.
-pub const LEFT: f64 = 12.0;
 
 /// The round corners of an app icon, compared with its side. All tiles have them.
 const CORNERS: f64 = 0.26;
@@ -94,10 +126,54 @@ pub const APP: f64 = 824.0 / 1024.0;
 /// The same for a folder, the widest icon among those of files.
 pub const FILE: f64 = 0.92;
 
-/// The color of what is selected. White is readable on all of them but yellow.
-pub fn color(tint: Tint) -> Retained<NSColor> {
-    let [r, g, b] = match tint {
-        Tint::Mac => return NSColor::controlAccentColor(),
+/// Whether the Mac is set to **Increase Contrast**. It costs nothing to ask, and with every
+/// opening the panel and the preview ask again.
+pub fn more_contrast() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+/// How much light the selection gives off, from 0 to 1. White over it, and it over dark
+/// glass, both stand out enough only around here: 4.57 and 3.06 to 1.
+const SELECTION: f64 = 0.18;
+
+fn srgb([r, g, b]: [f64; 3]) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+}
+
+/// Red, green and blue as amounts of light, which can be added and scaled.
+fn light(rgb: [f64; 3]) -> [f64; 3] {
+    rgb.map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
+}
+
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The hue of an accent color, as light or as dark as texts over it need. A color
+/// that is already darker stays as it is on light glass.
+fn readable(accent: [f64; 3], dark: bool) -> [f64; 3] {
+    let from = light(accent);
+    let now = luminance(from);
+    // Yellow. With white over it, it would be brown: it has black, and on light glass it is
+    // gold, or it would not be seen.
+    if now > 0.5 {
+        return if dark { accent } else { [0xA6, 0x7C, 0x00].map(|c| f64::from(c) / 255.0) };
+    }
+    let light = if now > SELECTION {
+        from.map(|c| c * SELECTION / now)
+    } else if dark {
+        let white = (SELECTION - now) / (1.0 - now);
+        from.map(|c| c + (1.0 - c) * white)
+    } else {
+        return accent;
+    };
+    light.map(|c| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 })
+}
+
+/// What is selected, on dark glass or on light glass.
+fn selection(tint: Tint, dark: bool) -> [f64; 3] {
+    let accent = match tint {
+        Tint::Mac => mac_accent(dark),
         Tint::Blue => [0x00, 0x7A, 0xFF],
         Tint::Purple => [0x95, 0x3D, 0x96],
         Tint::Pink => [0xD9, 0x3B, 0x86],
@@ -106,29 +182,58 @@ pub fn color(tint: Tint) -> Retained<NSColor> {
         Tint::Yellow => [0xFF, 0xC7, 0x26],
         Tint::Green => [0x43, 0x93, 0x2A],
         Tint::Graphite => [0x70, 0x70, 0x75],
-    }
-    .map(|c| f64::from(c) / 255.0);
-    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+    };
+    readable(accent.map(|c| f64::from(c) / 255.0), dark)
 }
 
-/// The color of the text over it.
+/// The accent color of the Mac, from 0 to 255. It is not the same in light and dark.
+fn mac_accent(dark: bool) -> [u8; 3] {
+    let accent = Cell::new([0x00, 0x7A, 0xFF]);
+    let read = StackBlock::new(|| {
+        let Some(c) = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) else {
+            return;
+        };
+        let parts = [c.redComponent(), c.greenComponent(), c.blueComponent()];
+        accent.set(parts.map(|c| (c * 255.0).round() as u8));
+    });
+    // SAFETY: constants of AppKit.
+    let look = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+    if let Some(look) = NSAppearance::appearanceNamed(look) {
+        look.performAsCurrentDrawingAppearance(&read);
+    }
+    accent.get()
+}
+
+/// The color of what is selected: the hue the user chose, made readable.
+pub fn color(tint: Tint) -> Retained<NSColor> {
+    dynamic(move |dark| srgb(selection(tint, dark)))
+}
+
+/// The color of the text over it: white, unless black is needed to read it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
-    if tint == Tint::Yellow { NSColor::blackColor() } else { NSColor::alternateSelectedControlTextColor() }
+    dynamic(move |dark| if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() })
+}
+
+fn has_black(tint: Tint, dark: bool) -> bool {
+    1.05 / (luminance(light(selection(tint, dark))) + 0.05) < 4.5
 }
 
 /// The color behind the words of a search. On the selected row it moves away from the
 /// color of the text, which gets easier to read. On dark glass some colors are as
 /// dark as the glass, so there all of them are lighter.
 fn color_behind(tint: Tint, selected: bool) -> Retained<NSColor> {
-    let color = color(tint);
-    match (selected, tint) {
-        (true, Tint::Yellow) => NSColor::colorWithWhite_alpha(1.0, 0.5),
+    let dark = is_dark(&NSAppearance::currentDrawingAppearance());
+    let color = || srgb(selection(tint, dark));
+    match (selected, dark) {
+        (true, _) if has_black(tint, dark) => NSColor::colorWithWhite_alpha(1.0, 0.5),
         (true, _) => NSColor::colorWithWhite_alpha(0.0, 0.25),
-        (false, _) if is_dark(&NSAppearance::currentDrawingAppearance()) => {
-            let lighter = color.blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
-            lighter.unwrap_or(color).colorWithAlphaComponent(0.3)
+        // Yellow is the gold of light glass here too: titles are white on dark.
+        _ if more_contrast() => srgb(selection(tint, dark && !has_black(tint, dark))).colorWithAlphaComponent(0.6),
+        (false, true) => {
+            let lighter = color().blendedColorWithFraction_ofColor(0.3, &NSColor::whiteColor());
+            lighter.unwrap_or_else(color).colorWithAlphaComponent(0.3)
         }
-        (false, _) => color.colorWithAlphaComponent(0.4),
+        (false, false) => color().colorWithAlphaComponent(0.35),
     }
 }
 
@@ -239,16 +344,6 @@ pub fn menu_icon(state: MenuIcon) -> Retained<NSImage> {
     image
 }
 
-/// A border inside the edges of a view, which has a layer already.
-pub fn outline(view: &NSView, color: &NSColor, width: f64) {
-    let Some(layer) = view.layer() else { return };
-    // SAFETY: two properties of CALayer, with their types.
-    unsafe {
-        let _: () = msg_send![&*layer, setBorderColor: &*color.CGColor()];
-        let _: () = msg_send![&*layer, setBorderWidth: width];
-    }
-}
-
 /// Colors a view without drawing in it.
 pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
     view.setWantsLayer(true);
@@ -259,6 +354,29 @@ pub fn fill(view: &NSView, color: Option<&NSColor>, radius: f64) {
         let _: () = msg_send![&*layer, setBackgroundColor: color.as_deref()];
         let _: () = msg_send![&*layer, setCornerRadius: radius];
     }
+}
+
+/// The edge of a view, inside it. No color, no edge.
+pub fn outline(view: &NSView, color: Option<&NSColor>, width: f64) {
+    let Some(layer) = view.layer() else { return };
+    let color = color.map(NSColor::CGColor);
+    // SAFETY: two properties of CALayer, with their types.
+    unsafe {
+        let _: () = msg_send![&*layer, setBorderColor: color.as_deref()];
+        let _: () = msg_send![&*layer, setBorderWidth: if color.is_some() { width } else { 0.0 }];
+    }
+}
+
+/// Colors what is selected, or takes its color away. With Increase Contrast it has an
+/// edge too, as the buttons of macOS do.
+pub fn fill_selected(view: &NSView, color: Option<&NSColor>, radius: f64) {
+    let paint = StackBlock::new(|| {
+        fill(view, color, radius);
+        let edge = color.filter(|_| more_contrast()).map(|_| ink(0.85, 0.85));
+        outline(view, edge.as_deref(), 1.0);
+    });
+    // Of the view, which knows first: right after a change the app still has the old one.
+    view.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
 }
 
 /// A sample of a color, for the menus.
@@ -373,7 +491,27 @@ fn small_symbol(name: &str, side: f64, color: &NSColor) -> Option<Retained<NSIma
 /// Secondary text for use directly on glass. There the system color is blended
 /// with the background and nearly disappears in dark mode.
 pub fn soft_text() -> Retained<NSColor> {
-    ink(0.65, 0.65)
+    ink_or(0.65, 0.65, 0.85)
+}
+
+/// The small texts of the list and of the preview: the titles of the sections, the second
+/// line of a clip and its keys. The least that can be read on the glass, so that the titles
+/// come first.
+pub fn small_text() -> Retained<NSColor> {
+    ink_or(0.55, 0.55, 0.85)
+}
+
+/// The title of a clip.
+pub fn title_text() -> Retained<NSColor> {
+    if more_contrast() { ink(1.0, 1.0) } else { NSColor::labelColor() }
+}
+
+/// The filter that hides nothing, when it is on, and its name. It is on nearly always, so
+/// it leaves the color to the selected clip.
+fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
+    let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
+    // On dark glass macOS lightens the black of the name, so white has to be nearly full.
+    if more_contrast() { (ink(0.55, 0.85), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
 
 fn is_dark(look: &NSAppearance) -> bool {
@@ -384,11 +522,23 @@ fn is_dark(look: &NSAppearance) -> bool {
 
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
+    dynamic(
+        move |is_dark| {
+            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
+        },
+    )
+}
+
+/// The same, but `more` on both with Increase Contrast.
+fn ink_or(light: f64, dark: f64, more: f64) -> Retained<NSColor> {
+    if more_contrast() { ink(more, more) } else { ink(light, dark) }
+}
+
+/// A color that is chosen when it is drawn, knowing if that is on dark.
+fn dynamic(color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
     let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
         // SAFETY: AppKit passes a valid appearance.
-        let is_dark = is_dark(unsafe { look.as_ref() });
-        let color =
-            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) };
+        let color = color(is_dark(unsafe { look.as_ref() }));
         NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
     });
     // SAFETY: the block returns an autoreleased color, as documented.
@@ -556,6 +706,8 @@ pub struct IconIvars {
     hovered: Cell<bool>,
     /// What it stands for is on, like the pause.
     active: Cell<bool>,
+    /// Next to a text one writes.
+    quiet: Cell<bool>,
 }
 
 define_class!(
@@ -608,6 +760,15 @@ impl IconButton {
         }
     }
 
+    /// Smaller and softer, for a button next to a text one writes.
+    pub fn set_quiet(&self) {
+        // SAFETY: AppKit font weight constant.
+        let weight = unsafe { NSFontWeightMedium };
+        self.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, weight)));
+        self.ivars().quiet.set(true);
+        self.restyle(0.0);
+    }
+
     /// An open menu keeps the mouse for itself, so nobody tells that it has left.
     pub fn look_for_mouse(&self) {
         let at = self.window().map(|w| self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None));
@@ -616,41 +777,61 @@ impl IconButton {
 
     pub fn set_active(&self, on: bool) {
         self.ivars().active.set(on);
-        // On glass, white has to be stronger than black to stand out as much.
-        let color = if on { self::color(app().look().tint) } else { ink(0.9, 1.0) };
-        self.setContentTintColor(Some(&color));
         self.restyle(0.0);
+    }
+
+    /// After a change of the colors, or of how strong they have to be.
+    pub fn recolor(&self) {
+        self.restyle(0.0)
     }
 
     /// The background is the color of the layer, as in the list. The icon keeps
     /// its color: it is the whole button that is less opaque at rest, so both fade
-    /// together.
+    /// together. One that is on has a color of its own, which gray would hide: there it
+    /// swaps colors with the background, and at once, or halfway they would be alike.
     fn restyle(&self, seconds: f64) {
         let v = self.ivars();
         let (pressed, hovered) = (self.isHighlighted() && !self.isHidden(), v.hovered.get());
+        let (more, active, tint) = (more_contrast(), v.active.get(), app().look().tint);
+        let (lit, down) = if more { (0.2, 0.35) } else { (0.1, 0.2) };
         let back = if pressed {
-            0.2
+            down
         } else if hovered {
-            0.1
+            lit
         } else {
             0.0
         };
-        let opacity = if pressed || hovered || v.active.get() { 1.0 } else { 0.85 };
-        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let seconds = if still { 0.0 } else { seconds };
-        if let Some(layer) = self.layer().filter(|_| seconds == 0.0) {
-            // SAFETY: stops the fades under way, or they would go on over the new look.
-            let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
-        }
-        NSAnimationContext::beginGrouping();
-        let context = NSAnimationContext::currentContext();
-        context.setDuration(seconds);
-        context.setAllowsImplicitAnimation(seconds > 0.0);
-        let paint = StackBlock::new(|| fill(self, Some(&ink(back, back)), 7.0));
-        self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
-        self.setAlphaValue(opacity);
-        NSAnimationContext::endGrouping();
+        let (back, icon) = match (active, pressed || hovered) {
+            (true, true) => (color(tint), color_over(tint)),
+            (true, false) => (ink(0.0, 0.0), color(tint)),
+            (false, _) if v.quiet.get() => (ink(back, back), soft_text()),
+            // On glass, white has to be stronger than black to stand out as much.
+            (false, _) => (ink(back, back), ink(0.9, 1.0)),
+        };
+        self.setContentTintColor(Some(&icon));
+        let opacity = if pressed || hovered || more || active { 1.0 } else { 0.85 };
+        fade(self, if active { 0.0 } else { seconds }, || {
+            let paint = StackBlock::new(|| fill(self, Some(&back), 7.0));
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+            self.setAlphaValue(opacity);
+        });
     }
+}
+
+/// Changes how a view looks, a little at a time. At once with Reduce Motion.
+fn fade(view: &NSView, seconds: f64, change: impl FnOnce()) {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    let seconds = if still { 0.0 } else { seconds };
+    if let Some(layer) = view.layer().filter(|_| seconds == 0.0) {
+        // SAFETY: stops the fades under way, or they would go on over the new look.
+        let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
+    }
+    NSAnimationContext::beginGrouping();
+    let context = NSAnimationContext::currentContext();
+    context.setDuration(seconds);
+    context.setAllowsImplicitAnimation(seconds > 0.0);
+    change();
+    NSAnimationContext::endGrouping();
 }
 
 /// An icon with no border, which lights up under the mouse.
@@ -661,7 +842,11 @@ pub fn icon_button(
     target: &AnyObject,
     action: Sel,
 ) -> Retained<IconButton> {
-    let this = IconButton::alloc(mtm).set_ivars(IconIvars { hovered: Cell::new(false), active: Cell::new(false) });
+    let this = IconButton::alloc(mtm).set_ivars(IconIvars {
+        hovered: Cell::new(false),
+        active: Cell::new(false),
+        quiet: Cell::new(false),
+    });
     // SAFETY: NSView's designated initializer.
     let b: Retained<IconButton> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 26.0, 26.0)] };
     b.setButtonType(NSButtonType::MomentaryPushIn);
@@ -680,6 +865,153 @@ pub fn icon_button(
     track(&b, &b);
     b.set_active(false);
     b
+}
+
+// MARK: Filters
+
+pub struct FilterIvars {
+    /// It hides nothing.
+    all: bool,
+    on: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSButton may be subclassed and FilterButton has no Drop.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchFilterButton"]
+    #[ivars = FilterIvars]
+    /// One of the filters. AppKit draws those that are off. The one that is on would come
+    /// out two points taller than them, and only with the accent color of the Mac.
+    pub struct FilterButton;
+
+    unsafe impl NSObjectProtocol for FilterButton {}
+
+    impl FilterButton {
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.recolor();
+        }
+    }
+);
+
+impl FilterButton {
+    pub fn new(mtm: MainThreadMarker, name: &str, all: bool, target: &AnyObject, action: Sel) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(FilterIvars { all, on: Cell::new(false) });
+        // SAFETY: NSView's designated initializer.
+        let b: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        b.setTitle(&NSString::from_str(name));
+        // SAFETY: callers pass an action their target implements.
+        unsafe {
+            b.setTarget(Some(target));
+            b.setAction(Some(action));
+        }
+        b.setButtonType(NSButtonType::PushOnPushOff);
+        b.setBezelStyle(NSBezelStyle::AccessoryBar);
+        b
+    }
+
+    pub fn turn(&self, on: bool) {
+        self.ivars().on.set(on);
+        self.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.recolor();
+    }
+
+    /// It has the color of the selected clip, unless it hides nothing.
+    pub fn recolor(&self) {
+        let (tint, on) = (app().look().tint, self.ivars().on.get());
+        let (back, name) = if self.ivars().all { neutral() } else { (color(tint), color_over(tint)) };
+        fill_selected(self, on.then_some(&*back), 6.0);
+        self.setBordered(!on);
+        self.setContentTintColor(on.then_some(&*name));
+    }
+}
+
+// MARK: Search field
+
+/// How much the calendar takes at the end of the search, and the clear button before it.
+const CALENDAR: f64 = 36.0;
+const CLEAR: f64 = 22.0;
+
+define_class!(
+    // SAFETY: NSSearchFieldCell may be subclassed and SearchCell has no Drop.
+    #[unsafe(super(NSSearchFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSearchCell"]
+    /// Puts the parts of a search field on the lines of the list. It keeps nothing of its
+    /// own: AppKit makes it, and copies it.
+    struct SearchCell;
+
+    impl SearchCell {
+        #[unsafe(method(searchButtonRectForBounds:))]
+        fn glass(&self, bounds: NSRect) -> NSRect {
+            rect(bounds.origin.x + Sizes::LEFT, bounds.origin.y, 14.0, bounds.size.height)
+        }
+
+        /// As wide with a text as without: the clear button would push it while one types.
+        /// Asking macOS for its height would not end: it asks the field, which asks here.
+        #[unsafe(method(searchTextRectForBounds:))]
+        fn text(&self, bounds: NSRect) -> NSRect {
+            const HEIGHT: f64 = 16.0;
+            // SAFETY: asked and used at once, while the field is there.
+            let field = unsafe { self.controlView() }.and_then(|v| v.downcast::<SearchField>().ok());
+            let x = field.map_or(Sizes::LEFT, |f| f.ivars().text);
+            let room = (bounds.size.width - x - CLEAR - CALENDAR).max(0.0);
+            rect(bounds.origin.x + x, bounds.mid().y - HEIGHT / 2.0, room, HEIGHT)
+        }
+
+        #[unsafe(method(cancelButtonRectForBounds:))]
+        fn clear(&self, bounds: NSRect) -> NSRect {
+            rect(bounds.max().x - CALENDAR - CLEAR, bounds.origin.y, CLEAR, bounds.size.height)
+        }
+    }
+);
+
+pub struct SearchIvars {
+    /// Where the text goes, from the left side.
+    text: f64,
+}
+
+define_class!(
+    // SAFETY: NSSearchField may be subclassed and SearchField has no Drop.
+    #[unsafe(super(NSSearchField))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSearchField"]
+    #[ivars = SearchIvars]
+    /// The one of macOS, with its parts in line with the list and room for a button at the end.
+    pub struct SearchField;
+
+    impl SearchField {
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> Option<&'static AnyClass> { Some(SearchCell::class()) }
+
+        // macOS 15 asks these and not the cell, to draw the magnifying glass and whenever it
+        // lays out the field again. The text would go back to its usual place, over the
+        // clear button.
+        #[unsafe(method(searchButtonBounds))]
+        fn glass(&self) -> NSRect { self.part(|cell, all| cell.searchButtonRectForBounds(all)) }
+
+        #[unsafe(method(searchTextBounds))]
+        fn text(&self) -> NSRect { self.part(|cell, all| cell.searchTextRectForBounds(all)) }
+
+        #[unsafe(method(cancelButtonBounds))]
+        fn clear(&self) -> NSRect { self.part(|cell, all| cell.cancelButtonRectForBounds(all)) }
+    }
+);
+
+impl SearchField {
+    fn part(&self, place: impl Fn(&NSSearchFieldCell, NSRect) -> NSRect) -> NSRect {
+        let cell = self.cell().and_then(|c| c.downcast::<NSSearchFieldCell>().ok());
+        cell.map_or(NSRect::ZERO, |c| place(&c, self.bounds()))
+    }
+
+    pub fn new(mtm: MainThreadMarker, sizes: &Sizes) -> Retained<SearchField> {
+        let this = Self::alloc(mtm).set_ivars(SearchIvars { text: sizes.text() });
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
 }
 
 // MARK: Tiles
@@ -771,6 +1103,10 @@ define_class!(
                     None => ink(light, dark),
                 };
                 let side = self.frame().size.height;
+                let thin = |selected, light, dark| {
+                    if more_contrast() { shade(1.0, 0.6, 0.7) } else { shade(selected, light, dark) }
+                };
+                let symbol = if more_contrast() { shade(1.0, 0.85, 0.85) } else { shade(1.0, 0.6, 0.75) };
                 // Around a symbol, or a small picture, and through a transparent one.
                 let quiet = shade(0.2, 0.08, 0.14);
                 let (picture, back, edge) = match &*v.front.borrow() {
@@ -778,23 +1114,19 @@ define_class!(
                         let [r, g, b, a] = color.map(|c| f64::from(c) / 255.0);
                         let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
                         let color = if a < 1.0 { checkered(color, side / 4.0) } else { color };
-                        (None, color, shade(1.0, 0.3, 0.45))
+                        (None, color, thin(1.0, 0.3, 0.45))
                     }
-                    Front::Picture(picture) => (Some(picture.clone()), quiet, shade(0.35, 0.12, 0.2)),
-                    Front::Preview(picture) => (Some(picture.clone()), NSColor::clearColor(), shade(0.35, 0.12, 0.2)),
-                    Front::Symbol(name) => (small_symbol(name, side, &shade(1.0, 0.6, 0.75)), quiet, NSColor::clearColor()),
+                    Front::Picture(picture) => (Some(picture.clone()), quiet, thin(0.35, 0.12, 0.2)),
+                    Front::Preview(picture) => (Some(picture.clone()), NSColor::clearColor(), thin(0.35, 0.12, 0.2)),
+                    Front::Symbol(name) => (small_symbol(name, side, &symbol), quiet, NSColor::clearColor()),
                     // It is somewhere else, and the tile is hidden.
                     Front::Icon(_) => return,
                 };
                 fill(self, Some(&back), self.radius());
                 let pixel = self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).width;
-                // SAFETY: properties of CALayer, with their types. The contents can be an
-                // image of AppKit.
-                unsafe {
-                    let _: () = msg_send![&*layer, setContents: picture.as_deref()];
-                    let _: () = msg_send![&*layer, setBorderColor: &*edge.CGColor()];
-                    let _: () = msg_send![&*layer, setBorderWidth: pixel];
-                }
+                outline(self, Some(&edge), pixel);
+                // SAFETY: a property of CALayer, whose contents can be an image of AppKit.
+                let _: () = unsafe { msg_send![&*layer, setContents: picture.as_deref()] };
             });
             self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
@@ -867,6 +1199,8 @@ pub struct CellIvars {
     /// Behind the number of a chosen clip.
     badge: Retained<NSView>,
     key: Retained<NSTextField>,
+    /// Around what is selected, with Increase Contrast.
+    edge: Retained<NSView>,
 }
 
 define_class!(
@@ -884,17 +1218,7 @@ define_class!(
         fn set_background_style(&self, style: NSBackgroundStyle) {
             // SAFETY: same signature as the overridden method.
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
-            let v = self.ivars();
-            v.tile.select(style == NSBackgroundStyle::Emphasized);
-            if style == NSBackgroundStyle::Emphasized {
-                let on = color_over(app().look().tint);
-                v.title.setTextColor(Some(&on));
-                v.subtitle.setTextColor(Some(&on.colorWithAlphaComponent(0.8)));
-            } else {
-                v.title.setTextColor(Some(&NSColor::labelColor()));
-                v.subtitle.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            }
-            self.color_key();
+            self.recolor();
         }
 
         /// The selection is the color of a layer. Drawing it would take a bitmap as
@@ -904,17 +1228,20 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
+            let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
             let paint = StackBlock::new(|| {
-                let (selected, tint) = (self.backgroundStyle() == NSBackgroundStyle::Emphasized, app().look().tint);
                 fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
+                self.round_ends(selected);
                 if self.ivars().order.get().is_some() {
                     let badge = &self.ivars().badge;
                     fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
                 }
-                let mark = color_behind(tint, selected);
-                self.ivars().marks.subviews().iter().for_each(|m| fill(&m, Some(&mark), 3.0));
+                let marks = self.ivars().marks.subviews();
+                if !marks.is_empty() {
+                    let mark = color_behind(tint, selected);
+                    marks.iter().for_each(|m| fill(&m, Some(&mark), 3.0));
+                }
             });
-            // As drawings do. On light glass the same color would be darker.
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
 
@@ -952,7 +1279,7 @@ impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleNone);
-        let title = label(mtm, "", 0.0, &NSColor::labelColor());
+        let title = label(mtm, "", 0.0, &title_text());
         title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
             title.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
@@ -961,9 +1288,9 @@ impl ClipCell {
                 cell.setTruncatesLastVisibleLine(true);
             }
         }
-        let subtitle = label(mtm, "", 11.0 * sizes.scale, &NSColor::secondaryLabelColor());
+        let subtitle = label(mtm, "", 11.0 * sizes.scale, &small_text());
         subtitle.setHidden(sizes.lines == 1);
-        let key = label(mtm, "", 11.0 * sizes.scale, &NSColor::tertiaryLabelColor());
+        let key = label(mtm, "", 11.0 * sizes.scale, &small_text());
         let badge = NSView::new(mtm);
         badge.setHidden(true);
         let this = Self::alloc(mtm).set_ivars(CellIvars {
@@ -979,14 +1306,31 @@ impl ClipCell {
             subtitle,
             badge,
             key,
+            edge: NSView::new(mtm),
         });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.icon as &NSView, &v.tile, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
+        for part in [&*v.edge, &v.icon, &v.tile, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
             this.addSubview(part);
         }
         this
+    }
+
+    /// After a change of the colors, or of how strong they have to be.
+    pub fn recolor(&self) {
+        let v = self.ivars();
+        let selected = self.backgroundStyle() == NSBackgroundStyle::Emphasized;
+        if selected {
+            let on = color_over(app().look().tint);
+            v.title.setTextColor(Some(&on));
+            v.subtitle.setTextColor(Some(&on));
+        } else {
+            v.title.setTextColor(Some(&title_text()));
+            v.subtitle.setTextColor(Some(&small_text()));
+        }
+        self.color_key();
+        v.tile.select(selected);
     }
 
     /// A color takes the place of whatever comes with its code.
@@ -1007,6 +1351,32 @@ impl ClipCell {
         self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
         self.arrange();
+    }
+
+    /// Selected rows that touch are one block: only its ends have round corners. With
+    /// Increase Contrast it has an edge too, which goes on beyond a row that has another
+    /// one next to it, and is cut there.
+    fn round_ends(&self, selected: bool) {
+        // SAFETY: asked and used at once, while the row is there.
+        let row = unsafe { self.superview() }.and_then(|v| v.downcast::<ClipRow>().ok());
+        let (above, below) = row.map_or((false, false), |r| (r.isPreviousRowSelected(), r.isNextRowSelected()));
+        // As CALayer numbers them: two at the bottom, then two at the top.
+        let corners: usize = if below { 0 } else { 0b0011 } | if above { 0 } else { 0b1100 };
+        if let Some(layer) = self.layer() {
+            // SAFETY: a property of CALayer, with its type.
+            let _: () = unsafe { msg_send![&*layer, setMaskedCorners: corners] };
+        }
+        let (edge, more, mut all) = (&self.ivars().edge, selected && more_contrast(), self.bounds());
+        self.setClipsToBounds(more);
+        edge.setHidden(!more);
+        if more {
+            let (over, under) = (if above { 14.0 } else { 0.0 }, if below { 14.0 } else { 0.0 });
+            all.origin.y -= under;
+            all.size.height += over + under;
+            edge.setFrame(all);
+            fill(edge, None, 7.0);
+            outline(edge, Some(&ink(0.85, 0.85)), 1.0);
+        }
     }
 
     /// Takes the title away until the clip is shown again, and says where its first
@@ -1048,9 +1418,9 @@ impl ClipCell {
         let color = if v.order.get().is_some() {
             color(tint)
         } else if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
-            color_over(tint).colorWithAlphaComponent(0.8)
+            color_over(tint)
         } else {
-            NSColor::tertiaryLabelColor()
+            small_text()
         };
         v.key.setTextColor(Some(&color));
         self.setNeedsDisplay(true);
@@ -1087,7 +1457,7 @@ impl ClipCell {
         let v = self.ivars();
         let (s, width) = (&v.sizes, self.frame().size.width);
         let centered = |height: f64| ((s.row - height) / 2.0).floor();
-        let tile = rect(LEFT, centered(s.tile), s.tile, s.tile);
+        let tile = rect(Sizes::LEFT, centered(s.tile), s.tile, s.tile);
         v.tile.setFrame(tile);
         v.icon.setFrame(NSInsetRect(tile, -s.shadow(), -s.shadow()));
 
@@ -1097,8 +1467,7 @@ impl ClipCell {
         v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
         v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
 
-        // Labels keep two points free on each side.
-        let x = LEFT + s.tile + if s.lines == 1 { 6.0 } else { 8.0 };
+        let x = s.text();
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;
@@ -1205,6 +1574,21 @@ define_class!(
         /// The clip shows it. Without this, macOS would add a selection of its own.
         #[unsafe(method(drawSelectionInRect:))]
         fn draw_selection(&self, _: NSRect) {}
+
+        // The table says so at every change. The corners of the clip depend on it.
+        #[unsafe(method(setPreviousRowSelected:))]
+        fn set_previous(&self, on: bool) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setPreviousRowSelected: on] };
+            self.subviews().iter().for_each(|v| v.setNeedsDisplay(true));
+        }
+
+        #[unsafe(method(setNextRowSelected:))]
+        fn set_next(&self, on: bool) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setNextRowSelected: on] };
+            self.subviews().iter().for_each(|v| v.setNeedsDisplay(true));
+        }
     }
 );
 
@@ -1212,6 +1596,132 @@ impl ClipRow {
     pub fn new(mtm: MainThreadMarker) -> Retained<ClipRow> {
         // SAFETY: plain initializer.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+/// The title of a section, over its clips. All that is in it stays in the lowest
+/// `Sizes::header` points: what is above them is only space.
+pub fn section_title(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f64, first: bool) -> Retained<NSView> {
+    let frame = rect(0.0, 0.0, width, sizes.section(first));
+    let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
+    let l = label(mtm, name, 0.0, &small_text());
+    // SAFETY: AppKit font weight constant.
+    let weight = unsafe { NSFontWeightSemibold };
+    l.setFont(Some(&NSFont::systemFontOfSize_weight(11.0 * sizes.scale, weight)));
+    // As wide as the name, so something else can come after it. Labels keep two points free
+    // on each side, which `intrinsicContentSize` leaves out.
+    let wide = l.cell().map_or(0.0, |c| c.cellSize().width).ceil().min(width - Sizes::LEFT);
+    l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, wide, sizes.detail));
+    cell.addSubview(&l);
+    Retained::into_super(cell)
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed and Edge has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchEdge"]
+    #[ivars = Cell<bool>]
+    /// A line of one pixel where a list is cut, there only while it goes on beyond. The
+    /// value says whether it is over the list or under it.
+    struct Edge;
+
+    unsafe impl NSObjectProtocol for Edge {}
+
+    impl Edge {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let paint = StackBlock::new(|| fill(self, Some(&NSColor::separatorColor()), 0.0));
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+        }
+
+        /// On another screen a pixel can be larger or smaller. The side towards the list
+        /// stays where it is.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn screen_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            let (f, pixel) = (self.frame(), self.convertSizeFromBacking(NSSize::new(1.0, 1.0)).height);
+            let y = if self.ivars().get() { f.origin.y } else { f.max().y - pixel };
+            self.setFrame(rect(f.origin.x, y, f.size.width, pixel));
+        }
+    }
+);
+
+impl Edge {
+    fn new(mtm: MainThreadMarker, over: bool) -> Retained<Edge> {
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Edge> =
+            unsafe { msg_send![super(Self::alloc(mtm).set_ivars(Cell::new(over))), initWithFrame: NSRect::ZERO] };
+        this.setWantsLayer(true);
+        this.setAlphaValue(0.0);
+        this
+    }
+
+    fn show(&self, on: bool) {
+        let opacity = if on { 1.0 } else { 0.0 };
+        if self.alphaValue() == opacity {
+            return;
+        }
+        // The panel opens with everything in its place.
+        let seen = self.window().is_some_and(|w| w.isVisible());
+        let seconds = if on { FADE_IN } else { FADE_OUT };
+        fade(self, if seen { seconds } else { 0.0 }, || self.setAlphaValue(opacity));
+    }
+}
+
+pub struct EdgesIvars {
+    over: Retained<Edge>,
+    under: Retained<Edge>,
+}
+
+define_class!(
+    // SAFETY: NSScrollView may be subclassed and ListScroll has no Drop.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchListScroll"]
+    #[ivars = EdgesIvars]
+    /// Shows where its list goes on, above and below.
+    pub struct ListScroll;
+
+    unsafe impl NSObjectProtocol for ListScroll {}
+
+    impl ListScroll {
+        /// Called whenever the list scrolls, or it or the room for it changes size.
+        #[unsafe(method(reflectScrolledClipView:))]
+        fn scrolled(&self, clip: &NSClipView) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), reflectScrolledClipView: clip] };
+            let Some(list) = self.documentView() else { return };
+            let (all, seen) = (list.bounds(), self.documentVisibleRect());
+            // Less than half a point is only rounding. Pulled beyond its ends, it has no more.
+            self.ivars().over.show(seen.origin.y - all.origin.y > 0.5);
+            self.ivars().under.show(all.max().y - seen.max().y > 0.5);
+        }
+    }
+);
+
+impl ListScroll {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<ListScroll> {
+        let ivars = EdgesIvars { over: Edge::new(mtm, true), under: Edge::new(mtm, false) };
+        // SAFETY: NSScrollView's designated initializer.
+        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(ivars)), initWithFrame: frame] }
+    }
+
+    /// Puts the lines right outside the list, as wide as the view that holds both.
+    pub fn add_edges(&self, page: &NSView) {
+        use NSAutoresizingMaskOptions as Follow;
+        let (list, width) = (self.frame(), page.bounds().size.width);
+        let v = self.ivars();
+        v.over.setFrame(rect(0.0, list.max().y, width, 1.0));
+        v.over.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin);
+        v.under.setFrame(rect(0.0, list.origin.y - 1.0, width, 1.0));
+        v.under.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMaxYMargin);
+        page.addSubview(&v.over);
+        page.addSubview(&v.under);
     }
 }
 

@@ -7,7 +7,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'o',
     colon: "\u{a0}:",
 
-    search: "Rechercher, ou app:safari",
+    search: "Rechercher, ex. app:safari",
+    search_by_day: "Rechercher par jour",
     dates: ["date:aujourd’hui", "date:hier", "date:semaine", "date:mois"],
     all: "Tout",
     text: "Texte",
@@ -59,7 +60,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Épingler",
     unpin: "Désépingler",
     save: "Enregistrer…",
-    plain_text: "Texte brut",
     open_page: "Ouvrir la page",
 
     selected: |n| format!("{n} éléments sélectionnés"),
@@ -245,15 +245,22 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Ce que vous avez copié a été déplacé, renommé ou supprimé.",
     update_not_installed: "La mise à jour n’a pas été installée",
     cannot_look: "Copylatch n’a pas pu rechercher les mises à jour",
+    check_connection: "Vérifiez votre connexion à Internet, puis réessayez.",
     bad_answer: "La réponse de GitHub n’est pas valide.",
     not_genuine: "Le fichier téléchargé n’est pas une mise à jour authentique de Copylatch. Il a donc été supprimé.",
     cannot_replace: "macOS n’a pas autorisé Copylatch à se remplacer.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch n’a pas pu être remise à sa place. La version que vous aviez est dans ce dossier\u{a0}:\n{folder}"
+        )
+    },
 
     copy_not_saved: "Dernière copie non enregistrée",
     copy_too_large: |size| format!("Dernière copie non enregistrée\u{a0}: plus de {size}"),
     not_erased: "Un élément supprimé est encore sur le disque",
     settings_not_saved: "Réglages non enregistrés",
     settings_not_saved_detail: "Ils restent actifs jusqu’à ce que vous quittiez Copylatch, qui continue d’essayer de les enregistrer. Vérifiez que le disque n’est pas plein.",
+    not_cleared: "L’historique n’a pas été entièrement effacé",
     copy_refused: "macOS n’a pas accepté cette copie",
     text_not_saved: "Le texte n’a pas été enregistré",
     history_damaged: "L’historique était endommagé",

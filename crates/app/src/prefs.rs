@@ -266,7 +266,7 @@ impl Recorder {
             views::fill(self, Some(&NSColor::textBackgroundColor()), FIELD_RADIUS);
             let (edge, width) =
                 if waiting { (NSColor::controlAccentColor(), 2.0) } else { (NSColor::separatorColor(), 1.0) };
-            views::outline(self, &edge, width);
+            views::outline(self, Some(&edge), width);
         });
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
     }
@@ -402,6 +402,7 @@ define_class!(
         fn became_key(&self, _: &NSNotification) {
             app().ask_to_notify();
             self.refresh();
+            app().say_settings_soon();
         }
     }
 
@@ -607,6 +608,15 @@ impl Prefs {
         if let Some(remove) = v.remove.get() {
             remove.setEnabled(v.ignored.selectedRow() >= 0);
         }
+    }
+
+    /// Whether somebody is changing something here.
+    pub fn is_in_use(&self) -> bool {
+        #[cfg(feature = "self-test")]
+        if crate::selftest::settings_in_use() {
+            return true;
+        }
+        self.ivars().window.isKeyWindow()
     }
 
     /// Whether another app has the shortcut.

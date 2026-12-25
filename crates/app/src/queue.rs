@@ -51,7 +51,11 @@ define_class!(
         fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, _: &NSPasteboardType) {
             let (v, queue) = (self.ivars(), app().queue());
             let (clip, rest) = queue.asked(self).unwrap_or((v.clip, REST));
-            pasteboard::fill(item, &app().contents(clip), v.plain, v.item);
+            match app().contents(clip) {
+                Some(reps) => pasteboard::fill(item, &reps, v.plain, v.item),
+                // An empty answer. Moving on would leave this one out without a word.
+                None => queue.unread.set(true),
+            }
             queue.go_on_in(rest);
         }
     }
@@ -99,12 +103,24 @@ struct Turn {
     last: bool,
 }
 
+/// What came of a clip that was to go on the pasteboard.
+#[derive(PartialEq, Eq)]
+enum Put {
+    Done,
+    /// It is not in the history any more.
+    Gone,
+    /// macOS did not take it, or it cannot be read. There is nothing on the pasteboard.
+    Refused,
+}
+
 #[derive(Default)]
 pub struct Queue {
     now: RefCell<Option<Turn>>,
     next: RefCell<VecDeque<i64>>,
     /// How many there were at the beginning.
     begun: Cell<usize>,
+    /// Somebody asked for a clip, and it could not be read.
+    unread: Cell<bool>,
     /// Rings when it is time for the next one.
     alarm: OnceCell<Alarm>,
 }
@@ -120,47 +136,78 @@ impl Queue {
         self.begun.get()
     }
 
-    pub fn start(&self, clips: &[i64], plain: bool) {
+    /// False if the first one could not go on the pasteboard: then nothing has begun.
+    pub fn start(&self, clips: &[i64], plain: bool) -> bool {
         self.begun.set(clips.len());
+        self.unread.set(false);
         self.next.replace(clips.iter().copied().collect());
-        self.turn(plain, Past::nothing());
+        self.turn(plain, Past::nothing())
     }
 
-    /// The next clip. Those deleted in the meantime are skipped.
-    fn turn(&self, plain: bool, past: Past) {
+    /// The next clip. Those deleted in the meantime are skipped. One that cannot be read, or
+    /// that macOS does not take, ends everything, and gives false: with the one after it in its place, somebody
+    /// would paste the wrong thing.
+    fn turn(&self, plain: bool, past: Past) -> bool {
         loop {
             let next = self.next.borrow_mut().pop_front();
-            match next {
-                Some(clip) if self.promise(clip, plain, past, 0) => break,
-                Some(_) => {}
-                None => {
-                    // The last one stays: it can be pasted again.
-                    self.now.borrow_mut().iter_mut().for_each(|t| t.last = true);
-                    // Not if the others were only deleted.
-                    if past.clip.is_some() {
-                        app().all_pasted();
-                    }
-                    break;
+            let Some(clip) = next else {
+                // The last one stays: it can be pasted again.
+                self.now.borrow_mut().iter_mut().for_each(|t| t.last = true);
+                // Not if the others were only deleted.
+                if past.clip.is_some() {
+                    app().all_pasted();
+                }
+                break;
+            };
+            match self.promise(clip, plain, past, 0) {
+                Put::Done => break,
+                Put::Gone => {}
+                Put::Refused => {
+                    self.end();
+                    return false;
                 }
             }
         }
         app().queue_changed();
+        true
     }
 
-    /// Puts a clip on the pasteboard. False if it is not in the history any more, or if
-    /// macOS does not take it.
-    fn promise(&self, clip: i64, plain: bool, past: Past, tries: u32) -> bool {
-        let reps = app().contents(clip);
+    /// The same, when nobody is looking at the panel.
+    fn turn_or_say(&self, plain: bool, past: Past) {
+        if !self.turn(plain, past) {
+            app().turn_refused();
+        }
+    }
+
+    /// Ends here, with nothing on the pasteboard.
+    fn refused(&self) {
+        self.end();
+        app().turn_refused();
+    }
+
+    /// Puts a clip on the pasteboard.
+    fn promise(&self, clip: i64, plain: bool, past: Past, tries: u32) -> Put {
+        let Some(reps) = app().contents(clip) else {
+            // The one before is still there, and would be pasted again. Unless somebody has
+            // copied something else.
+            self.check();
+            if self.now.borrow().is_some() {
+                app().board().clearContents();
+            }
+            return Put::Refused;
+        };
         if reps.is_empty() {
-            return false;
+            return Put::Gone;
         }
         let promise = |item| Promise::new(app().main_thread(), Source { clip, plain, item });
-        let Some((count, promises)) = pasteboard::promise(app().board(), &reps, plain, promise) else { return false };
+        let Some((count, promises)) = pasteboard::promise(app().board(), &reps, plain, promise) else {
+            return Put::Refused;
+        };
         app().wrote(count);
         let turn = Turn { clip, plain, past, count, promises, asked: None, tries, last: false };
         // Only now, or the pasteboard would still have the promises of the one before.
         self.now.replace(Some(turn));
-        true
+        Put::Done
     }
 
     /// Somebody asks for what is on the pasteboard. Says which clip to give, and how long to
@@ -191,18 +238,28 @@ impl Queue {
 
     fn go_on(&self) {
         self.check();
+        if self.unread.take() && self.now.borrow().is_some() {
+            app().board().clearContents();
+            return self.refused();
+        }
         let now = self.now.borrow().as_ref().filter(|t| !t.last).map(|t| (t.clip, t.plain, t.past, t.asked, t.tries));
         let Some((clip, plain, past, Some((since, pastes)), tries)) = now else { return };
         if pastes > 0 {
-            self.turn(plain, Past { since, clip: Some(clip), behind: pastes - 1 });
+            self.turn_or_say(plain, Past { since, clip: Some(clip), behind: pastes - 1 });
             // Only now, or the next one would have to wait for the disk.
             app().pasted(clip);
             return;
         }
         // The answer stays on the pasteboard, so nobody would ask again to paste it.
         let tries = if past.since.ago() > SOON { 0 } else { tries + 1 };
-        if tries <= MOST_TRIES {
-            self.promise(clip, plain, Past { since, clip: None, behind: 0 }, tries);
+        if tries > MOST_TRIES {
+            return;
+        }
+        let past = Past { since, clip: None, behind: 0 };
+        match self.promise(clip, plain, past, tries) {
+            Put::Done => {}
+            Put::Gone => self.turn_or_say(plain, past),
+            Put::Refused => self.refused(),
         }
     }
 
@@ -226,7 +283,7 @@ impl Queue {
         if !clips.contains(&clip) {
             app().queue_changed();
         } else if left > 0 {
-            self.turn(plain, Past::nothing());
+            self.turn_or_say(plain, Past::nothing());
         } else {
             // As any other clip that was used and then deleted.
             self.stop();

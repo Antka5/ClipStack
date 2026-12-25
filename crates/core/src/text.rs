@@ -95,11 +95,15 @@ pub fn prefix(s: &str, chars: usize) -> &str {
     }
 }
 
-/// Release notes as plain text: the little Markdown we use, without its marks.
+/// Release notes as plain text: the little Markdown we use, without its marks. What
+/// comes after a line `### Details` is only for the page on GitHub.
 pub fn plain_notes(markdown: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in markdown.trim().lines() {
         let line = line.trim_end();
+        if line == "### Details" {
+            break;
+        }
         let line = match line.trim_start_matches('#') {
             heading if heading.len() < line.len() => heading.trim_start().to_string(),
             _ => line.to_string(),
@@ -110,7 +114,7 @@ pub fn plain_notes(markdown: &str) -> String {
         };
         out.push(unlink(&line.replace("**", "").replace('`', "")));
     }
-    out.join("\n")
+    out.join("\n").trim_end().to_string()
 }
 
 /// "[text](address)" becomes "text".
@@ -193,6 +197,16 @@ mod tests {
         assert_eq!(plain_notes(md), "What is new\n\n• The Allow… button works, see #1.\n• code");
         assert_eq!(plain_notes("a [b] c [d](e"), "a [b] c [d](e");
         assert_eq!(plain_notes(""), "");
+    }
+
+    #[test]
+    fn notes_stop_at_the_details() {
+        assert_eq!(plain_notes("- One.\r\n- Two.\r\n\r\n### Details\r\n\r\n- Three.\r\n"), "• One.\n• Two.");
+        assert_eq!(
+            plain_notes("### Details of a clip\n- One, see ### Details"),
+            "Details of a clip\n• One, see ### Details"
+        );
+        assert_eq!(plain_notes("### Details\n- One."), "");
     }
 
     #[test]
