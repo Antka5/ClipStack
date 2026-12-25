@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copylatch, a clipboard history for the Mac, on the disk and not in memory</title>
+<meta name="description" content="A free and open source clipboard history for the menu bar of the Mac. A thousand copies stay light, and a screenshot is found by the words in it.">
+<link rel="canonical" href="https://copylatch.antoniocogo.com/">
+<link rel="alternate" hreflang="en" href="https://copylatch.antoniocogo.com/">
+<link rel="alternate" hreflang="it" href="https://copylatch.antoniocogo.com/it/">
+<link rel="alternate" hreflang="x-default" href="https://copylatch.antoniocogo.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Copylatch">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="it_IT">
+<meta property="og:title" content="Your clipboard history, on the disk and not in memory">
+<meta property="og:description" content="A free and open source clipboard history for the menu bar of the Mac. A thousand copies stay light, and a screenshot is found by the words in it.">
+<meta property="og:url" content="https://copylatch.antoniocogo.com/">
+<meta property="og:image" content="https://copylatch.antoniocogo.com/img/card-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The panel of Copylatch, with its name and icon">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="/img/favicon.png">
+<link rel="apple-touch-icon" href="/img/touch.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <img src="/img/icon.webp" width="40" height="40" alt="">
+  <span>Copylatch</span>
+  <nav aria-label="Links">
+    <a href="https://github.com/Antka5/Copylatch">GitHub</a>
+    <a href="/it/" hreflang="it" lang="it">Italiano</a>
+  </nav>
+</header>
+<main>
+<div class="lead">
+  <div>
+    <h1>Your clipboard history, on the disk and not in memory</h1>
+    <p>Press <kbd><span aria-hidden="true">⇧⌘C</span><span class="said">Shift-Command-C</span></kbd>, find what you copied, paste it. A thousand copies stay light, and a screenshot is found by the words in it.</p>
+    <a class="button" href="https://github.com/Antka5/Copylatch/releases/latest">Download for Mac</a>
+    <p class="small">Free and open source. macOS 14 or later, on Apple Silicon or Intel.</p>
+    <p class="small first"><strong>macOS blocks Copylatch the first time you open it</strong>, because it is not notarized by Apple. <a href="#open">Why, and how to open it</a></p>
+  </div>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="/img/panel-dark.webp">
+    <img src="/img/panel-light.webp" width="746" height="438" alt="The Copylatch panel: the search, the filters, a pinned text and the copies of today. An image is selected, with its preview beside the list">
+  </picture>
+</div>
+
+<section>
+  <h2>Find a picture by a word, fill in a form without going back</h2>
+  <p>macOS reads the text in your images, on your Mac, and the search finds it. And when you need several clips, choose them and press <kbd><span aria-hidden="true">⌥↩</span><span class="said">Option-Return</span></kbd>: each <kbd><span aria-hidden="true">⌘V</span><span class="said">Command-V</span></kbd> gives the next.</p>
+  <details class="film">
+    <summary><span class="play">Play the film</span><span class="stop">Stop the film</span><img class="play" src="/img/demo-still.webp" width="1200" height="775" loading="lazy" alt=""></summary>
+    <img src="/img/demo.webp" width="1200" height="775" loading="lazy" alt="Typing “platform” in Copylatch finds a picture of a train ticket, which is pasted into a note. Then three clips are chosen together and pasted one by one into a form">
+  </details>
+  <p class="note">Ten seconds, without sound. The word “platform” finds the picture of a train ticket. Then three clips fill in a form.</p>
+</section>
+
+<section>
+  <h2>Less memory than Maccy</h2>
+  <p><a href="https://github.com/p0deje/Maccy">Maccy</a> is an excellent app, and the one that inspired this one. Both had the same 999 clips, 100 of them images, and were used in the same way.</p>
+  <div class="bars">
+    <div>
+      <h3>Closed again, after 10 openings</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb28">28 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb76">76 MB</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Window open</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb33">33 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb80">80 MB</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Running, never opened</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb11">11 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb65">65 MB</span></li>
+      </ul>
+    </div>
+  </div>
+  <p class="note">The memory Activity Monitor shows. Copylatch 0.6.0 and Maccy 2.8.0, measured on 25 December 2026 on a virtual Mac of GitHub, with an M1 and macOS 26.7.3: a real Mac gives other numbers. <a href="https://github.com/Antka5/Copylatch/blob/main/docs/comparison.md">How they were measured</a>.</p>
+</section>
+
+<section>
+  <h2>What else it does</h2>
+  <div class="grid">
+    <div><h3>Searches the way you remember</h3><p>By app, by kind or by day: <kbd>app:safari</kbd>, <kbd>type:image</kbd>, <kbd>date:yesterday</kbd>.</p></div>
+    <div><h3>Fixes a text before you paste it</h3><p><kbd><span aria-hidden="true">⌘E</span><span class="said">Command-E</span></kbd> opens it in a small window. Correct it, then paste it or save it.</p></div>
+    <div><h3>Keeps what you need at hand</h3><p>Pin a clip, or give it a name such as “IBAN”. You choose how many days to keep the rest.</p></div>
+    <div><h3>Brings back what you delete</h3><p><kbd><span aria-hidden="true">⌘Z</span><span class="said">Command-Z</span></kbd> undoes one deletion after the other, until the panel closes.</p></div>
+    <div><h3>Asks for no permission</h3><p>You choose a clip and paste it. Only if you want Copylatch to press <kbd><span aria-hidden="true">⌘V</span><span class="said">Command-V</span></kbd> for you does macOS ask you to allow it.</p></div>
+    <div><h3>Is a real Mac app</h3><p>Rust and AppKit, no web view. Light and dark, ten languages, and VoiceOver.</p></div>
+  </div>
+  <p><a href="https://github.com/Antka5/Copylatch/blob/main/docs/features.md">All the features</a></p>
+</section>
+
+<section>
+  <h2>What it keeps to itself, and what it cannot</h2>
+  <ul class="plain">
+    <li><strong>Your clips stay on your Mac</strong>, unless you share one yourself. There is no account and there are no statistics. Once a day Copylatch asks GitHub whether there is a new version, and you can turn that off.</li>
+    <li><strong>Passwords are left out when they can be recognized.</strong> What an app marks as confidential, as password managers do, is never read or saved. But a password copied from an extension in Safari or Firefox is saved like any other text. <a href="https://github.com/Antka5/Copylatch#privacy">Which ones are recognized</a></li>
+    <li><strong>The history is not encrypted.</strong> It is in a folder only your user can open, and anyone with access to your account can read it.</li>
+  </ul>
+</section>
+
+<section class="open" id="open">
+  <h2>Why macOS blocks it, and how to open it</h2>
+  <p>Notarization by Apple takes a paid membership, which this free project does not have. So macOS says that it cannot verify Copylatch. The warning is there to protect you: go on only if you trust where the app comes from.</p>
+  <ol>
+    <li>Download the <strong>.dmg</strong>, open it and drag Copylatch onto Applications.</li>
+    <li>Open Copylatch from Applications. When macOS says that it cannot verify it, close the message, without moving the app to the Trash.</li>
+    <li>Go to <strong>System Settings → Privacy &amp; Security</strong>, scroll down to Security and press <strong>Open Anyway</strong> next to Copylatch. It takes the password of an administrator, and you do it only once.</li>
+  </ol>
+  <p>You can also <a href="https://github.com/Antka5/Copylatch#install">check that GitHub made your download from the public code</a>, or <a href="https://github.com/Antka5/Copylatch#build">build it yourself</a>.</p>
+  <a class="button" href="https://github.com/Antka5/Copylatch/releases/latest">Download for Mac</a>
+</section>
+
+<section>
+  <h2>When to choose something else</h2>
+  <ul class="plain">
+    <li><strong>Spotlight</strong>, if you only need what you copied today or this week. Since macOS 26 it has a clipboard history, and there is nothing to install.</li>
+    <li><strong>Maccy</strong>, if you want an app that many people have used for years, notarized by Apple. It also speaks more languages, searches with regular expressions and works with the Shortcuts app.</li>
+    <li><strong>Another app</strong>, if you want the same history on more than one Mac. Copylatch does not do that, and it is not planned.</li>
+  </ul>
+  <p>Copylatch is new. It is made by two people with a lot of help from Claude, the AI by Anthropic, and tests that drive the real app run on every change.</p>
+</section>
+</main>
+<footer>
+  <ul role="list">
+    <li><a href="mailto:copylatch@antoniocogo.com">copylatch@antoniocogo.com</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/issues">Report a problem</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/SECURITY.md">Security</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/docs/design.md">How it is built</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/LICENSE">MIT license</a></li>
+  </ul>
+  <p>This page has no cookies, no statistics and no scripts, and loads nothing from other sites. Cloudflare hosts it and, like any host, sees the address of who visits.</p>
+  <a class="badge" href="https://macnative.io"><img src="/img/macnative.svg" width="172" height="48" alt="MacNative, a directory of native Mac apps"></a>
+</footer>
+</body>
+</html>

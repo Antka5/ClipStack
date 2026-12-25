@@ -3,6 +3,7 @@
 //! The file belongs to another app: it is only read, and nothing in it is taken for
 //! granted. Its tables are those that Core Data makes for Maccy 2.
 
+use crate::hidden::drop_twin;
 use crate::store::{Thumbnail, add, call, disk_error, fill, forget_cleared, pin};
 use crate::{
     Capture, Kind, Representation, Settings, Store,
@@ -331,5 +332,6 @@ fn add_found(tx: &Transaction, f: &Found, print: &[u8], bytes: usize) -> Result<
     let id = add(tx, &f.capture, f.kind, f.thumb.as_ref(), print, bytes, f.last_at)?;
     tx.execute("UPDATE clips SET first_at = ?2, copies = ?3 WHERE id = ?1", params![id, f.first_at, f.copies])?;
     fill(tx, id, &f.capture)?;
+    drop_twin(tx, print)?;
     Ok(id)
 }

@@ -145,6 +145,17 @@ impl Capture {
         h.finalize().into()
     }
 
+    /// The same for a hidden clip when the text does not say what is hidden, such as a key in
+    /// the address of a link: everything that was copied counts, and in which item it was.
+    pub(crate) fn whole_fingerprint(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        for r in &self.reps {
+            h.update(format!("{}\0{}\0{}\0", r.item, r.uti, r.data.len()));
+            h.update(&r.data);
+        }
+        h.finalize().into()
+    }
+
     /// The texts of all the items, one under the other. There is nearly always one.
     pub fn text(&self) -> Option<Cow<'_, str>> {
         let texts = self.reps.iter().filter(|r| r.uti == uti::TEXT);

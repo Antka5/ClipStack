@@ -132,6 +132,12 @@ impl Queue {
         self.next.borrow().len() + usize::from(now)
     }
 
+    /// Those clips.
+    pub fn waiting(&self) -> Vec<i64> {
+        let now = self.now.borrow().as_ref().filter(|t| !t.last).map(|t| t.clip);
+        now.into_iter().chain(self.next.borrow().iter().copied()).collect()
+    }
+
     pub fn begun(&self) -> usize {
         self.begun.get()
     }

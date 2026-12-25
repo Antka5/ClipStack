@@ -4,7 +4,7 @@
 //! most 100 clips or 8 MB, with everything else in between. Of what was read only three
 //! steps are in memory at once.
 
-use crate::app::{App, app};
+use crate::app::{App, app, leave_out_pages, secret_in};
 use crate::incoming;
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::tr;
@@ -213,7 +213,16 @@ fn read(file: &Path, ours: &Path, settings: &Settings, to: &SyncSender<Step>) ->
     }
     let mut names = HashMap::new();
     let (mut step, mut bytes) = (Vec::new(), 0);
-    let left = maccy.read(settings, system::now(), MAX_BYTES, images::is_known, |found| {
+    let mut keys = 0;
+    let left = maccy.read(settings, system::now(), MAX_BYTES, images::is_known, |mut found| {
+        if settings.hide_secrets {
+            // Here an old one is of no use. But whoever pinned something wants it, whatever it is.
+            if !found.pinned && autoreleasepool(|_| secret_in(&found.capture, found.kind).is_some()) {
+                keys += 1;
+                return true;
+            }
+            leave_out_pages(&mut found.capture, found.kind);
+        }
         let found = autoreleasepool(|_| prepare(found, &mut names));
         let size = found.bytes();
         let full = !step.is_empty() && (step.len() == CLIPS || bytes + size > BYTES);
@@ -228,7 +237,7 @@ fn read(file: &Path, ours: &Path, settings: &Settings, to: &SyncSender<Step>) ->
         give(to, Step::Clips(step));
     }
     match left {
-        Ok(left) => (End::Whole, left),
+        Ok(left) => (End::Whole, Left { private: left.private + keys, ..left }),
         Err(e) => {
             eprintln!("copylatch: cannot read the history of Maccy: {e}");
             (End::Stopped, Left::default())

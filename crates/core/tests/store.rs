@@ -1813,3 +1813,16 @@ fn a_recovery_keeps_a_written_text_like_the_code_of_a_format() {
     assert_eq!((ids(&s, ""), found.clips), (vec![new, html], 2));
     assert_eq!(s.clip(new).unwrap().unwrap().name.as_deref(), Some("Mio"));
 }
+
+#[test]
+fn a_hidden_text_that_is_written_by_hand_is_an_ordinary_one() {
+    let mut s = Store::in_memory().unwrap();
+    let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let (c, k) = clip(uti::TEXT, key.as_bytes(), "Terminal");
+    let secret = copylatch_core::secrets::find(key).expect("a key");
+    let hidden = s.insert_hidden(&c, k, &secret, 1, 1, &[]).unwrap().id;
+    assert!(s.is_hidden(hidden).unwrap());
+    let new = s.insert_pinned(&c, k, "Mia", 2).unwrap().id;
+    assert_eq!((ids(&s, ""), s.is_hidden(new).unwrap()), (vec![new], false));
+    assert_eq!(s.text(new, 100).unwrap().as_deref(), Some(key));
+}

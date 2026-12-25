@@ -88,10 +88,11 @@ pub fn import_pairs(
     let new = old.updated(pairs).unwrap_or_else(|| old.clone());
     let updates_off = old.check_updates && !new.check_updates;
     let paste_on = !old.paste_directly && new.paste_directly;
-    if !updates_off && !paste_on {
+    let secrets_shown = old.hide_secrets && !new.hide_secrets;
+    if !updates_off && !paste_on && !secrets_shown {
         return apply(pairs);
     }
-    let answer = ask(&question(app().main_thread(), updates_off, paste_on));
+    let answer = ask(&question(app().main_thread(), updates_off, paste_on, secrets_shown));
     if answer == NSAlertSecondButtonReturn {
         return apply(pairs);
     }
@@ -106,13 +107,20 @@ pub fn import_pairs(
     if paste_on {
         rest.insert("paste_directly".into(), "0".into());
     }
+    if secrets_shown {
+        rest.insert("hide_secrets".into(), "1".into());
+    }
     apply(&rest)
 }
 
 /// Names what the file changes for the worse. Return leaves that out, and Escape all.
-pub fn question(mtm: MainThreadMarker, updates_off: bool, paste_on: bool) -> Retained<NSAlert> {
+pub fn question(mtm: MainThreadMarker, updates_off: bool, paste_on: bool, secrets_shown: bool) -> Retained<NSAlert> {
     let t = tr();
-    let changes = [updates_off.then(|| (t.turns_off)(t.daily_check)), paste_on.then(|| (t.turns_on)(t.paste_directly))];
+    let changes = [
+        updates_off.then(|| (t.turns_off)(t.daily_check)),
+        paste_on.then(|| (t.turns_on)(t.paste_directly)),
+        secrets_shown.then(|| (t.turns_off)(t.hide_secrets)),
+    ];
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(t.import_question));
     alert.setInformativeText(&NSString::from_str(&changes.into_iter().flatten().collect::<Vec<_>>().join("\n")));

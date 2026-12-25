@@ -54,6 +54,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "adesso",
     minutes_ago: |n| format!("{n} min fa"),
+    minutes_left: |n| format!("ancora {n} min"),
     copied_times: |n| format!("copiato {n} volte"),
     image: "Immagine",
     formatted_text: "Testo formattato",
@@ -70,6 +71,14 @@ pub const STRINGS: Strings = Strings {
     unpin: "Togli dai fissati",
     save: "Salva…",
     open_page: "Apri pagina",
+    text_with_key: |n| {
+        if n == 1 { "Testo con una chiave, 1 riga".into() } else { format!("Testo con una chiave, {n} righe") }
+    },
+    time_left: "Tempo rimasto",
+    minutes: |n| format!("{n} min"),
+    show: "Mostra",
+    hide: "Nascondi",
+    keep: "Conserva",
 
     selected: |n| format!("{n} elementi selezionati"),
     and_more: |n| format!("e altri {n}"),
@@ -135,6 +144,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Ripristinato",
     did_resume: "Le copie vengono di nuovo salvate",
     undo_hint: "⌘Z per annullare",
+    hidden_key: "Chiave nascosta",
+    hidden_card: "Numero di carta nascosto",
+    ends_with: |end| format!("finisce con {end}"),
+    did_show: "Mostrato",
+    did_hide: "Nascosto",
+    did_keep: "Conservato",
 
     general: "Generali",
     appearance: "Aspetto",
@@ -249,6 +264,8 @@ pub const STRINGS: Strings = Strings {
     add: "Aggiungi…",
     remove: "Rimuovi",
     confidential_note: "I contenuti che i gestori di password segnano come riservati non vengono mai salvati, da qualunque app.",
+    hide_secrets: "Nascondi chiavi e numeri di carta",
+    hide_secrets_note: "Appaiono come puntini, spariscono dopo 10 minuti e non vengono mai salvati nella cronologia, a meno che tu non li conservi o li fissi.",
 
     version: "Versione",
     code: "Vedi su GitHub",

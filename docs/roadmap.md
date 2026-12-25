@@ -4,16 +4,15 @@ Numbers link to similar requests made to Maccy, which are a good hint of what pe
 
 ## Next
 
-- Folders for pinned clips, and ready-made texts, now that a clip can have a name ([#307](https://github.com/p0deje/Maccy/issues/307), [#1424](https://github.com/p0deje/Maccy/issues/1424)).
-- Recognize keys and codes, hide them in the list and delete them after a few minutes.
+- Groups for pinned clips, now that they fold and that you can write your own texts ([#307](https://github.com/p0deje/Maccy/issues/307), [#1424](https://github.com/p0deje/Maccy/issues/1424)).
 - Remove tracking parameters from links ([#1332](https://github.com/p0deje/Maccy/issues/1332)).
-- Signing and notarization, so macOS opens the app without warnings. It needs a paid Apple Developer account.
 
 ## Maybe
 
 - Command line and MCP access ([#1068](https://github.com/p0deje/Maccy/issues/1068)).
 - Hide the panel during screen sharing ([#1126](https://github.com/p0deje/Maccy/issues/1126)). There is no method that works in every case.
 - Encrypted history.
+- Notarization, so macOS opens the app without warnings. It needs a paid Apple Developer account, which this project does not have.
 
 ## Not planned
 

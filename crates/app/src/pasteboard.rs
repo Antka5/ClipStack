@@ -24,6 +24,9 @@ const REMOTE: &str = "com.apple.is-remote-clipboard";
 /// Set on what is there only for a moment, so that no history keeps it.
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 
+/// Set on a password. Other histories leave it alone, and so do we.
+const CONCEALED: &str = "org.nspasteboard.ConcealedType";
+
 /// Where a copy came from.
 #[derive(Clone, Debug, Default)]
 pub struct Origin {
@@ -120,6 +123,11 @@ pub fn texts(reps: &[Representation]) -> Vec<(u32, String)> {
     reps.chunk_by(|a, b| a.item == b.item).filter_map(text).collect()
 }
 
+/// The same, one under the other.
+pub fn plain_text(reps: &[Representation]) -> String {
+    texts(reps).into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n")
+}
+
 /// What is used of a clip. With `plain` only its texts, if there are any. A file or a
 /// picture without one would be lost, so then everything stays.
 fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
@@ -138,8 +146,9 @@ fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
     Cow::Owned(texts.into_iter().map(text).collect())
 }
 
-/// Replaces the pasteboard contents. False if macOS did not take the new ones.
-pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool {
+/// Replaces the pasteboard contents. False if macOS did not take the new ones. What is
+/// `secret` stays on this Mac, with a marker for the other histories.
+pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool, secret: bool) -> bool {
     let mut items: Vec<(u32, Retained<NSPasteboardItem>)> = Vec::new();
     for r in wanted(reps, plain).iter() {
         if items.last().is_none_or(|(n, _)| *n != r.item) {
@@ -149,7 +158,12 @@ pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool
             item.setData_forType(&NSData::with_bytes(&r.data), &NSString::from_str(&r.uti));
         }
     }
-    board.clearContents();
+    if secret {
+        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+        items.iter().for_each(|(_, i)| _ = i.setData_forType(&NSData::new(), &NSString::from_str(CONCEALED)));
+    } else {
+        board.clearContents();
+    }
     put(board, items.into_iter().map(|(_, i)| i))
 }
 
@@ -217,6 +231,8 @@ mod tests {
         let both = [rep(2, uti::TEXT, b"tre"), rep(2, uti::HTML, b"<i>tre</i>")];
         let all = [&[html.clone(), rtf.clone()][..], &both].concat();
         assert_eq!(plain(&all[..2]), [text(0, "uno"), text(1, "due")]);
+        assert_eq!((plain_text(&all[..1]), plain_text(&all[1..2])), ("uno".into(), "due".into()));
+        assert_eq!(plain_text(&all), "uno\ndue\ntre");
         assert_eq!(plain(&all), [text(0, "uno"), text(1, "due"), text(2, "tre")]);
         // The page around a picture is not a text that was copied.
         let picture = [html, rep(0, uti::PNG, b"png")];

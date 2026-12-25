@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="48" viewBox="0 0 172 48">
+  <style>
+    rect { fill: #fff; stroke: #cdd2db } .a { fill: #555c69 } .b { fill: #16181d }
+    @media (prefers-color-scheme: dark) { rect { fill: #1f2229; stroke: #343842 } .a { fill: #a4abb9 } .b { fill: #eef0f4 } }
+  </style>
+  <rect x=".5" y=".5" width="171" height="47" rx="9.5"/>
+  <g font-family="-apple-system, system-ui, 'Segoe UI', sans-serif" text-anchor="middle">
+    <text class="a" x="86" y="19" font-size="10" font-weight="600" letter-spacing=".5">NATIVE MAC APPS ON</text>
+    <text class="b" x="86" y="37" font-size="15" font-weight="700">MacNative.io</text>
+  </g>
+</svg>
