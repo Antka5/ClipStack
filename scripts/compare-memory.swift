@@ -160,33 +160,49 @@ func screenshot(_ n: Int) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
-func fill(_ apps: [App], clips: Int, images: Int) {
-    let board = NSPasteboard.general
-    var weight = 0
-    for n in 0..<clips {
-        var isImage = false
-        autoreleasepool {
-            board.clearContents()
-            if images > 0, n % (clips / images) == clips / images - 1, n / (clips / images) < images {
-                let png = screenshot(n)
-                weight += png.count
-                isImage = true
-                board.setData(png, forType: .png)
-            } else {
-                let text = "Note number \(n). " + String(repeating: "Some made-up words, long enough. ", count: 20)
-                board.setString(text, forType: .string)
-            }
+/// Copies the clip number n, a text or an image. Returns the size of the image.
+func copy(_ n: Int, clips: Int, images: Int) -> Int {
+    autoreleasepool {
+        let board = NSPasteboard.general
+        board.clearContents()
+        if images > 0, n % (clips / images) == clips / images - 1, n / (clips / images) < images {
+            let png = screenshot(n)
+            board.setData(png, forType: .png)
+            return png.count
         }
-        // Both look at the pasteboard twice a second, and an image keeps them busy for longer.
-        pause(isImage ? 2 : 0.65)
+        let text = "Note number \(n). " + String(repeating: "Some made-up words, long enough. ", count: 20)
+        board.setString(text, forType: .string)
+        return 0
+    }
+}
+
+func fill(_ apps: [App], clips: Int, images: Int) {
+    var weight = 0
+    for start in stride(from: 0, to: clips, by: 20) {
+        let end = min(start + 20, clips)
+        // A busy app can miss a copy. Then the last twenty are copied again: the ones it
+        // already has only move to the top, in the same order.
+        for turn in 1... {
+            for n in start..<end {
+                let size = copy(n, clips: clips, images: images)
+                if turn == 1 { weight += size }
+                // Both look at the pasteboard twice a second.
+                pause(0.65)
+            }
+            let limit = Date(timeIntervalSinceNow: 5)
+            while apps.contains(where: { $0.ask($0.count) < end }), Date() < limit { pause(0.1) }
+            let late = apps.filter { $0.ask($0.count) < end }
+            if late.isEmpty { break }
+            print("\(late.map(\.name).joined(separator: " and ")) missed some of the clips up to \(end)")
+            if turn == 6 { fail("not the same history") }
+        }
     }
     if images > 0 { print("images: \(images), \(weight / images / 1000) KB each") }
     pause(5)
     for app in apps {
         let found = app.ask(app.count)
         print("\(app.name) has \(found) clips")
-        // A busy app can miss a copy. One in a hundred changes nothing, more would.
-        if abs(found - clips) * 100 > clips { fail("not the same history") }
+        if found != clips { fail("not the same history") }
         // Both read the text in images. They must be done, or it would count as use.
         wait(1800, "\(app.name) reads the images") { app.ask(app.unread) == 0 }
     }
