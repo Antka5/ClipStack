@@ -398,12 +398,17 @@ fn below_menu_bar(screen: &NSScreen) -> NSRect {
 
 /// The top left corner of the menu of a button: below it, or above when there is
 /// no room. Left to itself, macOS would push the menu up under the pointer, with
-/// Quit right there for whoever lets the button go.
+/// Quit right there for whoever lets the button go. Nor can it push the menu back from
+/// the right: with another screen there, macOS 27 may draw it a whole screen away, and an
+/// open menu that nobody sees waits for a click.
 fn menu_corner(button: NSRect, menu: NSSize, area: NSRect) -> NSPoint {
     const GAP: f64 = 4.0;
+    /// Twice what macOS keeps from the edge by itself.
+    const EDGE: f64 = 12.0;
     let below = button.origin.y - GAP;
     let fits = below - menu.height >= area.origin.y;
-    NSPoint::new(button.origin.x, if fits { below } else { button.max().y + GAP + menu.height })
+    let left = button.origin.x.min(area.max().x - EDGE - menu.width);
+    NSPoint::new(left, if fits { below } else { button.max().y + GAP + menu.height })
 }
 
 /// What kind of file an address leads to, without looking at the file. Folders end
@@ -4207,6 +4212,8 @@ mod tests {
         assert_eq!(at(214.0), NSPoint::new(700.0, 210.0), "below, down to the Dock");
         assert_eq!(at(213.0), NSPoint::new(700.0, 369.0), "above");
         assert_eq!(at(10.0).y - menu.height, 36.0, "above, from a panel left over the Dock");
+        let by_the_edge = menu_corner(rect(1420.0, 400.0, 22.0, 22.0), menu, area);
+        assert_eq!(by_the_edge, NSPoint::new(1268.0, 396.0), "whole on its screen, not halfway to the next");
     }
 
     #[test]
