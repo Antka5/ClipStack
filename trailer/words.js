@@ -19,7 +19,7 @@ const WORDS = {
     pinned: "Pinned", today: "Today", now: "now", image: "Image", left: n => `${n} min left`,
     copy: "copy", plain: "plain text", pinKey: "pin", byOne: "one by one", del: "delete",
     deleted: "Deleted", undo: "Undo",
-    app: "App", copied: "Copied", dims: "Dimensions", size: "Size", timeLeft: "Time left",
+    app: "App", copied: "Copied", dims: "Dimensions", size: "Size",
     selected: n => `${n} clips selected`,
     bPin: "Pin", bSave: "Save…", bText: "Copy Text", bEdit: "Edit…", bCopy: "Copy", bOne: "Paste One by One", bOpen: "Open Page",
     // The made-up things
@@ -47,7 +47,7 @@ const WORDS = {
     pinned: "Fissati", today: "Oggi", now: "adesso", image: "Immagine", left: n => `ancora ${n} min`,
     copy: "copia", plain: "solo testo", pinKey: "fissa", byOne: "uno alla volta", del: "elimina",
     deleted: "Eliminato", undo: "Annulla",
-    app: "App", copied: "Copiato", dims: "Risoluzione", size: "Dimensioni", timeLeft: "Tempo rimasto",
+    app: "App", copied: "Copiato", dims: "Risoluzione", size: "Dimensioni",
     selected: n => `${n} elementi selezionati`,
     bPin: "Fissa", bSave: "Salva…", bText: "Copia testo", bEdit: "Modifica…", bCopy: "Copia", bOne: "Incolla uno alla volta", bOpen: "Apri pagina",
     notes: "Note", contacts: "Contatti", terminal: "Terminale",

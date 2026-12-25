@@ -13,7 +13,8 @@ const kinds = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const server = createServer(async (q, a) => {
   try {
     const path = normalize(decodeURIComponent(q.url.split("?")[0]));
-    a.writeHead(200, { "content-type": kinds[extname(path)] ?? "application/octet-stream" }).end(await readFile(join(root, path)));
+    const file = await readFile(join(root, path));
+    a.writeHead(200, { "content-type": kinds[extname(path)] ?? "application/octet-stream" }).end(file);
   } catch { a.writeHead(404).end(); }
 }).listen(0, "127.0.0.1");
 await new Promise(r => server.once("listening", r));

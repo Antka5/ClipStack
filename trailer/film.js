@@ -286,7 +286,6 @@ const two = scene("orange");
     T.to(w.words, { y: 0, duration: 0.35, ease: "expo.out" }, t);
     if (i < 4) T.to(w.words, { y: -190, duration: 0.18, ease: "power2.in" }, off - 0.14);
   });
-  cue("kinds", 11.5);
 }
 
 // MARK: 3. A picture by its words
@@ -486,7 +485,7 @@ const four = scene("paper");
 // MARK: 5. Four short ones
 
 const BIG = 2.05, SIDE = [965, 0];
-function short(look, ids, sections, t, start) {
+function short(look, sections, t) {
   const s = scene(look), p = panel("dark", sections, HINTS, s.cam);
   SIDE[1] = (1080 - p.tall * BIG) / 2;
   place(p, SIDE, BIG);
@@ -497,7 +496,7 @@ function short(look, ids, sections, t, start) {
   return s;
 }
 
-const five = short("orange", 0, [[WORDS.today, ["color", "green", "sky", "pink", "lunch", "link"]]], 31.25);
+const five = short("orange", [[WORDS.today, ["color", "green", "sky", "pink", "lunch", "link"]]], 31.25);
 {
   wipe(four, five, 31.25, { x: 1500, y: 1500 });
   const p = five.panel, ids = ["color", "green", "sky", "pink"], times = [32, 32.5, 33, 33.5];
@@ -516,7 +515,7 @@ const five = short("orange", 0, [[WORDS.today, ["color", "green", "sky", "pink",
   });
 }
 
-const six = short("orange", 0, [[WORDS.pinned, ["team"]], [WORDS.today, ["lunch", "iban", "link", "git"]]], 34);
+const six = short("orange", [[WORDS.pinned, ["team"]], [WORDS.today, ["lunch", "iban", "link", "git"]]], 34);
 {
   wipe(five, six, 34, { x: 300, y: 1500, r: -50 });
   loops(six, "#fff", 0.1);
@@ -542,7 +541,7 @@ const six = short("orange", 0, [[WORDS.pinned, ["team"]], [WORDS.today, ["lunch"
   cue("latch", 35.75, 0.8);
 }
 
-const seven = short("ink", 0, [[WORDS.today, ["key", "lunch", "link", "git", "milk"]]], 36.75);
+const seven = short("ink", [[WORDS.today, ["key", "lunch", "link", "git", "milk"]]], 36.75);
 {
   wipe(six, seven, 36.75, { x: 1500, y: 1500 });
   loops(seven, "#fff", 0.035);
@@ -563,7 +562,6 @@ const seven = short("ink", 0, [[WORDS.today, ["key", "lunch", "link", "git", "mi
   number(p, ["lunch", "link", "git", "milk"], 39.6);
   T.to(rest, { y: 0, duration: 0.3 }, 38.05);
   T.to(r, { opacity: 1, duration: 0.15 }, 38.2);
-  select(r, 38.2);
   cue("hide", 38.25);
   sayIn(b, 38.45, 0.04);
   const s = r.querySelector(".s"), left = { n: 10 };
@@ -575,7 +573,7 @@ const seven = short("ink", 0, [[WORDS.today, ["key", "lunch", "link", "git", "mi
   cue("vanish", 39.45);
 }
 
-const eight = short("paper", 0, [[WORDS.today, ["lunch", "ticket", "link", "git", "milk"]]], 40);
+const eight = short("paper", [[WORDS.today, ["lunch", "ticket", "link", "git", "milk"]]], 40);
 {
   wipe(seven, eight, 40, { x: 300, y: 1500, r: -50 });
   loops(eight, "#16181d", 0.035);

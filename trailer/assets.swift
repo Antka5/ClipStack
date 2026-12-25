@@ -17,8 +17,7 @@ let apps = ["notes": "/System/Applications/Notes.app", "safari": "/System/Crypte
     "contacts": "/System/Applications/Contacts.app"]
 for (name, path) in apps { save(NSWorkspace.shared.icon(forFile: path), 128, 128, "app-" + name) }
 save(NSWorkspace.shared.icon(for: .pdf), 128, 128, "app-pdf")
-let symbols = ["magnifyingglass", "calendar", "pause.circle", "gearshape", "key", "creditcard", "chevron.down",
-    "xmark.circle.fill", "wifi", "battery.100percent", "arrow.up", "switch.2", "return", "shift", "option", "command", "delete.left", "apple.logo"]
+let symbols = ["magnifyingglass", "calendar", "pause.circle", "gearshape", "key", "wifi", "switch.2", "apple.logo"]
 for name in symbols {
     let c = NSImage.SymbolConfiguration(pointSize: 44, weight: .regular)
     guard let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(c) else { print("no", name); continue }
