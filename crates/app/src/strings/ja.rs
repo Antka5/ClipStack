@@ -89,7 +89,7 @@ pub const STRINGS: Strings = Strings {
     edit_text: "テキストを編集",
     edit_note: "変更すると、テキストの書式は失われます。",
     save_text: "保存",
-    discard_question: "変更を破棄しますか？",
+    discard_question: "変更を破棄しますか?",
     discard: "破棄",
     keep_editing: "編集を続ける",
 
@@ -223,7 +223,7 @@ pub const STRINGS: Strings = Strings {
 
     uninstall_question: "Copylatchをアンインストールしますか?",
     uninstall_detail: "Copylatchはゴミ箱に移動し、ログイン時に開かなくなり、ペーストの許可も取り消されます。削除したものは元に戻せません。残したものは、Copylatchを再インストールするとまた使えます。",
-    delete_history: "履歴を削除（固定した項目も含む）",
+    delete_history: "履歴を削除(固定した項目も含む)",
     delete_settings: "設定を削除",
     uninstall_now: "アンインストール",
     uninstall_by_hand: "Copylatchは自分をゴミ箱に移動できません",
@@ -251,11 +251,11 @@ pub const STRINGS: Strings = Strings {
     update_not_installed: "アップデートをインストールできませんでした",
     cannot_look: "アップデートを確認できませんでした",
     check_connection: "インターネット接続を確認して、もう一度お試しください。",
-    bad_answer: "GitHubからの応答が正しくありません。",
+    bad_answer: "GitHubから予期しない応答がありました。あとでもう一度お試しください。",
     not_genuine: "ダウンロードしたファイルは正規のCopylatchアップデートではないため、削除しました。",
     cannot_replace: "macOSがCopylatchの置き換えを許可しませんでした。",
     old_version_kept: |folder| {
-        format!("Copylatchを元の場所に戻せませんでした。以前のバージョンは次のフォルダにあります：\n{folder}")
+        format!("Copylatchを元の場所に戻せませんでした。以前のバージョンは次のフォルダにあります:\n{folder}")
     },
 
     copy_not_saved: "最後のコピーを保存できませんでした",

@@ -44,7 +44,7 @@ pub const STRINGS: Strings = Strings {
     for_15_minutes: "15 Minuten lang",
     for_1_hour: "1 Stunde lang",
     until_tomorrow: "Bis morgen früh",
-    until_resumed: "Bis auf Weiteres",
+    until_resumed: "Bis ich fortsetze",
     paused_until: |time| format!("Pausiert bis {time}"),
     paused_until_tomorrow: "Pausiert bis morgen früh",
     paused_for_next_copy: "Die nächste Kopie wird nicht gesichert",
@@ -131,8 +131,8 @@ pub const STRINGS: Strings = Strings {
 
     language: "Sprache",
     automatic: "Automatisch (wie der Mac)",
-    shortcut: "Kurzbefehl",
-    shortcut_tip: "Klicke und drücke dann den neuen Kurzbefehl",
+    shortcut: "Tastaturkurzbefehl",
+    shortcut_tip: "Klicke und drücke dann den neuen Tastaturkurzbefehl",
     press_keys: "Tasten drücken\u{a0}…",
     needs_modifier: "Mit ⌘, ⌥ oder ⌃",
     shortcut_taken: "Dieser Tastaturkurzbefehl wird bereits verwendet. Wähle einen anderen.",
@@ -253,7 +253,7 @@ pub const STRINGS: Strings = Strings {
     update_not_installed: "Das Update wurde nicht installiert",
     cannot_look: "Copylatch konnte nicht nach Updates suchen",
     check_connection: "Prüfe deine Internetverbindung und versuche es erneut.",
-    bad_answer: "Die Antwort von GitHub ist ungültig.",
+    bad_answer: "GitHub hat nicht wie erwartet geantwortet. Versuche es später erneut.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
     old_version_kept: |folder| {

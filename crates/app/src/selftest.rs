@@ -3934,6 +3934,31 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     check!("with the year as well", count() == Some(1));
     app().close_panel();
     spin(mtm, 0.05);
+
+    // The second line: a narrow row cuts its end, so how many copies comes last.
+    let mut clip = app().store().clip(app().store().rows(&Query::default(), None).expect("rows")[0].id);
+    let clip = clip.as_mut().expect("the history").as_mut().expect("a clip");
+    clip.app_name = Some("Safari".into());
+    clip.source_url = Some("https://example.com/a".into());
+    clip.copies = 2;
+    let line = views::clip_subtitle(clip, clip.last_at);
+    check!(format!("when comes right after the app: {line}"), {
+        line == format!("Safari · {} · example.com · {}", tr().now, (tr().copied_times)(2))
+    });
+    // Noon in Greenwich, on 30 August, 30 December 2026 and 2 January 2027.
+    let [august, december, january] = [1_788_091_200_000, 1_798_632_000_000, 1_798_891_200_000];
+    let before = strings::language();
+    for l in Language::ALL {
+        strings::speak(Some(l));
+        let [same, last, full] =
+            [views::when(august, december), views::when(august, january), views::full_date(august)];
+        // Japanese may write 30/08/26.
+        let year = |s: &str| s.contains("26");
+        check!(format!("{} says the year only of other years: {same}, {last}, {full}", l.name()), {
+            same.contains("30") && !year(&same) && year(&last) && year(&full)
+        });
+    }
+    strings::speak(Some(before));
 }
 
 // MARK: Search field

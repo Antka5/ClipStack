@@ -42,7 +42,7 @@ pub const STRINGS: Strings = Strings {
     for_15_minutes: "Durante 15 minutos",
     for_1_hour: "Durante 1 hora",
     until_tomorrow: "Hasta mañana por la mañana",
-    until_resumed: "Hasta nuevo aviso",
+    until_resumed: "Hasta que lo reanude",
     paused_until: |time| format!("En pausa hasta las {time}"),
     paused_until_tomorrow: "En pausa hasta mañana por la mañana",
     paused_for_next_copy: "La próxima copia no se guardará",
@@ -251,7 +251,7 @@ pub const STRINGS: Strings = Strings {
     update_not_installed: "No se ha instalado la actualización",
     cannot_look: "Copylatch no ha podido buscar actualizaciones",
     check_connection: "Comprueba tu conexión a internet y vuelve a intentarlo.",
-    bad_answer: "La respuesta de GitHub no es válida.",
+    bad_answer: "GitHub no ha respondido como se esperaba. Inténtalo más tarde.",
     not_genuine: "El archivo descargado no es una actualización auténtica de Copylatch, así que se ha eliminado.",
     cannot_replace: "macOS no ha permitido que Copylatch se sustituya a sí mismo.",
     old_version_kept: |folder| {

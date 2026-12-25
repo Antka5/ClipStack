@@ -44,7 +44,7 @@ pub const STRINGS: Strings = Strings {
     for_15_minutes: "Pendant 15 minutes",
     for_1_hour: "Pendant 1 heure",
     until_tomorrow: "Jusqu’à demain matin",
-    until_resumed: "Jusqu’à nouvel ordre",
+    until_resumed: "Jusqu’à ce que je reprenne",
     paused_until: |time| format!("En pause jusqu’à {time}"),
     paused_until_tomorrow: "En pause jusqu’à demain matin",
     paused_for_next_copy: "La prochaine copie ne sera pas gardée",
@@ -235,7 +235,7 @@ pub const STRINGS: Strings = Strings {
     not_all_deleted: "Copylatch est dans la corbeille, mais toutes ses données n’ont pas été supprimées",
     left_detail: "Placez ce dossier dans la corbeille pour supprimer le reste.",
 
-    software_update: "Mise à jour",
+    software_update: "Mise à jour logicielle",
     new_version: "Une nouvelle version de Copylatch est disponible",
     version_ready: |new, now| format!("La version {new} est prête à être installée. Vous avez la {now}."),
     install: "Installer",
@@ -254,7 +254,7 @@ pub const STRINGS: Strings = Strings {
     update_not_installed: "La mise à jour n’a pas été installée",
     cannot_look: "Copylatch n’a pas pu rechercher les mises à jour",
     check_connection: "Vérifiez votre connexion à Internet, puis réessayez.",
-    bad_answer: "La réponse de GitHub n’est pas valide.",
+    bad_answer: "GitHub n’a pas répondu comme prévu. Réessayez plus tard.",
     not_genuine: "Le fichier téléchargé n’est pas une mise à jour authentique de Copylatch. Il a donc été supprimé.",
     cannot_replace: "macOS n’a pas autorisé Copylatch à se remplacer.",
     old_version_kept: |folder| {

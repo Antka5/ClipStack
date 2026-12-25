@@ -24,8 +24,8 @@ use objc2_app_kit::{
     NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
-    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSCalendar, NSCalendarUnit, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect,
+    NSInteger, NSLocale, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -641,6 +641,23 @@ fn format_date(at: i64, date: NSDateFormatterStyle, time: NSDateFormatterStyle) 
     f.stringFromDate(&d).to_string()
 }
 
+/// The day alone, without the year if it is the one of `now`. macOS puts day and month
+/// in the order of the language and the region.
+fn format_day(at: i64, now: i64) -> String {
+    let [day, today] = [at, now].map(|t| NSDate::dateWithTimeIntervalSince1970(t as f64 / 1000.0));
+    let same_year =
+        NSCalendar::currentCalendar().isDate_equalToDate_toUnitGranularity(&day, &today, NSCalendarUnit::Year);
+    if !same_year {
+        return format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle);
+    }
+    let f = NSDateFormatter::new();
+    if let Some(locale) = strings::other_locale() {
+        f.setLocale(Some(&locale));
+    }
+    f.setLocalizedDateFormatFromTemplate(ns_string!("dMMM"));
+    f.stringFromDate(&day).to_string()
+}
+
 /// Short and relative, for the list.
 pub fn when(at: i64, now: i64) -> String {
     let minutes = (now - at) / 60_000;
@@ -651,7 +668,7 @@ pub fn when(at: i64, now: i64) -> String {
     } else if at >= system::day_start(now, 1) {
         time(at)
     } else {
-        format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::NoStyle)
+        format_day(at, now)
     }
 }
 
@@ -702,9 +719,12 @@ pub fn own_title(c: &Clip) -> String {
     }
 }
 
+/// The line under the title. A narrow row cuts its end, so what helps least to
+/// recognize a copy comes last.
 pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(c.app_name.clone());
+    parts.push(when(c.last_at, now));
     // For a link the site is already in the title.
     if c.kind != Kind::Link {
         parts.extend(c.source_url.as_deref().and_then(text::host).map(String::from));
@@ -712,7 +732,6 @@ pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     if c.copies > 1 {
         parts.push((tr().copied_times)(c.copies));
     }
-    parts.push(when(c.last_at, now));
     parts.join(" · ")
 }
 
