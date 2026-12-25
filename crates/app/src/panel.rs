@@ -1189,8 +1189,14 @@ impl Panel {
             let left: Vec<i64> = chosen.iter().copied().filter(|id| clips.contains(id)).collect();
             // With all of several gone, nothing is selected.
             if !left.is_empty() || chosen.len() > 1 {
-                self.move_rows(before, why, None, &[]);
+                // One alone is as good as selected, and has to be seen too.
+                let one = if let [id] = left[..] { Some(id) } else { None };
+                let row = one.and_then(|id| self.row_of(id));
+                self.move_rows(before, why, one, row.as_slice());
                 self.set_chosen(left);
+                if let Some(row) = row.filter(|_| why == Change::Done) {
+                    self.bring_in_sight(row);
+                }
                 return self.schedule_preview(0.0);
             }
         }
@@ -1279,6 +1285,7 @@ impl Panel {
         let in_sight = |places: &[f64], row: usize| {
             places[if row == 1 { 0 } else { row }] >= top - 0.5 && places[row + 1] <= top + high + 0.5
         };
+        let in_part = |places: &[f64], row: usize| places[row + 1] > top && places[row] < top + high;
         let most = (are[after.len()] - high).max(0.0);
 
         let (mut seconds, mut scroll_to, mut mover) = (self.takes(views::MOVE), None, selected);
@@ -1291,8 +1298,10 @@ impl Panel {
             if aiming || top > 0.5 || selected.is_some_and(leaves) {
                 let first = before.iter().enumerate().filter(|(row, _)| in_sight(&were, *row));
                 let others = first.filter_map(|(_, e)| e.clip());
-                let ids = v.pointed.get().into_iter().chain(selected).chain(others).filter(|i| *i != id);
-                let still = ids.filter_map(rows).find(|(b, _)| in_sight(&were, *b));
+                let others = selected.into_iter().chain(others).filter(|i| *i != id).filter_map(rows);
+                // The one under the mouse comes first, also when the edge of the list cuts it.
+                let aimed = v.pointed.get().filter(|i| *i != id).and_then(rows).filter(|(b, _)| in_part(&were, *b));
+                let still = aimed.or_else(|| others.into_iter().find(|(b, _)| in_sight(&were, *b)));
                 let to = still.map(|(b, a)| top + are[a] - were[b]);
                 // With few clips there is nowhere to scroll, and all of them move.
                 scroll_to = to.filter(|to| top > 0.5 || *to <= most + 0.5).map(|to| to.clamp(0.0, most));
@@ -1303,9 +1312,15 @@ impl Panel {
             }
         }
         let steps = steps(&before, &after, mover);
-        let from = steps.as_ref().and_then(|s| s.moved.and(mover)).and_then(|id| row_in(&before, id));
-        let out_of_sight = from.is_some_and(|row| !in_sight(&were, row))
-            || wanted.iter().any(|row| why == Change::Done && !in_sight(&are, *row as usize));
+        // It may not be the selected one: of several, only one may have moved.
+        let flies = steps.as_ref().and_then(|s| {
+            let (from, to) = s.moved?;
+            let from = (0..before.len()).filter(|row| !s.gone.contains(row)).nth(from)?;
+            let to = (0..after.len()).filter(|row| !s.new.contains(row)).nth(to)?;
+            Some(in_sight(&were, from) && in_sight(&are, to))
+        });
+        let out_of_sight =
+            flies == Some(false) || wanted.iter().any(|row| why == Change::Done && !in_sight(&are, *row as usize));
         if scroll_to.is_some() || top > most + 0.5 || out_of_sight {
             seconds = 0.0;
         }
@@ -1863,7 +1878,12 @@ impl Panel {
 
     /// The same, with the title above it when it is the first clip.
     fn show_row(&self, row: NSInteger) {
-        self.select(row);
+        self.mark(row);
+        self.bring_in_sight(row);
+    }
+
+    fn bring_in_sight(&self, row: NSInteger) {
+        self.ivars().table.scrollRowToVisible(row);
         if row == 1 {
             self.ivars().table.scrollRowToVisible(0);
         }
@@ -2070,6 +2090,10 @@ impl Panel {
         frame.removeFromSuperview();
         self.ignore_mouse();
         self.reload();
+        // What arrived meanwhile comes only now, and may have pushed it away.
+        if let Some(row) = self.selected().and_then(|id| self.row_of(id)) {
+            self.ivars().table.scrollRowToVisible(row);
+        }
         true
     }
 

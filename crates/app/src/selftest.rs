@@ -37,7 +37,7 @@ use copylatch_core::{
     Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
     Version, settings::modifier, uti,
 };
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{
     AnyThread, ClassType, DefinedClass, DowncastTarget, MainThreadMarker, MainThreadOnly, Message, available,
@@ -5381,6 +5381,65 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("one from out of sight comes like a new one", glides() && all_right() && top() == 0.0);
     check!("with its row up to date", ends());
 
+    // A pinned clip on show stays at the top whatever arrives, and the pointer is on one that
+    // is cut by the bottom of the list.
+    start(30);
+    down();
+    pin();
+    ends();
+    let high = scroll()[0].contentView().bounds().size.height;
+    let cut = (0..30).find(|r| list().rectOfRow(*r).max().y > high + 0.5).expect("a row that is cut");
+    app().with_panel(|p| p.point_at_row(cut));
+    let aimed = selected().expect("a clip");
+    let was = place(&aimed);
+    text("in mezzo");
+    let under = list().rowAtPoint(NSPoint::new(60.0, was.unwrap_or_default() + 4.0 + top()));
+    check!("a clip under the mouse that is only partly on show stays there", {
+        was.is_some_and(|y| y < high) && place(&aimed) == was && list().selectedRow() == under && all_right()
+    });
+
+    // Something arrives while the last clip on show gets a name.
+    start(30);
+    let last = (0..30).take_while(|r| list().rectOfRow(*r).max().y <= high + 0.5).count() as isize - 1;
+    (0..last).for_each(|_| now(125, "\u{F701}", none, false));
+    let named = app().with_panel(|p| p.selected()).flatten().expect("a clip");
+    let in_sight = || {
+        let place = list().rectOfRow(list().selectedRow());
+        place.origin.y >= top() - 0.5 && place.max().y <= top() + high + 0.5
+    };
+    now(15, "r", command, false);
+    text("intanto");
+    text("e ancora");
+    write("Mio");
+    press(mtm, 36, "\r", none);
+    check!("a clip that has just got a name is on show", {
+        app().with_panel(|p| p.selected()).flatten() == Some(named) && in_sight() && is_selected("Mio")
+    });
+
+    // Chosen with a click, one alone or with one that is pinned already.
+    start(30);
+    (0..25).for_each(|_| now(125, "\u{F701}", none, false));
+    let row = list().selectedRow();
+    press(mtm, 53, "\u{1b}", none);
+    app().open_panel(false);
+    scroll_to(list().rectOfRow(row).origin.y - 200.0);
+    app().with_panel(|p| p.click(row, command));
+    pin();
+    check!("one clip chosen with a click does not fly out of sight", {
+        !glides() && titles("")[0] == "nota 25" && in_sight() && app().with_panel(|p| p.chosen().len()) == Some(1)
+    });
+    let badges = || {
+        let texts: Vec<_> = find::<NSTextField>(&list()).iter().map(|f| f.stringValue().to_string()).collect();
+        texts.iter().filter(|t| *t == "1").count()
+    };
+    check!("and keeps its number", wait(mtm, &|| badges() == 1));
+    press(mtm, 53, "\u{1b}", none);
+    app().with_panel(|p| p.click(1, command));
+    scroll_to(list().rectOfRow(row).origin.y - 200.0);
+    app().with_panel(|p| p.click(row, command));
+    pin();
+    check!("nor does one of two, when the other is pinned already", !glides() && titles("")[1] == "nota 23");
+
     // Few clips: the list has nowhere to scroll.
     start(3);
     app().with_panel(|p| p.point_at_row(2));
@@ -5420,12 +5479,19 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     });
     check!("the next ones are there at once", changed && opacity() == Some(1.0));
     app().close_panel();
-    app().open_panel(false);
-    now(125, "\u{F701}", none, false);
-    until_there();
-    app().close_panel();
-    spin(mtm, 0.2);
-    check!("closing in the middle of the fade leaves nothing", window().is_none());
+    // Whatever these calls leave to be freed later has to go too, before looking.
+    let (halfway, left) = autoreleasepool(|_| {
+        app().open_panel(false);
+        now(125, "\u{F701}", none, false);
+        until_there();
+        let w = window().expect("the preview");
+        let halfway = w.alphaValue() < 1.0;
+        app().close_panel();
+        (halfway, Weak::from_retained(&w))
+    });
+    check!("closing in the middle of the fade leaves nothing", {
+        halfway && wait(mtm, &|| autoreleasepool(|_| left.load().is_none()))
+    });
 
     // Reduce Motion.
     reduce_motion(true);
