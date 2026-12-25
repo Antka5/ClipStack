@@ -54,6 +54,17 @@ pub struct Place {
     bundle: PathBuf,
     /// What macOS calls the designated requirement: who must have signed it.
     requirement: String,
+    /// The very app that was there when the update was looked for.
+    installed: Option<Identity>,
+}
+
+/// Its disk and its number there. Whatever takes its place has another one.
+type Identity = (u64, u64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    // A link is what would be moved, and not what it leads to.
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// The version that was installed, in the folder of the download, when the disk cannot swap
@@ -152,6 +163,9 @@ pub struct Updates {
     /// How many times something was left behind to open the new version.
     #[cfg(feature = "self-test")]
     pub left_behind: Cell<u32>,
+    /// The folders that quitting has left to be deleted.
+    #[cfg(feature = "self-test")]
+    pub to_delete: RefCell<Vec<PathBuf>>,
 }
 
 pub fn current() -> Version {
@@ -180,6 +194,8 @@ impl Updates {
             told: RefCell::default(),
             #[cfg(feature = "self-test")]
             left_behind: Cell::default(),
+            #[cfg(feature = "self-test")]
+            to_delete: RefCell::default(),
         }
     }
 
@@ -211,7 +227,9 @@ impl Updates {
         }
         let send = self.events.0.clone();
         std::thread::spawn(move || {
-            let found = latest().map(|r| (r, Place::current()));
+            // First, or it could be a version even newer than the one that is found.
+            let place = Place::current();
+            let found = latest().map(|r| (r, place));
             let _ = send.send(Event::Checked(found));
             system::on_main(events_ready);
         });
@@ -330,6 +348,10 @@ impl Updates {
             };
             let done = install(&release, &place, &underway, &begin);
             tell(Event::Installed(underway.clone(), done));
+            // Only now, or who is quitting would not know that there is a folder to delete.
+            underway.settled();
+            #[cfg(feature = "self-test")]
+            crate::selftest::pause_update();
         });
         let mut workers = self.workers.borrow_mut();
         workers.retain(|(_, w)| !w.is_finished());
@@ -350,9 +372,10 @@ impl Updates {
         }
         // Replaced just now: the user is quitting, so only the old version has to go.
         while let Ok(event) = self.events.1.try_recv() {
-            if let Event::Installed(_, Ok(old)) = event
-                && app().live()
-            {
+            let Event::Installed(_, Ok(old)) = event else { continue };
+            #[cfg(feature = "self-test")]
+            self.to_delete.borrow_mut().push(old.clone());
+            if app().live() {
                 system::after_quitting(std::process::id(), "rm -rf \"$2\"", &[old.as_os_str()]);
             }
         }
@@ -502,15 +525,16 @@ impl Place {
         if !movable(bundle) {
             return None;
         }
+        let installed = identity(bundle);
         let shown = run("/usr/bin/codesign", ["-d".as_ref(), "-r-".as_ref(), bundle.as_os_str()]).ok()?;
         let shown = String::from_utf8(shown).ok()?;
         let requirement = shown.lines().find_map(|l| l.split_once("designated => "))?.1.trim().to_string();
-        requirement.contains("certificate").then(|| Place { bundle: bundle.into(), requirement })
+        requirement.contains("certificate").then(|| Place { bundle: bundle.into(), requirement, installed })
     }
 
     #[cfg(feature = "self-test")]
     pub fn trusting(bundle: &Path, requirement: &str) -> Place {
-        Place { bundle: bundle.into(), requirement: requirement.into() }
+        Place { bundle: bundle.into(), requirement: requirement.into(), installed: identity(bundle) }
     }
 }
 
@@ -541,10 +565,8 @@ fn install(release: &Release, place: &Place, underway: &Underway, begin: &dyn Fn
     let what = ["--max-filesize", "200000000", "--output", &zip_name, &release.url];
     let done = curl(&[&limits[..], &what].concat(), underway)
         .and_then(|_| replace(&zip, &work, release.version, place, begin));
-    underway.settled();
-    #[cfg(feature = "self-test")]
-    crate::selftest::pause_update();
     if done.is_err() {
+        underway.settled();
         clean_up(&work);
     }
     done.map(|()| work)
@@ -589,6 +611,12 @@ pub fn replace(
     if !std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_dir()) {
         return Err(fake("no app inside".into()));
     }
+    let refused = |e: std::io::Error| {
+        let why = tr().cannot_replace;
+        format!("{why} ({e})")
+    };
+    // It can take a while, so before the checks: what they look at is what goes in place.
+    settle(&unpacked).map_err(refused)?;
     let requirement = format!("-R={}", place.requirement);
     let args = ["--verify", "--strict", "--all-architectures", &requirement].map(OsStr::new);
     run("/usr/bin/codesign", args.into_iter().chain([new.as_os_str()])).map_err(fake)?;
@@ -600,28 +628,70 @@ pub fn replace(
         return Err(fake("wrong version".into()));
     }
 
-    let refused = |e: std::io::Error| {
-        let why = tr().cannot_replace;
-        format!("{why} ({e})")
-    };
-    // While it can still be cancelled: a slow disk takes a while.
-    settle(&unpacked).map_err(refused)?;
     #[cfg(feature = "self-test")]
     crate::selftest::pause_update();
     if !begin() {
         return Err("cancelled".into());
     }
-    match swap(&new, &place.bundle) {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) => {
-            move_in(&new, &place.bundle, work, &refused)?;
+    put_in_place(&new, work, place, &refused)?;
+    // Before anybody deletes the old version. An error only goes to the log: the new one is
+    // in its place, and an old one kept for that would stay in a hidden folder for good.
+    for folder in [&unpacked, work].into_iter().chain(place.bundle.parent()) {
+        if let Err(e) = flush(folder) {
+            eprintln!("copylatch: cannot wait for the disk: {e}");
         }
-        done => done.map_err(refused)?,
-    }
-    // Before anybody deletes the old version. The new one is in place whatever this says.
-    if let Err(e) = place.bundle.parent().map_or(Ok(()), flush) {
-        eprintln!("copylatch: cannot wait for the disk: {e}");
     }
     Ok(())
+}
+
+/// Another copy of Copylatch may be updating too, or the user may have put another version
+/// there. That one stays, so the app is looked at before, and again once it is out of its
+/// place, where nobody can change it any more.
+fn put_in_place(
+    new: &Path,
+    work: &Path,
+    place: &Place,
+    refused: &dyn Fn(std::io::Error) -> String,
+) -> Result<(), String> {
+    let installed = &place.bundle;
+    let same = |path: &Path| place.installed.is_some() && identity(path) == place.installed;
+    let changed = || refused(std::io::Error::other("the app has changed in the meantime"));
+    if !same(installed) {
+        return Err(changed());
+    }
+    #[cfg(feature = "self-test")]
+    crate::selftest::meanwhile();
+    match swap(new, installed) {
+        Ok(()) if same(new) => Ok(()),
+        Ok(()) => match swap(new, installed) {
+            Ok(()) => Err(changed()),
+            Err(e) => {
+                // There is a whole app in place, but the other one must not be deleted.
+                let _ = std::fs::rename(new, work.join(OLD));
+                Err(not_back(&e, work))
+            }
+        },
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) => {
+            // For a moment there is no app in its place.
+            let old = work.join(OLD);
+            std::fs::rename(installed, &old).map_err(refused)?;
+            #[cfg(feature = "self-test")]
+            crate::selftest::pause_update();
+            let done = if same(&old) { std::fs::rename(new, installed).map_err(refused) } else { Err(changed()) };
+            done.map_err(|why| match std::fs::rename(&old, installed) {
+                Ok(()) => why,
+                Err(e) => not_back(&e, work),
+            })
+        }
+        Err(e) => Err(refused(e)),
+    }
+}
+
+/// The app that was installed is still in the folder of the download.
+fn not_back(e: &std::io::Error, work: &Path) -> String {
+    // The app may be quitting, with no window left to say it.
+    eprintln!("copylatch: cannot put the old version back: {e}. It is in {}", work.display());
+    (tr().old_version_kept)(&work.to_string_lossy())
 }
 
 /// Each takes the place of the other in one step. Whatever happens, also a power cut, one of
@@ -641,27 +711,6 @@ fn swap(new: &Path, installed: &Path) -> std::io::Result<()> {
     }
 }
 
-/// For the disks that cannot swap. For a moment there is no app in its place.
-fn move_in(
-    new: &Path,
-    installed: &Path,
-    work: &Path,
-    refused: &dyn Fn(std::io::Error) -> String,
-) -> Result<(), String> {
-    let old = work.join(OLD);
-    std::fs::rename(installed, &old).map_err(refused)?;
-    #[cfg(feature = "self-test")]
-    crate::selftest::pause_update();
-    std::fs::rename(new, installed).map_err(|e| {
-        if let Err(e) = std::fs::rename(&old, installed) {
-            // The app may be quitting, with no window left to say it.
-            eprintln!("copylatch: cannot put the old version back: {e}. It is in {}", work.display());
-            return (tr().old_version_kept)(&work.to_string_lossy());
-        }
-        refused(e)
-    })
-}
-
 /// Waits until a folder and all that is in it are on the disk, and not only in memory:
 /// after a power cut the new version would be in its place, but with empty files.
 fn settle(folder: &Path) -> std::io::Result<()> {
@@ -677,17 +726,24 @@ fn settle(folder: &Path) -> std::io::Result<()> {
     flush(folder)
 }
 
-/// `sync_all` also empties the memory of the disk itself. Not all of them can be asked to.
+/// `sync_all` also empties the memory of the disk itself. A few disks, as some on the
+/// network, cannot be asked to. Any other error is a real one.
 fn flush(path: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let file = std::fs::File::open(path)?;
-    file.sync_all().or_else(|_| {
-        // SAFETY: the descriptor of an open file.
-        match unsafe { libc::fsync(file.as_raw_fd()) } {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
+    let done = file.sync_all();
+    #[cfg(feature = "self-test")]
+    let done = crate::selftest::flushing(path).map_or(done, |e| Err(std::io::Error::from_raw_os_error(e)));
+    match done {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL)) => {
+            // SAFETY: the descriptor of an open file.
+            match unsafe { libc::fsync(file.as_raw_fd()) } {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
         }
-    })
+        done => done,
+    }
 }
 
 /// The error is for the user. What `curl` printed, always in English, goes to the log.
