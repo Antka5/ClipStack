@@ -2257,7 +2257,7 @@ impl App {
         let what = several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len());
         // Under the folded title a clip seems to be lost, and another one is selected. A key
         // that was hidden is on the disk by now, and to unpin it would not take that back.
-        let undoes = !gone.is_empty() && !hidden;
+        let undoes = !pinned && !gone.is_empty() && !hidden;
         if undoes {
             v.undo.borrow_mut().push(Undo::Pinned(gone));
             self.with_panel(Panel::settle_text);
