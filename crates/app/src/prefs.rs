@@ -295,6 +295,7 @@ impl Recorder {
         app().set_hotkey_enabled(true);
         self.describe();
         self.paint();
+        app().shortcut_changed();
     }
 
     fn record(&self, event: &NSEvent) -> bool {
@@ -336,6 +337,8 @@ pub struct Ivars {
     window: Retained<NSWindow>,
     ignored: Retained<NSTableView>,
     usage: Retained<NSTextField>,
+    /// Under the shortcut, for as long as another app has it.
+    taken: Retained<NSTextField>,
     places: OnceCell<Retained<NSPopUpButton>>,
     /// Where the panel was left, to go back to it after trying the other places.
     spot: Cell<Option<(u32, u32)>>,
@@ -393,7 +396,10 @@ define_class!(
 
         /// Back from System Settings: the permission may have changed.
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self, _: &NSNotification) { self.refresh() }
+        fn became_key(&self, _: &NSNotification) {
+            self.refresh();
+            app().say_settings_soon();
+        }
     }
 
     unsafe impl NSTableViewDataSource for Prefs {
@@ -489,6 +495,7 @@ impl Prefs {
             sample_height,
             ignored: NSTableView::new(mtm),
             usage: NSTextField::labelWithString(ns_string!(""), mtm),
+            taken: NSTextField::wrappingLabelWithString(ns_string!(""), mtm),
             places: OnceCell::new(),
             spot: Cell::default(),
             reset: OnceCell::new(),
@@ -512,13 +519,15 @@ impl Prefs {
         crate::app::present(&self.ivars().window, true);
     }
 
-    /// Chooses the page about the app, the last one. The settings do not open there the
-    /// next time: whoever asked for it was not looking for them.
-    pub fn turn_to_about(&self) {
+    /// Chooses a page by its name, wherever it is among the others. The settings do not
+    /// open there the next time: whoever asked for it was not looking for them.
+    pub fn turn_to(&self, page: &str) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
-        let page = app().settings_page().get();
-        tabs.setSelectedTabViewItemIndex(tabs.tabViewItems().len() as NSInteger - 1);
-        app().settings_page().set(page);
+        let name = NSString::from_str(page);
+        let Some(index) = tabs.tabViewItems().iter().position(|t| t.label() == name) else { return };
+        let last = app().settings_page().get();
+        tabs.setSelectedTabViewItemIndex(index as NSInteger);
+        app().settings_page().set(last);
     }
 
     /// Before the window closes. The title follows the pages, and would keep them.
@@ -568,7 +577,7 @@ impl Prefs {
             sounds.setEnabled(s.sound);
         }
         self.show_sample();
-        self.fit(0);
+        self.show_refusal();
         self.fit(1);
         *v.apps.borrow_mut() = s.ignored_apps;
         v.ignored.reloadData();
@@ -582,7 +591,22 @@ impl Prefs {
         }
     }
 
-    /// Some pages change height: the first one when it has a permission to
+    /// Whether somebody is changing something here.
+    pub fn is_in_use(&self) -> bool {
+        #[cfg(feature = "self-test")]
+        if crate::selftest::settings_in_use() {
+            return true;
+        }
+        self.ivars().window.isKeyWindow()
+    }
+
+    /// Whether another app has the shortcut.
+    pub fn show_refusal(&self) {
+        self.ivars().taken.setHidden(!app().shortcut_refused());
+        self.fit(0);
+    }
+
+    /// Some pages change height: the first one when it has something to
     /// explain, the second one with the lines of its sample.
     fn fit(&self, page: usize) {
         let Some(tabs) = self.ivars()._tabs.get() else { return };
@@ -706,6 +730,10 @@ impl Prefs {
         let language = self.popup(Field::Language, &names, strings::choice().map_or(0, |l| l as usize + 1));
         let recorder = Recorder::new(mtm);
         let v = self.ivars();
+        v.taken.setStringValue(&NSString::from_str(tr().shortcut_taken));
+        style_note(&v.taken);
+        v.taken.setHidden(true);
+        let shortcut = self.column(&[&recorder, &v.taken]);
         let places = self.popup(
             Field::Position,
             &[tr().at_pointer.into(), tr().under_icon.into(), tr().in_the_middle.into()],
@@ -746,7 +774,7 @@ impl Prefs {
         file.addArrangedSubview(&self.button(tr().export, sel!(exportSettings:)));
         file.addArrangedSubview(&self.button(tr().import, sel!(importSettings:)));
         let page = self.page(&[
-            &[(tr().shortcut, &recorder), (tr().open, &position)],
+            &[(tr().shortcut, &shortcut), (tr().open, &position)],
             &[(tr().on_selection, &pasting), (tr().on_copy, &flash), ("", &sounding), ("", &notify)],
             &[(tr().startup, &login), (tr().language, &language), (tr().settings_file, &file)],
         ]);

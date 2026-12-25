@@ -125,7 +125,7 @@ pub const STRINGS: Strings = Strings {
     shortcut_tip: "Haz clic y pulsa el nuevo atajo",
     press_keys: "Pulsa las teclas…",
     needs_modifier: "Añade ⌘, ⌥ o ⌃",
-    shortcut_taken: "Este atajo ya está en uso",
+    shortcut_taken: "Este atajo ya está en uso. Elige otro.",
     open: "Abrir el panel",
     at_pointer: "Junto al puntero",
     under_icon: "Bajo el icono de la barra de menús",
@@ -231,6 +231,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Sal de Copylatch y muévelo a la papelera desde el Finder. El historial y los ajustes están en una carpeta aparte: muévela también a la papelera si no quieres conservarlos.",
     show_folder: "Mostrar carpeta",
     not_all_deleted: "Copylatch está en la papelera, pero no se han eliminado todos sus datos",
+    left_detail: "Mueve esta carpeta a la papelera para eliminar el resto.",
 
     software_update: "Actualización de software",
     new_version: "Hay una nueva versión de Copylatch",
@@ -257,4 +258,16 @@ pub const STRINGS: Strings = Strings {
     old_version_kept: |folder| {
         format!("No se ha podido devolver Copylatch a su sitio. La versión que tenías está en esta carpeta:\n{folder}")
     },
+
+    copy_not_saved: "No se ha guardado la última copia",
+    copy_too_large: |size| format!("Última copia no guardada: más de {size}"),
+    not_erased: "Un elemento eliminado sigue en el disco",
+    settings_not_saved: "No se han guardado los ajustes",
+    settings_not_saved_detail: "Funcionan hasta que salgas de Copylatch, que seguirá intentando guardarlos. Comprueba que el disco no esté lleno.",
+    not_cleared: "No se ha borrado todo el historial",
+    copy_refused: "macOS no ha aceptado esta copia",
+    text_not_saved: "No se ha guardado el texto",
+    history_damaged: "El historial estaba dañado",
+    history_damaged_detail: "Copylatch ha empezado uno nuevo. El archivo anterior sigue en su carpeta.",
+    cannot_open_detail: "Copylatch tiene que cerrarse. Comprueba que el disco no esté lleno y vuelve a abrirlo.",
 };

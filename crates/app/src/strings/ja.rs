@@ -125,7 +125,7 @@ pub const STRINGS: Strings = Strings {
     shortcut_tip: "クリックしてから、新しいショートカットを押してください",
     press_keys: "キーを押してください…",
     needs_modifier: "⌘、⌥、⌃を加えてください",
-    shortcut_taken: "このショートカットはすでに使われています",
+    shortcut_taken: "このショートカットはすでに使われています。別のものを選んでください。",
     open: "開く場所",
     at_pointer: "マウスポインタの位置",
     under_icon: "メニューバーのアイコンの下",
@@ -231,6 +231,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Copylatchを終了し、Finderでゴミ箱に移動してください。履歴と設定は別のフォルダにあります。残す必要がなければ、そのフォルダもゴミ箱に移動してください。",
     show_folder: "フォルダを表示",
     not_all_deleted: "Copylatchはゴミ箱に移動しましたが、一部のデータを削除できませんでした",
+    left_detail: "残りを削除するには、このフォルダをゴミ箱に移動してください。",
 
     software_update: "ソフトウェアアップデート",
     new_version: "Copylatchの新しいバージョンがあります",
@@ -257,4 +258,16 @@ pub const STRINGS: Strings = Strings {
     old_version_kept: |folder| {
         format!("Copylatchを元の場所に戻せませんでした。以前のバージョンは次のフォルダにあります：\n{folder}")
     },
+
+    copy_not_saved: "最後のコピーを保存できませんでした",
+    copy_too_large: |size| format!("最後のコピーは{size}を超えるため未保存です"),
+    not_erased: "削除した項目がまだディスクにあります",
+    settings_not_saved: "設定を保存できませんでした",
+    settings_not_saved_detail: "Copylatchを終了するまでは有効です。Copylatchは保存を再試行します。ディスクに空き領域があることを確認してください。",
+    not_cleared: "履歴の一部を消去できませんでした",
+    copy_refused: "macOSがこのコピーを受け付けませんでした",
+    text_not_saved: "テキストを保存できませんでした",
+    history_damaged: "履歴が破損していました",
+    history_damaged_detail: "Copylatchは新しい履歴を開始しました。古いファイルは元のフォルダに残っています。",
+    cannot_open_detail: "Copylatchを終了します。ディスクに空き領域があることを確認してから、もう一度開いてください。",
 };

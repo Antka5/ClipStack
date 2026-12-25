@@ -6,6 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
+use crate::trouble::Trouble;
 use crate::views::{
     self, ClipCell, ClipRow, FilterButton, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes, rect,
 };
@@ -17,9 +18,9 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBeep, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
+    NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSDragOperation,
+    NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFocusRingType,
+    NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
     NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
     NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
     NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
@@ -432,11 +433,19 @@ struct Naming {
 /// in another place. No other app knows this type.
 pub const PLACE_ONLY: &str = "io.github.antka5.clipstack.place";
 
+/// Seconds that the footer says what could not be done.
+fn passing() -> f64 {
+    #[cfg(feature = "self-test")]
+    return crate::selftest::passing();
+    #[cfg(not(feature = "self-test"))]
+    4.0
+}
+
 /// Something that has just happened, said in the footer in place of the keys.
 struct Notice {
     text: String,
-    /// The title of its button and what that does, if anything can be done about it.
-    button: Option<(&'static str, Sel)>,
+    /// The title of its button and what that does.
+    button: (&'static str, Sel),
 }
 
 /// Something that can be dragged into another app.
@@ -448,9 +457,13 @@ pub struct Ivars {
     table: Retained<HoverTable>,
     search: Retained<SearchField>,
     empty: Retained<NSTextField>,
+    /// The history could be read the last time.
+    readable: Cell<bool>,
     hint: Retained<NSTextField>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
+    /// Something that could not be done, over the notice for a few seconds.
+    brief: RefCell<Option<String>>,
     notice_button: OnceCell<Retained<NSButton>>,
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
@@ -664,7 +677,7 @@ define_class!(
                     return self.choose(|ids| app().use_clips(ids, false, true));
                 }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
-                app().use_clip(id, plain, true);
+                self.use_one(id, plain);
             }
         }
 
@@ -755,8 +768,15 @@ define_class!(
         #[unsafe(method(copyClip:))]
         fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
 
+        #[unsafe(method(copyPlain:))]
+        fn copy_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, false)) }
+
         #[unsafe(method(copyImageText:))]
-        fn copy_image_text(&self, _: Option<&AnyObject>) { self.act(|id| app().copy_image_text(id)) }
+        fn copy_image_text(&self, _: Option<&AnyObject>) {
+            self.act(|id| {
+                self.try_with(&[id], |_| app().copy_image_text(id));
+            });
+        }
 
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.pin() }
@@ -793,6 +813,9 @@ define_class!(
             });
         }
 
+        #[unsafe(method(endPassing:))]
+        fn end_passing_action(&self, _: Option<&AnyObject>) { self.end_passing() }
+
         #[unsafe(method(undoLast:))]
         fn undo_last(&self, _: Option<&AnyObject>) { self.take_back() }
     }
@@ -813,7 +836,7 @@ fn is_about_search(news: &NSNotification) -> bool {
 /// The most useful keys and what they do.
 fn keys() -> String {
     let t = tr();
-    let choose = if app().settings().paste_directly { t.key_paste } else { t.key_copy };
+    let choose = if app().pastes() { t.key_paste } else { t.key_copy };
     format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
 }
 
@@ -866,8 +889,10 @@ impl Panel {
             table: HoverTable::new(mtm),
             search: SearchField::new(mtm, &sizes),
             empty: views::label(mtm, "", 13.0, &soft),
+            readable: Cell::new(true),
             hint: views::label(mtm, "", 11.0, &soft),
             notice: RefCell::default(),
+            brief: RefCell::default(),
             notice_button: OnceCell::new(),
             pause: OnceCell::new(),
             reset: OnceCell::new(),
@@ -1078,14 +1103,16 @@ impl Panel {
         let t = tr();
         let left = (t.still_to_paste)(100);
         let texts = [&keys(), t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
-        let footer = texts.map(|s| {
+        let troubles = Trouble::ALL.map(Trouble::text);
+        let texts = texts.into_iter().map(|s| s as &str).chain(troubles.iter().map(String::as_str));
+        let footer = texts.chain([t.copy_refused]).map(|s| {
             v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
+        let undo = self.show_notice(t.did_delete, (t.undo, sel!(undoLast:)));
         self.end_notice();
-        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
+        let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.section(true) + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
@@ -1280,10 +1307,13 @@ impl Panel {
             v.emptied.set(Some(v.emptied.get().map_or(now, |last| last.max(now))));
         }
         let query = Query::parse_dated(&typed, typed.contains([':', '：']) && views::month_first());
+        let mut readable = true;
         let mut rows = app().store().rows(&query, FILTERS[v.filter.get()]).unwrap_or_else(|e| {
             eprintln!("copylatch: cannot read the history: {e}");
+            readable = false;
             Vec::new()
         });
+        v.readable.set(readable);
         let deleted = app().deleted();
         rows.retain(|r| !deleted.contains(&r.id));
         *v.entries.borrow_mut() = sections(&rows, system::now());
@@ -1358,6 +1388,8 @@ impl Panel {
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
         let text = match (none, searching) {
             (false, _) => "",
+            // Not the same as an empty one, which would seem to have lost everything.
+            _ if !v.readable.get() => tr().cannot_open_history,
             (true, true) => tr().no_results,
             (true, false) => tr().nothing_yet,
         };
@@ -1370,8 +1402,11 @@ impl Panel {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
-        let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
-        let hint = notice.or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
+        let brief = v.brief.borrow().clone();
+        let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
+        // What is broken comes before what is only going on.
+        let fault = || app().troubles().fault().map(Trouble::text);
+        let hint = notice.or_else(fault).or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
         v.hint.setStringValue(&NSString::from_str(&hint));
         let width = self.lay_notice();
         if let Some(b) = v.pause.get() {
@@ -1387,13 +1422,44 @@ impl Panel {
 
     /// Says something in the footer until the user does something else or the panel closes.
     /// `button` is a title and an action of this class. Gives the width it would like.
-    pub fn show_notice(&self, text: &str, button: Option<(&'static str, Sel)>) -> f64 {
+    pub fn show_notice(&self, text: &str, button: (&'static str, Sel)) -> f64 {
+        self.ivars().brief.take();
         self.ivars().notice.replace(Some(Notice { text: text.into(), button }));
         self.update_footer()
     }
 
-    pub fn end_notice(&self) {
+    /// Says for a few seconds that something was not done: there is nothing to press. A
+    /// notice with a button comes back afterwards.
+    pub fn show_passing(&self, text: &str) {
+        self.ivars().brief.replace(Some(text.into()));
+        self.update_footer();
+        self.soon(sel!(endPassing:), passing());
+    }
+
+    fn end_passing(&self) {
+        if self.ivars().brief.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    /// This is not true any more, if it is what the footer says.
+    pub fn stop_saying(&self, text: &str) {
+        if self.ivars().brief.borrow().as_deref() == Some(text) {
+            self.end_passing();
+        }
+    }
+
+    /// There is nothing left to undo. What was not done has nothing to do with it.
+    pub fn end_undo(&self) {
         if self.ivars().notice.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    pub fn end_notice(&self) {
+        let v = self.ivars();
+        let (brief, notice) = (v.brief.take(), v.notice.take());
+        if brief.is_some() || notice.is_some() {
             self.update_footer();
         }
     }
@@ -1415,7 +1481,7 @@ impl Panel {
         let Some(b) = v.notice_button.get() else { return 0.0 };
         let room = v.window.frame().size.width - BUTTONS;
         let notice = v.notice.borrow();
-        let button = notice.as_ref().and_then(|n| n.button);
+        let button = notice.as_ref().filter(|_| v.brief.borrow().is_none()).map(|n| n.button);
         b.setHidden(button.is_none());
         let text = v.hint.cell().map_or(0.0, |c| c.cellSize().width).ceil();
         let (width, all) = match button {
@@ -2252,7 +2318,7 @@ impl Panel {
         held.set(None);
         let clip = self.selected().filter(|_| before.choosing);
         if let Some(id) = clip {
-            app().use_clip(id, false, true);
+            self.use_one(id, false);
         }
         clip.is_some()
     }
@@ -2448,7 +2514,7 @@ impl Panel {
                         _ => None,
                     });
                     if let Some(id) = found {
-                        app().use_clip(id, false, true);
+                        self.use_one(id, false);
                     }
                 }
                 _ => return false,
@@ -2474,12 +2540,22 @@ impl Panel {
         if chosen.is_empty() {
             chosen.extend(self.first());
         }
-        if !chosen.is_empty() && !f(&chosen) {
+        if !chosen.is_empty() {
+            self.try_with(&chosen, f);
+        }
+    }
+
+    /// The same as Return, for the other ways to choose a clip.
+    fn use_one(&self, id: i64, plain: bool) {
+        self.try_with(&[id], |ids| app().use_clips(ids, plain, true));
+    }
+
+    /// Nothing that was asked fails in silence. `f` returns whether it worked.
+    fn try_with(&self, ids: &[i64], f: impl FnOnce(&[i64]) -> bool) {
+        if !f(ids) {
             // It says why, but maybe it was not there yet.
             self.update_preview();
-            if app().live() {
-                NSBeep();
-            }
+            app().beep();
         }
     }
 
@@ -2606,7 +2682,7 @@ impl Panel {
         let add = |title: &str, action| self.add_action(menu, title, action);
         let sum = app().sum(chosen);
         if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
-            if app().settings().paste_directly {
+            if app().pastes() {
                 add(tr().paste, sel!(pasteClip:));
             }
             add(tr().copy, sel!(copyClip:));
@@ -2623,7 +2699,7 @@ impl Panel {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
         let add = |title: &str, action| self.add_action(menu, title, action);
         let formatted = app().has_format(&clip);
-        if app().settings().paste_directly {
+        if app().pastes() {
             add(tr().paste, sel!(pasteClip:));
             if formatted {
                 add(tr().paste_plain, sel!(pastePlain:));
@@ -2632,8 +2708,7 @@ impl Panel {
         } else {
             add(tr().copy, sel!(copyClip:));
             if formatted {
-                // Only copies while pasting is off.
-                add(tr().copy_plain, sel!(pastePlain:));
+                add(tr().copy_plain, sel!(copyPlain:));
             }
         }
         if app().can_edit(&clip) {

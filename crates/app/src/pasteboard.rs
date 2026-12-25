@@ -89,23 +89,38 @@ pub fn is_a_copy(board: &NSPasteboard, types: &[String]) -> bool {
         || board.dataForType(&NSString::from_str(uti::TEXT)).is_none_or(|d| !d.is_empty())
 }
 
+/// Why a copy is left alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// It is private, of an app or of a kind the user does not want, or there is nothing.
+    OnPurpose,
+    TooLarge,
+}
+
 /// Reads the pasteboard, unless its contents are private, ignored or empty.
 /// Types and page are checked first, so data already known as private is never even read.
-pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option<Capture> {
+pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Result<Capture, Skipped> {
     if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
-        return None;
+        return Err(Skipped::OnPurpose);
     }
     let count = board.changeCount();
     let all = types(board);
     if marked(&all) {
-        return None;
+        return Err(Skipped::OnPurpose);
     }
-    let source = page(board, &all)?;
-    let items = board.pasteboardItems()?;
+    let source = page(board, &all).ok_or(Skipped::OnPurpose)?;
+    // An app may add the marker right after the contents, as browsers do with the page:
+    // a password must not get through because we were quicker. And something else may take
+    // its place: those looks would be at that one.
+    let still_ours = || {
+        let all = types(board);
+        !marked(&all) && page(board, &all).is_some() && board.changeCount() == count
+    };
+    let items = board.pasteboardItems().ok_or(Skipped::OnPurpose)?;
     let files = items.iter().filter(|i| i.types().iter().any(|t| t.to_string() == uti::FILE_URL)).count();
     // A single file is read anyway: it may be a screenshot, which is a picture.
     if files > 1 && !settings.save_files {
-        return None;
+        return Err(Skipped::OnPurpose);
     }
     let origin = if all.iter().any(|t| t == REMOTE) {
         Origin { id: None, name: Some(tr().another_device.into()) }
@@ -130,7 +145,8 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
             }
             let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
             if total + data.length() > MAX_BYTES {
-                return None;
+                // Only a copy that would have been saved is worth a word.
+                return Err(if still_ours() { Skipped::TooLarge } else { Skipped::OnPurpose });
             }
             let data = data.to_vec();
             if is_image(t) {
@@ -143,17 +159,10 @@ pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Option
             capture.reps.push(Representation { item: index as u32, uti: t.into(), data });
         }
     }
-    // An app may add the marker right after the contents, as browsers do with the page:
-    // a password must not get through because we were quicker.
-    let all = types(board);
-    if marked(&all) || page(board, &all).is_none() {
-        return None;
+    if !still_ours() {
+        return Err(Skipped::OnPurpose);
     }
-    // Something else took its place, and those looks were at that one.
-    if board.changeCount() != count {
-        return None;
-    }
-    (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture)
+    (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture).ok_or(Skipped::OnPurpose)
 }
 
 /// Screenshot tools delete their files after a while. Apps look at the file
@@ -209,6 +218,10 @@ pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool
 }
 
 fn put(board: &NSPasteboard, items: impl Iterator<Item = Retained<NSPasteboardItem>>) -> bool {
+    #[cfg(feature = "self-test")]
+    if crate::selftest::refuses() {
+        return false;
+    }
     let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
         items.map(ProtocolObject::from_retained).collect();
     board.writeObjects(&NSArray::from_retained_slice(&objects))
@@ -216,12 +229,13 @@ fn put(board: &NSPasteboard, items: impl Iterator<Item = Retained<NSPasteboardIt
 
 /// The same, but it only says what there is. Who wants it has to ask, and gets it from
 /// the promise that `make` gives for each item. They have to live as long as the contents.
+/// None if macOS did not take them.
 pub fn promise(
     board: &NSPasteboard,
     reps: &[Representation],
     plain: bool,
     make: impl Fn(u32) -> Retained<Promise>,
-) -> (isize, Vec<Retained<Promise>>) {
+) -> Option<(isize, Vec<Retained<Promise>>)> {
     let mut items: Vec<(u32, Vec<Retained<NSPasteboardType>>)> = Vec::new();
     for r in wanted(reps, plain) {
         let kind = NSString::from_str(&r.uti);
@@ -241,8 +255,7 @@ pub fn promise(
         .unzip();
     // Another device that asked for it would not be pasting.
     board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-    put(board, items.into_iter());
-    (board.changeCount(), promises)
+    put(board, items.into_iter()).then(|| (board.changeCount(), promises))
 }
 
 /// Keeps the promise made for an item.

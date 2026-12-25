@@ -135,7 +135,7 @@ pub const STRINGS: Strings = Strings {
     shortcut_tip: "Kliknij, a potem naciśnij nowy skrót",
     press_keys: "Naciśnij klawisze…",
     needs_modifier: "Dodaj ⌘, ⌥ lub ⌃",
-    shortcut_taken: "Ten skrót jest już używany",
+    shortcut_taken: "Ten skrót jest już używany. Wybierz inny.",
     open: "Otwieraj panel",
     at_pointer: "Przy wskaźniku myszy",
     under_icon: "Pod ikoną na pasku menu",
@@ -241,6 +241,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Zakończ Copylatch i przenieś go do Kosza w Finderze. Historia i ustawienia są w osobnym folderze: przenieś do Kosza także ten folder, jeśli nie chcesz ich zachować.",
     show_folder: "Pokaż folder",
     not_all_deleted: "Copylatch jest w Koszu, ale nie wszystkie dane zostały usunięte",
+    left_detail: "Przenieś ten folder do Kosza, aby usunąć resztę.",
 
     software_update: "Uaktualnienie",
     new_version: "Dostępna jest nowa wersja Copylatch",
@@ -267,4 +268,16 @@ pub const STRINGS: Strings = Strings {
     old_version_kept: |folder| {
         format!("Nie udało się przywrócić Copylatch na miejsce. Poprzednia wersja jest w tym folderze:\n{folder}")
     },
+
+    copy_not_saved: "Ostatnia kopia nie została zachowana",
+    copy_too_large: |size| format!("Ostatnia kopia niezachowana: ponad {size}"),
+    not_erased: "Usunięty element jest nadal na dysku",
+    settings_not_saved: "Ustawienia nie zostały zachowane",
+    settings_not_saved_detail: "Działają do zakończenia Copylatch, który będzie nadal próbował je zachować. Upewnij się, że dysk nie jest pełny.",
+    not_cleared: "Nie cała historia została wyczyszczona",
+    copy_refused: "macOS nie przyjął tej kopii",
+    text_not_saved: "Tekst nie został zachowany",
+    history_damaged: "Historia była uszkodzona",
+    history_damaged_detail: "Copylatch rozpoczął nową. Stary plik jest nadal w swoim folderze.",
+    cannot_open_detail: "Copylatch musi zakończyć działanie. Upewnij się, że dysk nie jest pełny, i otwórz go ponownie.",
 };

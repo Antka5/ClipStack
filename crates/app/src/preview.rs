@@ -539,8 +539,11 @@ fn actions(c: &Clip) -> Vec<(String, Sel)> {
             }
         }
         _ if app().has_format(c) => {
-            let plain = if app().settings().paste_directly { tr().paste_plain } else { tr().copy_plain };
-            out.push((plain, sel!(pastePlain:)));
+            out.push(if app().pastes() {
+                (tr().paste_plain, sel!(pastePlain:))
+            } else {
+                (tr().copy_plain, sel!(copyPlain:))
+            });
         }
         _ => {}
     }
@@ -602,8 +605,9 @@ impl Several {
     fn actions(&self) -> Vec<(String, Sel)> {
         let mut out = Vec::new();
         if self.note().is_none() {
-            let use_all = if app().settings().paste_directly { tr().paste } else { tr().copy };
-            out.push((use_all.into(), sel!(pasteClip:)));
+            let (name, action) =
+                if app().pastes() { (tr().paste, sel!(pasteClip:)) } else { (tr().copy, sel!(copyClip:)) };
+            out.push((name.into(), action));
         }
         out.push((tr().one_by_one.into(), sel!(pasteOneByOne:)));
         out.push((if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:)));

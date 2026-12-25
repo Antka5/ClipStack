@@ -4,14 +4,14 @@
 //! macOS, each in its own short process. The networking frameworks would stay in
 //! our memory for good, for something that happens once a day.
 
-use crate::app::{add_answers, app, come_forward};
+use crate::app::{Leaving, add_answers, app, come_forward};
 use crate::strings::tr;
 use crate::system;
 use crate::update_window::UpdateWindow;
 use copylatch_core::{Version, text};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWorkspace};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSWorkspace};
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSFileManager, NSJSONReadingOptions, NSJSONSerialization,
     NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
@@ -135,6 +135,8 @@ pub struct Updates {
     /// Closed, but possibly still on the call stack.
     closing: RefCell<Option<Retained<UpdateWindow>>>,
     offered: RefCell<Option<(Release, Option<Place>)>>,
+    /// The new version is in place: the folder with the old one, and what to open.
+    next: RefCell<Option<[PathBuf; 2]>>,
     events: (Sender<Event>, Receiver<Event>),
     checking: Cell<bool>,
     underway: RefCell<Option<Arc<Underway>>>,
@@ -146,6 +148,9 @@ pub struct Updates {
     not_before: Cell<i64>,
     #[cfg(feature = "self-test")]
     pub told: RefCell<String>,
+    /// How many times something was left behind to open the new version.
+    #[cfg(feature = "self-test")]
+    pub left_behind: Cell<u32>,
 }
 
 pub fn current() -> Version {
@@ -162,6 +167,7 @@ impl Updates {
             window: RefCell::default(),
             closing: RefCell::default(),
             offered: RefCell::default(),
+            next: RefCell::default(),
             events: channel(),
             checking: Cell::new(false),
             underway: RefCell::default(),
@@ -171,6 +177,8 @@ impl Updates {
             not_before: Cell::new(system::now() + 10 * SECOND),
             #[cfg(feature = "self-test")]
             told: RefCell::default(),
+            #[cfg(feature = "self-test")]
+            left_behind: Cell::default(),
         }
     }
 
@@ -296,6 +304,10 @@ impl Updates {
             open_page();
             return self.close();
         };
+        // It ends with a restart. Whoever goes on writing has not chosen this moment.
+        if !app().settle_texts(Leaving::Updating) {
+            return;
+        }
         if let Some(w) = self.window.borrow().as_ref() {
             w.set_busy(true);
         }
@@ -345,6 +357,12 @@ impl Updates {
         }
     }
 
+    /// Whether a thread was started to install something since `leave`.
+    #[cfg(feature = "self-test")]
+    pub fn has_worked(&self) -> bool {
+        !self.workers.borrow().is_empty()
+    }
+
     /// Gives up the update on its way, if there is one. False when it is too late.
     pub fn cancel(&self) -> bool {
         let stopped = self.underway.borrow().as_ref().is_none_or(|u| u.cancel());
@@ -368,13 +386,24 @@ impl Updates {
         self.closing.borrow_mut().take();
     }
 
-    /// The new version is in place: starts it as soon as this one has quit.
-    fn relaunch(&self, old: &Path) {
+    /// The new version is in place, and this one can quit.
+    pub fn relaunch(&self, old: &Path) {
         let place = self.offered.borrow().as_ref().and_then(|(_, p)| p.clone());
-        let Some(place) = place.filter(|_| app().live()) else { return };
-        let args = [old.as_os_str(), place.bundle.as_os_str()];
-        system::after_quitting(std::process::id(), "rm -rf \"$2\"; open \"$3\"", &args);
-        NSApplication::sharedApplication(app().main_thread()).terminate(None);
+        let Some(place) = place else { return };
+        self.next.replace(Some([old.into(), place.bundle]));
+        app().restart();
+    }
+
+    /// This version is quitting: what it leaves behind opens the next, if there is one. It
+    /// does not wait for long, so this is not for when somebody may still answer no.
+    pub fn open_next(&self) {
+        let Some(paths) = self.next.take() else { return };
+        #[cfg(feature = "self-test")]
+        self.left_behind.set(self.left_behind.get() + 1);
+        if app().live() {
+            let paths = paths.each_ref().map(|p| p.as_os_str());
+            system::after_quitting(std::process::id(), "rm -rf \"$2\"; open \"$3\"", &paths);
+        }
     }
 
     // MARK: Messages

@@ -125,7 +125,7 @@ pub const STRINGS: Strings = Strings {
     shortcut_tip: "Klik en druk dan op de nieuwe toetscombinatie",
     press_keys: "Druk op de toetsen…",
     needs_modifier: "Voeg ⌘, ⌥ of ⌃ toe",
-    shortcut_taken: "Deze toetscombinatie is al in gebruik",
+    shortcut_taken: "Deze toetscombinatie is al in gebruik. Kies een andere.",
     open: "Open paneel",
     at_pointer: "Bij de muisaanwijzer",
     under_icon: "Onder het symbool in de menubalk",
@@ -231,6 +231,7 @@ pub const STRINGS: Strings = Strings {
     by_hand_detail: "Stop Copylatch en verplaats de app in de Finder naar de prullenmand. De geschiedenis en de instellingen staan in een eigen map: verplaats die ook naar de prullenmand als je ze niet wilt bewaren.",
     show_folder: "Toon map",
     not_all_deleted: "Copylatch staat in de prullenmand, maar niet alle gegevens zijn gewist",
+    left_detail: "Verplaats deze map naar de prullenmand om de rest te verwijderen.",
 
     software_update: "Software-update",
     new_version: "Er is een nieuwe versie van Copylatch",
@@ -257,4 +258,16 @@ pub const STRINGS: Strings = Strings {
     old_version_kept: |folder| {
         format!("Copylatch kon niet worden teruggezet. De versie die je had, staat in deze map:\n{folder}")
     },
+
+    copy_not_saved: "De laatste kopie is niet bewaard",
+    copy_too_large: |size| format!("Laatste kopie niet bewaard: meer dan {size}"),
+    not_erased: "Een gewist onderdeel staat nog op de schijf",
+    settings_not_saved: "De instellingen zijn niet bewaard",
+    settings_not_saved_detail: "Ze werken tot je Copylatch stopt. Copylatch blijft proberen ze te bewaren. Controleer of de schijf niet vol is.",
+    not_cleared: "Niet de hele geschiedenis is gewist",
+    copy_refused: "macOS heeft deze kopie niet geaccepteerd",
+    text_not_saved: "De tekst is niet bewaard",
+    history_damaged: "De geschiedenis was beschadigd",
+    history_damaged_detail: "Copylatch is een nieuwe begonnen. Het oude bestand staat nog in de map.",
+    cannot_open_detail: "Copylatch moet stoppen. Controleer of de schijf niet vol is en open de app opnieuw.",
 };
