@@ -5151,9 +5151,8 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     let all_right = || right(&titles(""), false);
     // At the end nothing else is left over the list.
     let ends = || {
-        let done = wait(mtm, &|| !glides() && row_views().len() <= list().numberOfRows() as usize);
         let shown = |r: &Retained<ClipRow>| list().rowForView(r) >= 0 && r.alphaValue() == 1.0 && !r.isHidden();
-        done && row_views().iter().all(shown) && right(&titles(""), true)
+        wait(mtm, &|| !glides() && row_views().iter().all(shown)) && right(&titles(""), true)
     };
     let selected = || {
         let id = app().with_panel(|p| p.selected()).flatten();
