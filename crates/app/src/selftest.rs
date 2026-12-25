@@ -6343,6 +6343,13 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().queue().forget(&[id("uno")]);
     check!("and so when they are deleted", left() == 0 && app().last_sound() == Some("glass"));
     ["uno", "due"].into_iter().for_each(text);
+    start(&["uno", "due"], none);
+    REFUSES.set(1);
+    let first = paste_all(1) == ["uno"];
+    let refused = REFUSES.replace(0) == 0;
+    check!("and when macOS refuses the last one", {
+        first && refused && left() == 0 && app().last_sound() == Some("glass")
+    });
     sounds(false);
 
     // What ends it.
