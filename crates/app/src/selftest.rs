@@ -1533,15 +1533,23 @@ fn notifying(mtm: MainThreadMarker, board: &NSPasteboard) {
     heard::listen(true);
     app().told_to_notify(false);
     check!("if macOS refuses, the box goes off and says why", {
-        prefs.notifying() == (false, true) && !app().settings().notify && height() > usual
+        prefs.notifying() == (false, true) && height() > usual
     });
+    check!("what the user wants is not forgotten", app().settings().notify);
     check!("also to those who cannot see it", heard::take() == [tr().may_not_notify]);
     app().told_to_notify(false);
     check!("once", heard::take().is_empty() && prefs.notifying() == (false, true));
     app().told_to_notify(true);
-    check!("allowed later, it comes back on by itself", {
-        prefs.notifying() == (true, false) && app().settings().notify && height() == usual
-    });
+    check!("allowed later, it comes back on by itself", { prefs.notifying() == (true, false) && height() == usual });
+    app().told_to_notify(false);
+    let off = settings_file::Pairs::from([("notify".into(), "0".into())]);
+    let taken = settings_file::apply(&off).is_ok();
+    // It is another window by now.
+    let prefs = app().prefs().expect("the settings are open");
+    check!("turned off by a file there is nothing to say", taken && prefs.notifying() == (false, false));
+    app().told_to_notify(true);
+    check!("and it stays off", prefs.notifying() == (false, false) && !app().settings().notify);
+    prefs.click_notify();
     heard::listen(false);
     prefs.click_notify();
     app().told_to_notify(true);
@@ -7413,7 +7421,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             p.window().close();
         }
         app().set_shortcut_refused(false);
-        app().forget_refusal();
+        app().told_to_notify(true);
         app().apply(Settings::default());
 
         for place in [None, Some(Place::trusting(Path::new("/Applications/Copylatch.app"), ""))] {

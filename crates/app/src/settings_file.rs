@@ -78,7 +78,6 @@ pub fn apply(pairs: &Pairs) -> Result<(), (&'static str, String)> {
         app().apply(Settings { hotkey: old.hotkey, ..new.clone() });
     }
     if new.notify && !old.notify {
-        app().forget_refusal();
         app().ask_to_notify();
     }
     let login = match pairs.get(LOGIN).map(String::as_str) {

@@ -162,8 +162,8 @@ pub struct Ivars {
     notified: Cell<Option<i64>>,
     /// macOS has been asked whether we may show them, and has not answered.
     asking_to_notify: Cell<bool>,
-    /// The user wants them and macOS does not.
-    may_not_notify: Cell<bool>,
+    /// What it said the last time.
+    refuses_to_notify: Cell<bool>,
     /// When to try again, if nothing closes before.
     erase_after: Cell<Instant>,
     /// Since when the app in front is there.
@@ -493,7 +493,7 @@ impl App {
             taps: Cell::default(),
             notified: Cell::default(),
             asking_to_notify: Cell::default(),
-            may_not_notify: Cell::default(),
+            refuses_to_notify: Cell::default(),
             erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
@@ -537,6 +537,12 @@ impl App {
 
         system::on_hotkey(hotkey_pressed);
         self.set_hotkey_enabled(true);
+
+        // Left there by a crash, or by an older version. Without notifications there is
+        // nothing to look for, and their framework is not loaded.
+        if self.ivars().settings.borrow().notify {
+            self.remove_notification();
+        }
 
         *self.ivars().front.borrow_mut() = Origin::frontmost();
         // SAFETY: selectors exist on this class and take one object argument.
@@ -705,14 +711,14 @@ impl App {
 
     /// Takes the text of a clip away from Notification Center.
     fn end_notification(&self) {
-        if self.ivars().notified.take().is_none() {
-            return;
+        if self.ivars().notified.take().is_some() {
+            self.remove_notification();
         }
+    }
+
+    fn remove_notification(&self) {
         if let Some(center) = self.notifications() {
-            let ids = NSArray::from_slice(&[ns_string!(NOTIFICATION)]);
-            // It may not have been shown yet.
-            center.removePendingNotificationRequestsWithIdentifiers(&ids);
-            center.removeDeliveredNotificationsWithIdentifiers(&ids);
+            center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&[ns_string!(NOTIFICATION)]));
         }
     }
 
@@ -720,8 +726,10 @@ impl App {
     /// question, and after that the answer is the one in System Settings.
     pub fn ask_to_notify(&self) {
         let v = self.ivars();
-        let wanted = v.settings.borrow().notify || v.may_not_notify.get();
-        let Some(center) = self.notifications().filter(|_| wanted) else { return };
+        if !v.settings.borrow().notify {
+            return;
+        }
+        let Some(center) = self.notifications() else { return };
         if v.asking_to_notify.replace(true) {
             return;
         }
@@ -732,36 +740,22 @@ impl App {
         center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
     }
 
-    /// Without the permission the setting goes off, or it would promise what never comes. It
-    /// goes back on by itself if the user then allows it.
+    /// The setting stays as the user wants it. The settings window shows what comes of it.
     pub fn told_to_notify(&self, allowed: bool) {
         let v = self.ivars();
         v.asking_to_notify.set(false);
-        let on = v.settings.borrow().notify;
-        // Turned off in the meantime.
-        if !on && !v.may_not_notify.get() {
-            return;
-        }
-        let news = !v.may_not_notify.replace(!allowed) && !allowed;
-        if on != allowed {
-            self.apply(Settings { notify: allowed, ..self.settings() });
-        }
+        let news = !v.refuses_to_notify.replace(!allowed) && !allowed;
         let prefs = v.prefs.borrow().clone();
         if let Some(p) = prefs {
             p.refresh();
-            if news {
+            if news && v.settings.borrow().notify {
                 voice::say(|| tr().may_not_notify.into());
             }
         }
     }
 
-    pub fn may_not_notify(&self) -> bool {
-        self.ivars().may_not_notify.get()
-    }
-
-    /// The user has just turned them on or off: what macOS said before does not count.
-    pub fn forget_refusal(&self) {
-        self.ivars().may_not_notify.set(false);
+    pub fn refuses_to_notify(&self) -> bool {
+        self.ivars().refuses_to_notify.get()
     }
 
     /// Plays the chosen sound, from the start if it was already playing.

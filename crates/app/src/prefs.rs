@@ -589,9 +589,10 @@ impl Prefs {
             sounds.setEnabled(s.sound);
         }
         if let (Some(notify), Some(note)) = (v.notify.get(), v.not_notified.get()) {
-            // macOS may have answered after the click.
-            notify.setState(if s.notify { NSControlStateValueOn } else { NSControlStateValueOff });
-            note.setHidden(!app().may_not_notify());
+            // On, it would promise what macOS does not let through.
+            let refused = app().refuses_to_notify();
+            notify.setState(if s.notify && !refused { NSControlStateValueOn } else { NSControlStateValueOff });
+            note.setHidden(!(s.notify && refused));
         }
         self.show_sample();
         self.show_refusal();
@@ -1069,10 +1070,7 @@ impl Prefs {
                 let Some(sound) = sounds::ALL.get(index) else { return };
                 s.sound_name = sound.id.into();
             }
-            Field::Notify => {
-                s.notify = on;
-                app().forget_refusal();
-            }
+            Field::Notify => s.notify = on,
             Field::Login => return self.set_login(on, control),
             Field::Theme => s.look.theme = Theme::ALL[index.min(Theme::ALL.len() - 1)],
             Field::Tint => s.look.tint = Tint::ALL[index.min(Tint::ALL.len() - 1)],
