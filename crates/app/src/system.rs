@@ -3,7 +3,7 @@
 
 use copylatch_core::{Hotkey, settings::modifier};
 use objc2_app_kit::{NSEventModifierFlags, NSWorkspace};
-use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
+use objc2_foundation::{NSBundle, NSData, NSDictionary, NSNumber, NSString, NSURL, ns_string};
 use std::ffi::{OsStr, c_void};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -245,6 +245,15 @@ pub fn request_paste() {
     // Still the right address where Apple renamed the page.
     let page = ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
     if let Some(url) = NSURL::URLWithString(page) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+/// Opens the page of System Settings about our notifications.
+pub fn open_notification_settings() {
+    let id = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).unwrap_or_default();
+    let page = format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={id}");
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(&page)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }

@@ -11,11 +11,13 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBorderType, NSButton, NSColor, NSControlSize, NSFloatingWindowLevel, NSFont,
-    NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView,
-    NSStackViewGravity, NSTextField, NSTextView, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+    NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSNormalWindowLevel, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSStackView, NSStackViewGravity, NSTextField, NSTextView,
+    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSSize, NSString, ns_string};
+use std::cell::OnceCell;
 
 /// Grows when the buttons need more, as in some languages.
 const COLUMN_WIDTH: f64 = 400.0;
@@ -26,6 +28,7 @@ pub struct Ivars {
     buttons: Retained<NSStackView>,
     progress: Retained<NSStackView>,
     spinner: Retained<NSProgressIndicator>,
+    cancel: OnceCell<Retained<NSButton>>,
 }
 
 define_class!(
@@ -39,6 +42,10 @@ define_class!(
     unsafe impl NSObjectProtocol for UpdateWindow {}
 
     unsafe impl NSWindowDelegate for UpdateWindow {
+        /// The close button cancels too.
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _: &NSWindow) -> bool { app().updates().cancel() }
+
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _: &NSNotification) {
             self.ivars().window.setDelegate(None);
@@ -55,6 +62,13 @@ define_class!(
 
         #[unsafe(method(install:))]
         fn install(&self, _: Option<&AnyObject>) { app().updates().install() }
+
+        #[unsafe(method(cancel:))]
+        fn cancel(&self, _: Option<&AnyObject>) {
+            if app().updates().cancel() {
+                self.close();
+            }
+        }
     }
 );
 
@@ -78,6 +92,7 @@ impl UpdateWindow {
             buttons: NSStackView::new(mtm),
             progress: NSStackView::new(mtm),
             spinner: NSProgressIndicator::new(mtm),
+            cancel: OnceCell::new(),
         });
         // SAFETY: NSObject's designated initializer.
         let this: Retained<UpdateWindow> = unsafe { msg_send![super(this), init] };
@@ -99,20 +114,44 @@ impl UpdateWindow {
         self.ivars().window.close();
     }
 
-    /// While the update is on its way there is nothing to choose.
+    /// While the update is on its way there is nothing to choose, only to cancel, and no
+    /// reason to stay above the window the user goes back to.
     pub fn set_busy(&self, busy: bool) {
         let v = self.ivars();
         v.buttons.setHidden(busy);
         v.progress.setHidden(!busy);
-        if let Some(b) = v.window.standardWindowButton(NSWindowButton::CloseButton) {
-            b.setEnabled(!busy);
-        }
+        self.can_leave(true);
+        self.float(!busy);
         // SAFETY: plain start and stop of the animation.
         unsafe { if busy { v.spinner.startAnimation(None) } else { v.spinner.stopAnimation(None) } }
         if busy {
             // The button that had the keyboard is gone.
             voice::say(|| tr().installing.into());
         }
+    }
+
+    /// From here on the update cannot be cancelled.
+    pub fn set_replacing(&self) {
+        self.can_leave(false);
+    }
+
+    fn can_leave(&self, can: bool) {
+        let v = self.ivars();
+        if let Some(b) = v.window.standardWindowButton(NSWindowButton::CloseButton) {
+            b.setEnabled(can);
+        }
+        if let Some(b) = v.cancel.get() {
+            b.setEnabled(can);
+        }
+    }
+
+    fn float(&self, above: bool) {
+        let w = &self.ivars().window;
+        #[cfg(feature = "self-test")]
+        if crate::selftest::hide(w) {
+            return;
+        }
+        w.setLevel(if above { NSFloatingWindowLevel } else { NSNormalWindowLevel });
     }
 
     fn build(&self, release: &Release, can_install: bool) {
@@ -158,8 +197,15 @@ impl UpdateWindow {
         // The text next to it says the same.
         v.spinner.setAccessibilityElement(false);
         let busy = tr().installing;
-        v.progress.addArrangedSubview(&v.spinner);
-        v.progress.addArrangedSubview(&views::label(mtm, busy, 12.0, &NSColor::secondaryLabelColor()));
+        let busy = views::label(mtm, busy, 12.0, &NSColor::secondaryLabelColor());
+        let cancel = self.button(tr().cancel, sel!(cancel:));
+        cancel.setKeyEquivalent(ns_string!("\u{1b}"));
+        v.progress.addView_inGravity(&v.spinner, NSStackViewGravity::Leading);
+        v.progress.addView_inGravity(&busy, NSStackViewGravity::Leading);
+        v.progress.addView_inGravity(&cancel, NSStackViewGravity::Trailing);
+        let _ = v.cancel.set(cancel);
+        // Hidden, it would not count, and the window would grow on the way.
+        let width = COLUMN_WIDTH.max(v.progress.fittingSize().width);
         v.progress.setHidden(true);
         // The same height as the buttons, so nothing moves when they swap.
         let height = v.buttons.fittingSize().height;
@@ -173,8 +219,8 @@ impl UpdateWindow {
             column.addArrangedSubview(view);
         }
         column.setCustomSpacing_afterView(14.0, &notes);
-        column.widthAnchor().constraintGreaterThanOrEqualToConstant(COLUMN_WIDTH).setActive(true);
-        for view in [&*notes as &NSView, &v.buttons] {
+        column.widthAnchor().constraintGreaterThanOrEqualToConstant(width).setActive(true);
+        for view in [&*notes as &NSView, &v.buttons, &v.progress] {
             view.widthAnchor().constraintEqualToAnchor(&column.widthAnchor()).setActive(true);
         }
         self.place(&icon, &column);
@@ -219,6 +265,12 @@ impl UpdateWindow {
     #[cfg(feature = "self-test")]
     pub fn window(&self) -> Retained<NSWindow> {
         self.ivars().window.clone()
+    }
+
+    /// The button that is there while the update is on its way.
+    #[cfg(feature = "self-test")]
+    pub fn cancel_button(&self) -> Retained<NSButton> {
+        self.ivars().cancel.get().expect("built").clone()
     }
 
     /// Clicks "skip" (0), "later" (1) or "install" (2).

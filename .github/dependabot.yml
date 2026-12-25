@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # One pull request a month for each. A version has to be a week old, so that others
+  # have time to notice a hijacked one.
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { cargo: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups: { actions: { patterns: ["*"] } }

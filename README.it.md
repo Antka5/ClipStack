@@ -15,7 +15,7 @@ Premi ⇧⌘C, trova quello che hai copiato, incollalo.
 - **Trova le schermate dalle parole che contengono.** Le legge macOS, sul tuo Mac.
 - **Incolla uno alla volta.** Scegli più elementi e premi ⌥↩: ogni ⌘V incolla il successivo, così compili un modulo senza tornare all'elenco.
 - **Non chiede permessi**, a meno che tu non voglia farle premere ⌘V al posto tuo.
-- **Privata.** Nessun account, nessuna statistica. Le password non vengono salvate quando l'app da cui le copi le segna come riservate, ma le estensioni dei browser spesso non lo fanno. La cronologia non è cifrata. [Di più sulla privacy](#privacy).
+- **Privata.** Nessun account, nessuna statistica. Le password restano fuori quando l'app o il browser permettono a Copylatch di riconoscerle, [e non succede sempre](#privacy). La cronologia non è cifrata.
 - **Nativa.** Rust e AppKit, nessuna pagina web al suo interno. Dieci lingue, e VoiceOver.
 
 > [!NOTE]
@@ -31,11 +31,11 @@ Serve macOS 14 o successivo, con Apple Silicon o Intel.
 2. Apri Copylatch da Applicazioni. macOS dice che non può verificarla: chiudi il messaggio, senza spostare l'app nel Cestino.
 3. Vai in **Impostazioni di Sistema → Privacy e sicurezza**, scorri fino a Sicurezza e premi **Apri comunque** accanto a Copylatch. Serve la password di un amministratore, e si fa una volta sola.
 
-L'avviso serve a proteggerti, quindi vai avanti solo se ti fidi di chi ha fatto l'app. Puoi leggere il codice, o [compilarla da te](README.md#build).
+L'avviso serve a proteggerti, quindi vai avanti solo se ti fidi di chi ha fatto l'app. Puoi leggere il codice, o [compilarla da te](README.md#build). Dalla versione 0.6.0 puoi anche controllare che il file scaricato sia stato creato da GitHub a partire da questo codice, con la [CLI di GitHub](https://cli.github.com): `gh attestation verify Copylatch-0.6.0.dmg --repo Antka5/Copylatch`.
 
-Poi premi ⇧⌘C, scegli un elemento e incollalo con ⌘V.
+La prima volta il pannello si apre sotto l'icona nella barra dei menu. Copia qualcosa, premi ⇧⌘C, sceglilo e incollalo con ⌘V.
 
-La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Le altre sono nel [README inglese](README.md#shortcuts).
+La scorciatoia iniziale è **⇧⌘C** e si cambia nelle impostazioni. Funziona anche come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere. Quando la ricerca è vuota, ⌫ elimina gli elementi selezionati, e ⌘Z li riporta indietro finché il pannello è aperto. Le altre sono nel [README inglese](README.md#shortcuts).
 
 Fino alla versione 0.3.0 si chiamava ClipStack. Per passare da una di quelle, esci da ClipStack, eliminala da Applicazioni e installa Copylatch: cronologia e impostazioni restano.
 
@@ -53,7 +53,11 @@ Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Appl
 
 ## Privacy
 
-Copylatch non invia da nessuna parte quello che copi, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto sul tuo Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che un'app segna come riservati, come fanno i gestori di password, non vengono letti né salvati. **Le estensioni dei browser per le password spesso non lo fanno**, e allora la password viene salvata come qualsiasi testo: copiala dall'app del gestore di password, oppure metti in pausa Copylatch per la prossima copia. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Copylatch non invia da nessuna parte quello che copi, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto sul tuo Mac. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che un'app segna come riservati, come fanno i gestori di password, non vengono letti né salvati.
+
+Le estensioni dei gestori di password non possono segnare quello che copiano. In Chrome e nei browser simili, Copylatch lascia fuori quello che secondo il browser è stato copiato nella finestra dell'estensione di 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, NordPass, KeePassXC o Enpass. **Una password copiata da un'estensione in Safari o Firefox, o da quello che un'estensione mostra dentro una pagina, viene salvata come qualsiasi testo**: copiala dall'app del gestore di password, oppure metti in pausa Copylatch per la prossima copia.
+
+La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
 
 ## Come nasce
 
@@ -63,4 +67,4 @@ I test usano l'app vera. Copiano, aprono il pannello, premono i suoi tasti e gua
 
 ## Contribuire
 
-Le istruzioni per compilare e provare il codice sono in [CONTRIBUTING.md](CONTRIBUTING.md), in inglese.
+Le istruzioni per compilare e provare il codice sono in [CONTRIBUTING.md](CONTRIBUTING.md), in inglese. Per segnalare in privato un problema di sicurezza leggi [SECURITY.md](SECURITY.md).

@@ -4,7 +4,7 @@
 //! app is in the Trash, so that comes before. Data goes only once the app is in the
 //! Trash: until then something can still fail, and nothing must be lost for that.
 
-use crate::app::{app, come_forward};
+use crate::app::{Leaving, add_answers, app, come_forward, in_front_while};
 use crate::strings::tr;
 use crate::{login, system, update};
 use copylatch_core::Keep;
@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSButton, NSControlStateValueOff, NSControlStateValueOn,
     NSLayoutAttribute, NSStackView, NSUserInterfaceLayoutOrientation, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSBundle, NSFileManager, NSRect, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSBundle, NSEdgeInsets, NSFileManager, NSRect, NSSize, NSString, NSURL};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +24,9 @@ pub fn start() {
     let bundle = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
     if !update::movable(&bundle) {
         return explain(tr().uninstall_by_hand, tr().by_hand_detail);
+    }
+    if !app().settle_texts(Leaving::Uninstalling) {
+        return;
     }
     let mtm = app().main_thread();
     let Some(keep) = Question::new(mtm).ask() else { return };
@@ -47,7 +50,7 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
         }
     })?;
     if let Err(why) = app().erase(keep) {
-        explain(tr().not_all_deleted, &why);
+        explain(tr().not_all_deleted, &left(&why, keep));
     }
     if let Some(id) = id {
         clean_up(&id, std::process::id(), keep);
@@ -78,17 +81,16 @@ impl Question {
         choices.setAlignment(NSLayoutAttribute::Leading);
         choices.addArrangedSubview(&history);
         choices.addArrangedSubview(&settings);
-        choices.setFrameSize(choices.fittingSize());
+        // In line with the text. The alert puts what is narrower than that in the middle.
+        choices.setEdgeInsets(NSEdgeInsets { top: 0.0, left: 6.0, bottom: 0.0, right: 6.0 });
+        let size = choices.fittingSize();
+        choices.setFrameSize(NSSize::new(size.width.max(228.0), size.height));
 
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(tr().uninstall_question));
         alert.setInformativeText(&NSString::from_str(tr().uninstall_detail));
         alert.setAccessoryView(Some(&choices));
-        let uninstall = alert.addButtonWithTitle(&NSString::from_str(tr().uninstall_now));
-        uninstall.setHasDestructiveAction(true);
-        // Return must not be enough to lose the history.
-        uninstall.setKeyEquivalent(ns_string!(""));
-        alert.addButtonWithTitle(&NSString::from_str(tr().cancel)).setKeyEquivalent(ns_string!("\u{1b}"));
+        add_answers(&alert, tr().uninstall_now, tr().cancel, true);
         Question { alert, history, settings }
     }
 
@@ -108,15 +110,23 @@ impl Question {
     }
 }
 
-/// Says what the user has to do by hand, and shows where.
-fn explain(title: &str, detail: &str) {
+/// What to do with the data that is still there, and why it is. Not when some of it was to
+/// stay: that is in the same folder.
+pub fn left(why: &str, keep: Keep) -> String {
+    if keep != Keep::default() {
+        return why.into();
+    }
+    format!("{}\n({why})", tr().left_detail)
+}
+
+/// Says what the user has to do by hand, or may want to, and shows where.
+pub fn explain(title: &str, detail: &str) {
     if !app().live() {
         return;
     }
     let mtm = app().main_thread();
     let alert = by_hand(mtm, title, detail);
-    come_forward(mtm);
-    if alert.runModal() == NSAlertFirstButtonReturn {
+    if in_front_while(mtm, || alert.runModal()) == NSAlertFirstButtonReturn {
         let folder = NSURL::fileURLWithPath(&NSString::from_str(&app().dir().to_string_lossy()));
         NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[folder]));
     }
@@ -126,8 +136,7 @@ pub fn by_hand(mtm: MainThreadMarker, title: &str, detail: &str) -> Retained<NSA
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(detail));
-    alert.addButtonWithTitle(&NSString::from_str(tr().show_folder));
-    alert.addButtonWithTitle(&NSString::from_str(tr().close));
+    add_answers(&alert, tr().show_folder, tr().close, false);
     alert
 }
 

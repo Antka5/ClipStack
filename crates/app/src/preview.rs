@@ -3,19 +3,19 @@
 
 use crate::app::app;
 use crate::images;
-use crate::panel::{Panel, glass, picture};
+use crate::panel::{Panel, glass, keys_of, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont,
-    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSControlSize, NSFont, NSLineBreakMode,
+    NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -25,7 +25,7 @@ use std::time::Instant;
 pub const WIDTH: f64 = 272.0;
 const PAD: f64 = 12.0;
 const INNER: f64 = WIDTH - 2.0 * PAD;
-const MAX_CONTENT: f64 = 260.0;
+pub const MAX_CONTENT: f64 = 260.0;
 /// Under the mouse a picture grows up to this size, where the screen has room.
 const MAX_PICTURE: NSSize = NSSize::new(720.0, 600.0);
 /// Room that a preview may need next to the panel.
@@ -35,6 +35,8 @@ const GAP: f64 = 8.0;
 /// How tall a color is.
 const SWATCH: f64 = 96.0;
 const LINE: f64 = 20.0;
+/// Between the buttons, as between the filters of the panel.
+const BETWEEN: f64 = 6.0;
 const GUTTER: f64 = 24.0;
 /// Enough to recognize a text. The full version stays on disk.
 const MAX_TEXT: u32 = 20_000;
@@ -63,13 +65,11 @@ pub struct Several {
     /// Only the first ones: there may be a thousand.
     listed: Vec<Clip>,
     sum: Sum,
-    /// Whether they are about to be deleted, and one more press does it.
-    asked: bool,
 }
 
 impl Subject {
     /// Nothing when there is no clip.
-    pub fn of(chosen: &[i64], asked: bool) -> Option<Subject> {
+    pub fn of(chosen: &[i64]) -> Option<Subject> {
         let clip = |id: &i64| app().store().clip(*id).ok().flatten();
         if let [] | [_] = chosen {
             return chosen.first().and_then(clip).map(Subject::One);
@@ -77,7 +77,7 @@ impl Subject {
         // "And 1 more" would take the same room as that one.
         let listed = if chosen.len() == LISTED + 1 { chosen.len() } else { LISTED.min(chosen.len()) };
         let listed = chosen[..listed].iter().filter_map(clip).collect();
-        Some(Subject::Several(Several { listed, sum: app().sum(chosen), asked }))
+        Some(Subject::Several(Several { listed, sum: app().sum(chosen) }))
     }
 
     /// The clip, when it is the only one.
@@ -98,6 +98,8 @@ struct Shown {
     large: bool,
     page: Retained<Flipped>,
     content: Option<Retained<NSView>>,
+    /// Of the content, once it has arrived.
+    size: NSSize,
     /// Side by side.
     columns: Vec<Retained<Flipped>>,
     buttons: Retained<Flipped>,
@@ -175,6 +177,17 @@ impl Preview {
         &self.window
     }
 
+    /// Lets the window be seen, a little at a time.
+    pub fn appear(&self, seconds: f64) {
+        views::animate(seconds, || {
+            // SAFETY: the animator answers for the window, which has this method.
+            unsafe {
+                let animator: Retained<AnyObject> = msg_send![&*self.window, animator];
+                let _: () = msg_send![&*animator, setAlphaValue: 1.0];
+            }
+        });
+    }
+
     pub fn close(&self) {
         self.growth.take();
         self.window.orderOut(None);
@@ -193,7 +206,8 @@ impl Preview {
             Subject::One(clip) => (facts(clip), actions(clip), clip.size),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
-        let buttons = buttons(actions, target);
+        // The last fact leaves some room of its own, and the list of several clips does not.
+        let buttons = buttons(actions, if facts.is_empty() { 0.0 } else { 6.0 }, target);
         // Under something this wide.
         let rows = |width: f64| facts.len().div_ceil(columns(width));
         let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
@@ -247,7 +261,7 @@ impl Preview {
         columns.iter().for_each(|c| page.addSubview(c));
         page.addSubview(&buttons);
         let extent = Cell::new(from);
-        let shown = Shown { id: what.id(), grows, large, page, content, columns, buttons, extent };
+        let shown = Shown { id: what.id(), grows, large, page, content, size, columns, buttons, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
@@ -275,7 +289,11 @@ impl Preview {
         shown.page.setFrame(rect(0.0, 0.0, width, height));
         let mut y = PAD;
         if let Some(c) = &shown.content {
-            c.setFrame(rect((width - content.width) / 2.0, y, content.width, content.height));
+            // The one before may have had another shape: this one keeps its own.
+            let NSSize { width: w, height: h } = shown.size;
+            let fit = (content.width / w).min(content.height / h);
+            let (w, h) = (w * fit, h * fit);
+            c.setFrame(rect((width - w) / 2.0, y + (content.height - h) / 2.0, w, h));
             y += content.height + PAD;
         }
         // The facts stay under the picture, and the buttons at the bottom.
@@ -334,6 +352,15 @@ impl Preview {
         self.growth.borrow().is_none().then(|| self.shown.borrow().as_ref().is_some_and(|s| s.large))
     }
 
+    /// The step in the middle, whatever the time. False when nothing moves.
+    #[cfg(feature = "self-test")]
+    pub fn halfway(&self) -> bool {
+        let (growth, shown) = (self.growth.borrow(), self.shown.borrow());
+        let (Some(g), Some(shown)) = (growth.as_ref(), shown.as_ref()) else { return false };
+        self.arrange(shown, g.from.towards(g.to, 0.5));
+        true
+    }
+
     /// Where the clip is, from the bottom left of the window.
     #[cfg(feature = "self-test")]
     pub fn content(&self) -> Option<NSRect> {
@@ -354,12 +381,12 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page.setClipsToBounds(true);
     for (i, (name, value)) in facts.iter().enumerate() {
         let y = LINE * i as f64;
-        let l = views::label(mtm, name, 12.0, &NSColor::secondaryLabelColor());
+        let l = views::label(mtm, name, 12.0, &views::small_text());
         // A date can need all the room its name leaves.
         let named = l.intrinsicContentSize().width;
         l.setFrame(rect(0.0, y, named + 4.0, 16.0));
         page.addSubview(&l);
-        let r = views::label(mtm, value, 12.0, &NSColor::labelColor());
+        let r = views::label(mtm, value, 12.0, &views::title_text());
         r.setAlignment(NSTextAlignment::Right);
         r.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
         r.setFrame(rect(named + 2.0, y, INNER + 2.0 - named, 16.0));
@@ -370,11 +397,11 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page
 }
 
-/// What can be done with what is on show.
-fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
+/// What can be done with what is on show, this far from what comes before.
+fn buttons(actions: Vec<(String, Sel)>, top: f64, target: &Panel) -> Retained<Flipped> {
     let mtm = target.mtm();
     let page = Flipped::new(mtm, NSRect::ZERO);
-    let (mut x, mut y) = (PAD, 6.0);
+    let (mut x, mut y) = (PAD, top);
     for (title, action) in actions {
         // SAFETY: the actions exist on Panel, which outlives this window.
         let b = unsafe {
@@ -383,15 +410,16 @@ fn buttons(actions: Vec<(String, Sel)>, target: &Panel) -> Retained<Flipped> {
         b.setBezelStyle(NSBezelStyle::Push);
         b.setControlSize(NSControlSize::Small);
         b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        b.setToolTip(Some(&NSString::from_str(keys_of(action))));
         b.sizeToFit();
         let w = b.frame().size.width;
         // In some languages three buttons are too many for one line.
         if x > PAD && x + w > WIDTH - PAD {
             x = PAD;
-            y += 24.0;
+            y += 20.0 + BETWEEN;
         }
         b.setFrame(rect(x, y, w, 20.0));
-        x += w + 4.0;
+        x += w + BETWEEN;
         page.addSubview(&b);
     }
     page.setFrameSize(NSSize::new(WIDTH, y + 20.0 + PAD));
@@ -407,11 +435,13 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
         Kind::Image => {
             let data = app().store().image(clip.id).ok().flatten()?.data;
             let (png, size) = images::shown(&data, limit, scale)?;
-            let view = NSImageView::imageViewWithImage(&*picture(&png)?, mtm);
-            // It has the size of the picture, also on its way to another.
-            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            let view = Tile::new(mtm, 8.0);
+            view.show(Front::Preview(picture(&png)?));
+            view.setAccessibilityElement(true);
+            // SAFETY: the constant is AppKit's own.
+            view.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
             view.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
-            Some((Retained::into_super(Retained::into_super(view)), size))
+            Some((Retained::into_super(view), size))
         }
         Kind::File => {
             let paths = paths(clip.id);
@@ -431,30 +461,48 @@ fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NS
     swatch.setFrame(rect(0.0, 0.0, INNER, SWATCH));
     swatch.show(Front::Color(color));
     page.addSubview(&swatch);
-    let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &NSColor::labelColor());
+    let code = views::label(mtm, code, 12.0 * Sizes::chosen().scale, &views::title_text());
     let (y, height) = (SWATCH + 8.0, code.intrinsicContentSize().height.ceil());
     // Labels keep two points free on each side.
     code.setFrame(rect(-2.0, y, INNER + 4.0, height));
     page.addSubview(&code);
-    (Retained::into_super(page), NSSize::new(INNER, y + height))
+    // A code hardly ever goes below its line: without this it would seem further from the
+    // facts than anything else.
+    (Retained::into_super(page), NSSize::new(INNER, y + height - 2.0))
 }
 
-fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
+/// Of a text, all of it up to `MAX_CONTENT`. Beyond that it scrolls.
+pub fn text_view(mtm: MainThreadMarker, s: &str) -> Option<(Retained<NSView>, NSSize)> {
     let font = NSFont::systemFontOfSize(12.0 * Sizes::chosen().scale);
-    let wanted = views::text_height(mtm, s, &font, INNER);
-
     let scroll = NSTextView::scrollableTextView(mtm);
     let view = scroll.documentView()?.downcast::<NSTextView>().ok()?;
     view.setString(&NSString::from_str(s));
     view.setFont(Some(&font));
-    view.setTextColor(Some(&NSColor::labelColor()));
+    view.setTextColor(Some(&views::title_text()));
     view.setEditable(false);
     view.setSelectable(false);
     view.setDrawsBackground(false);
     view.setTextContainerInset(NSSize::new(0.0, 0.0));
+    // In line with the facts.
+    // SAFETY: the container belongs to the view.
+    if let Some(container) = unsafe { view.textContainer() } {
+        container.setLineFragmentPadding(0.0);
+    }
     scroll.setDrawsBackground(false);
     scroll.setAutohidesScrollers(true);
-    Some((Retained::into_super(scroll), NSSize::new(INNER, wanted.clamp(18.0, MAX_CONTENT))))
+    // A bar that is always visible takes room from the text, which then may need one more
+    // line, and the bar would stay because of itself.
+    scroll.setHasVerticalScroller(false);
+    scroll.setFrameSize(NSSize::new(INNER, MAX_CONTENT));
+    // Asked to the layout itself: a label breaks some lines elsewhere, and its lines are
+    // not as high. It stops after the paragraph that reaches the end of what is on show,
+    // which is laid out whole.
+    let height = view.textLayoutManager().map_or(MAX_CONTENT, |layout| {
+        layout.ensureLayoutForBounds(rect(0.0, 0.0, INNER, MAX_CONTENT));
+        layout.usageBoundsForTextContainer().size.height.ceil()
+    });
+    scroll.setHasVerticalScroller(height > MAX_CONTENT);
+    Some((Retained::into_super(scroll), NSSize::new(INNER, height.min(MAX_CONTENT))))
 }
 
 fn paths(id: i64) -> Vec<String> {
@@ -502,8 +550,12 @@ fn actions(c: &Clip) -> Vec<(String, Sel)> {
                 out.push((tr().copy_text, sel!(copyImageText:)));
             }
         }
-        Kind::Text if app().store().is_formatted(c.id).unwrap_or(false) => {
-            out.push((tr().plain_text, sel!(pastePlain:)));
+        _ if app().has_format(c) => {
+            out.push(if app().pastes() {
+                (tr().paste_plain, sel!(pastePlain:))
+            } else {
+                (tr().copy_plain, sel!(copyPlain:))
+            });
         }
         _ => {}
     }
@@ -518,7 +570,7 @@ impl Several {
     /// using them.
     fn list(&self, mtm: MainThreadMarker) -> (Retained<NSView>, NSSize) {
         let page = Flipped::new(mtm, NSRect::ZERO);
-        let (ink, soft) = (NSColor::labelColor(), NSColor::secondaryLabelColor());
+        let (ink, soft) = (views::title_text(), views::small_text());
         // Labels keep two points free on each side.
         let add = |l: &NSTextField, x: f64, y: f64, height: f64| {
             l.setFrame(rect(x - 2.0, y, INNER - x + 4.0, height));
@@ -546,15 +598,15 @@ impl Several {
             let height = l.sizeThatFits(NSSize::new(INNER + 4.0, 1000.0)).height.ceil();
             add(&l, 0.0, y + 6.0, height);
             y += 6.0 + height;
+        } else {
+            // What a line leaves free under it.
+            y -= 4.0;
         }
         page.setFrameSize(NSSize::new(INNER, y));
         (Retained::into_super(page), NSSize::new(INNER, y))
     }
 
     fn note(&self) -> Option<String> {
-        if self.asked {
-            return Some(tr().delete_again.into());
-        }
         match self.sum.together(MAX_BYTES as u64) {
             Together::Mixed => Some(tr().not_together.into()),
             Together::TooLarge => Some((tr().too_large)(&strings::bytes(MAX_BYTES as u64))),
@@ -563,10 +615,14 @@ impl Several {
     }
 
     fn actions(&self) -> Vec<(String, Sel)> {
-        if self.asked {
-            return vec![((tr().delete_clips)(self.sum.count() as u64), sel!(deleteClip:))];
+        let mut out = Vec::new();
+        if self.note().is_none() {
+            let (name, action) =
+                if app().pastes() { (tr().paste, sel!(pasteClip:)) } else { (tr().copy, sel!(copyClip:)) };
+            out.push((name.into(), action));
         }
-        let pin = if self.sum.all_pinned() { tr().unpin } else { tr().pin };
-        vec![(pin.into(), sel!(pinClip:)), (tr().one_by_one.into(), sel!(pasteOneByOne:))]
+        out.push((tr().one_by_one.into(), sel!(pasteOneByOne:)));
+        out.push((if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:)));
+        out
     }
 }
