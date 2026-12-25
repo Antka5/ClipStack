@@ -1,10 +1,13 @@
 {
-  // The page of Copylatch: static files, no code. README.md says how to publish it.
+  // The page of Copylatch: static files, and a few lines of code for the film. README.md says how to publish it.
   "name": "copylatch",
+  "main": "video.js",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./public",
-    "not_found_handling": "404-page"
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/video/*"]
   },
   "routes": [{ "pattern": "copylatch.antoniocogo.com", "custom_domain": true }],
   "workers_dev": false,

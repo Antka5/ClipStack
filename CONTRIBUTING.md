@@ -30,6 +30,8 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/reader.rs` | Reads the text in images, in a process of its own |
 | `crates/app/src/selftest/` | Tests that drive the real app. `mod.rs` starts them and has the list of the steps, `helpers.rs` what more than one file uses, and each of the others is about one subject |
+| `site/` | The web page |
+| `trailer/` | The film of the README and of the web page, made with code |
 
 [docs/design.md](docs/design.md) explains why it is built this way.
 
@@ -69,7 +71,7 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 
 Two more things need a screen of their own, so they have a workflow each. Start them from the Actions tab, or by pushing a branch:
 
-- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. The three `listing-` pictures, with the panel under its icon in the real menu bar, are for the directories of apps. Run it when the panel changes, look at what it made and put the ones of the README in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
+- **Pictures for the README**, `demo/anything`: films the animation of `docs/features.md` again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. The three `listing-` pictures, with the panel under its icon in the real menu bar, are for the directories of apps. Run it when the panel changes, look at what it made and put the ones of the pages in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
 - **Compare memory**, `compare/anything`: measures Copylatch and Maccy side by side with `scripts/compare-memory.swift`, for [docs/comparison.md](docs/comparison.md). It takes about half an hour.
 
 ## Languages

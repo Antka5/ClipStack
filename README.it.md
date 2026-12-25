@@ -6,7 +6,8 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="800" alt="Scrivendo «platform» Copylatch trova l'immagine di un biglietto del treno, che viene incollata in una nota. Poi tre elementi vengono scelti insieme e incollati uno alla volta in un modulo">
+  <a href="https://copylatch.antoniocogo.com/it/#film"><img src="docs/images/trailer-it.webp" width="800" alt="Il trailer: uno screenshot si trova scrivendo «binario» e si incolla in una chat, tre elementi compilano un modulo uno alla volta, le chiavi API restano nascoste, un elemento eliminato torna, e 999 elementi occupano 28 MB di memoria"></a>
+  <br><a href="https://copylatch.antoniocogo.com/it/#film">Guardalo con l'audio</a>
 </p>
 
 Premi ⇧⌘C, trova quello che hai copiato, incollalo.

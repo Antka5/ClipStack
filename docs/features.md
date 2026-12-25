@@ -27,6 +27,8 @@
 - **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
 
+<img src="images/demo.gif" width="800" alt="Typing “platform” in Copylatch finds a picture of a train ticket, which is pasted into a note. Then three clips are chosen together and pasted one by one into a form">
+
 ## Keeping
 
 - **Coming from Maccy?** Bring its history with you, from the empty panel or from **Settings → History**: dates, pinned clips, their names and images. What Copylatch would not save stays out, and Maccy keeps everything.
