@@ -90,8 +90,8 @@ pub static HELPER: AtomicU32 = AtomicU32::new(0);
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Milliseconds an update stops for, before and halfway through taking the place of the
-/// installed app. Otherwise nobody could be quick enough to quit just then.
+/// Milliseconds an update stops for, before, halfway through and after taking the place of
+/// the installed app. Otherwise nobody could be quick enough to quit just then.
 static PAUSE: AtomicU32 = AtomicU32::new(0);
 
 pub fn pause_update() {
@@ -1948,6 +1948,21 @@ fn serve(answer: Vec<u8>, stall: bool) -> (String, std::sync::mpsc::Receiver<()>
     (url, gone)
 }
 
+/// What is written to the log meanwhile.
+fn logged(file: &Path, what: &dyn Fn()) -> String {
+    use std::os::fd::AsRawFd;
+    let to = std::fs::File::create(file).expect("a file");
+    // SAFETY: plain descriptors, and the standard error goes back to where it was.
+    unsafe {
+        let before = libc::dup(2);
+        libc::dup2(to.as_raw_fd(), 2);
+        what();
+        libc::dup2(before, 2);
+        libc::close(before);
+    }
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
 /// Downloads made-up updates from this Mac, in all the ways it can end.
 fn downloading(mtm: MainThreadMarker, dir: &Path) {
     use std::time::{Duration, Instant};
@@ -2092,7 +2107,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let (url, _gone) = serve(answer(&good, good.len()), false);
     let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
     let lost = Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
-    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost.clone()), true);
     u.told.take();
     WORK.lock().expect("a folder").take();
     u.window().expect("the update").click(2);
@@ -2105,6 +2120,59 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     spin(mtm, 0.1);
     let _ = std::fs::remove_dir_all(folder);
     make_app(&installed, "test.copylatch", "1.0.0");
+
+    // The same while quitting, when there is nobody to tell.
+    PAUSE.store(600, Relaxed);
+    let (url, _gone) = serve(answer(&good, good.len()), false);
+    let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.told.take();
+    u.window().expect("the update").click(2);
+    waits(&|| !installed.exists());
+    let log = logged(&root.join("log.txt"), &quit);
+    let folder = work().expect("a folder");
+    check!("quitting then keeps the only copy too", folder.join("old.app/Contents/Info.plist").exists());
+    check!("and the log says where", log.contains(&*folder.to_string_lossy()));
+    u.close();
+    spin(mtm, 0.1);
+    check!("without a message", u.told.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+    make_app(&installed, "test.copylatch", "1.0.0");
+
+    // One that was cancelled and hangs, and one that hangs too, but only once it has taken
+    // the place of the app.
+    PAUSE.store(9000, Relaxed);
+    begin(answer(&good, good.len()), false);
+    waits(&unpacked);
+    let hanging = work().expect("a folder");
+    check!("an update can be cancelled while it is unpacked", u.cancel());
+    u.close();
+    spin(mtm, 0.1);
+    PAUSE.store(600, Relaxed);
+    begin(answer(&good, good.len()), false);
+    waits(&|| !installed.exists());
+    PAUSE.store(9000, Relaxed);
+    let start = Instant::now();
+    quit();
+    let seconds = start.elapsed().as_secs_f64();
+    check!(format!("quitting does not wait for those that hang: {seconds:.1} s"), seconds < 5.6);
+    check!("but does for the one that replaces the app", is_two(&installed));
+    u.close();
+    PAUSE.store(0, Relaxed);
+    waits(&|| !hanging.exists());
+    let _ = std::fs::remove_dir_all(work().expect("a folder"));
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+
+    // A link to itself cannot be read, which does not mean that nothing is there.
+    let folder = root.join("unreadable");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::os::unix::fs::symlink("old.app", folder.join("old.app")).expect("a link");
+    update::clean_up(&folder);
+    check!("what cannot be read is not deleted", folder.exists());
+    let _ = std::fs::remove_file(folder.join("old.app"));
+    update::clean_up(&folder);
+    check!("what is not needed is", !folder.exists());
 
     let (window, _gone) = begin(answer(&good, good.len()), false);
     check!("after a cancelled one, an update can be installed", waits(&|| is_two(&installed)));

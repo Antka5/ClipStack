@@ -83,7 +83,10 @@ enum Step {
     #[default]
     Preparing,
     Cancelled,
+    /// There may be no app in its place.
     Replacing,
+    /// The new one is there, or the old one again.
+    Settled,
 }
 
 impl Underway {
@@ -94,7 +97,7 @@ impl Underway {
     /// False when it is too late.
     pub fn cancel(&self) -> bool {
         let mut p = self.progress();
-        if p.step == Step::Replacing {
+        if matches!(p.step, Step::Replacing | Step::Settled) {
             return false;
         }
         p.step = Step::Cancelled;
@@ -113,6 +116,18 @@ impl Underway {
         }
         go
     }
+
+    fn is_replacing(&self) -> bool {
+        self.progress().step == Step::Replacing
+    }
+
+    /// Nothing will touch the installed app any more.
+    fn settled(&self) {
+        let mut p = self.progress();
+        if p.step == Step::Replacing {
+            p.step = Step::Settled;
+        }
+    }
 }
 
 pub struct Updates {
@@ -124,7 +139,7 @@ pub struct Updates {
     checking: Cell<bool>,
     underway: RefCell<Option<Arc<Underway>>>,
     /// The threads that install, also after a cancel, while they clean up.
-    workers: RefCell<Vec<JoinHandle<()>>>,
+    workers: RefCell<Vec<(Arc<Underway>, JoinHandle<()>)>>,
     /// The user asked, so they get an answer even when there is nothing new.
     manual: Cell<bool>,
     /// Nothing is looked up before this moment.
@@ -285,6 +300,7 @@ impl Updates {
             w.set_busy(true);
         }
         let underway = Arc::new(Underway::default());
+        let its_own = underway.clone();
         self.underway.replace(Some(underway.clone()));
         let send = self.events.0.clone();
         let worker = std::thread::spawn(move || {
@@ -303,19 +319,19 @@ impl Updates {
             tell(Event::Installed(underway.clone(), done));
         });
         let mut workers = self.workers.borrow_mut();
-        workers.retain(|w| !w.is_finished());
-        workers.push(worker);
+        workers.retain(|(_, w)| !w.is_finished());
+        workers.push((its_own, worker));
     }
 
-    /// The app is quitting, and its threads end with it. An app that is being replaced is
-    /// waited for however long it takes, or there would be none left. Anything else is
-    /// cancelled, and has a few seconds to clean up.
+    /// The app is quitting, and its threads end with it. The two moves that replace it are
+    /// waited for however long they take, or there would be no app left. All the rest is
+    /// cancelled, and has a few seconds in all to clean up: the Mac may be turning off.
     pub fn leave(&self) {
         const CLEANING: Duration = Duration::from_secs(5);
-        let replacing = !self.cancel();
+        self.cancel();
         let start = Instant::now();
-        for worker in self.workers.take() {
-            while !worker.is_finished() && (replacing || start.elapsed() < CLEANING) {
+        for (underway, worker) in self.workers.take() {
+            while !worker.is_finished() && (underway.is_replacing() || start.elapsed() < CLEANING) {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -495,11 +511,21 @@ fn install(release: &Release, place: &Place, underway: &Underway, begin: &dyn Fn
     let what = ["--max-filesize", "200000000", "--output", &zip_name, &release.url];
     let done = curl(&[&limits[..], &what].concat(), underway)
         .and_then(|_| replace(&zip, &work, release.version, place, begin));
-    // With the old version still inside, it is the only copy left.
-    if done.is_err() && !work.join(OLD).exists() {
-        let _ = std::fs::remove_dir_all(&work);
+    underway.settled();
+    #[cfg(feature = "self-test")]
+    crate::selftest::pause_update();
+    if done.is_err() {
+        clean_up(&work);
     }
     done.map(|()| work)
+}
+
+/// Deletes the folder of an update that failed. With the old version still inside, it is
+/// the only copy left, and so it may be when macOS cannot tell.
+pub fn clean_up(work: &Path) {
+    if matches!(work.join(OLD).try_exists(), Ok(false)) {
+        let _ = std::fs::remove_dir_all(work);
+    }
 }
 
 /// A folder on the same disk as the app, so that moving is a single step.
@@ -559,7 +585,8 @@ pub fn replace(
     crate::selftest::pause_update();
     std::fs::rename(&new, &place.bundle).map_err(|e| {
         if let Err(e) = std::fs::rename(&old, &place.bundle) {
-            eprintln!("copylatch: cannot put the old version back: {e}");
+            // The app may be quitting, with no window left to say it.
+            eprintln!("copylatch: cannot put the old version back: {e}. It is in {}", work.display());
             return (tr().old_version_kept)(&work.to_string_lossy());
         }
         refused(e)
