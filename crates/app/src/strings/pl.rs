@@ -62,6 +62,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "teraz",
     minutes_ago: |n| format!("{n} min temu"),
+    minutes_left: |n| format!("jeszcze {n} min"),
     // "Razy" is the same for every number from 2 up.
     copied_times: |n| format!("skopiowano {n} razy"),
     image: "Obraz",
@@ -79,6 +80,12 @@ pub const STRINGS: Strings = Strings {
     unpin: "Odepnij",
     save: "Zachowaj…",
     open_page: "Otwórz stronę",
+    text_with_key: |n| format!("Tekst z kluczem, {n} {}", plural(n.into(), "wiersz", "wiersze", "wierszy")),
+    time_left: "Pozostały czas",
+    minutes: |n| format!("{n} min"),
+    show: "Pokaż",
+    hide: "Ukryj",
+    keep: "Zachowaj",
 
     selected: |n| format!("Zaznaczono {n} {}", plural(n, "element", "elementy", "elementów")),
     and_more: |n| format!("i jeszcze {n}"),
@@ -144,6 +151,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Przywrócono",
     did_resume: "Kopie są znowu zachowywane",
     undo_hint: "⌘Z, aby cofnąć",
+    hidden_key: "Ukryty klucz",
+    hidden_card: "Ukryty numer karty",
+    ends_with: |end| format!("kończy się na {end}"),
+    did_show: "Pokazano",
+    did_hide: "Ukryto",
+    did_keep: "Zachowano",
 
     general: "Ogólne",
     appearance: "Wygląd",
@@ -244,6 +257,8 @@ pub const STRINGS: Strings = Strings {
     add: "Dodaj…",
     remove: "Usuń",
     confidential_note: "Treści oznaczone przez menedżery haseł jako poufne nigdy nie są zachowywane, niezależnie od aplikacji.",
+    hide_secrets: "Ukrywaj klucze i numery kart",
+    hide_secrets_note: "Są widoczne jako kropki, znikają po 10 minutach i nigdy nie trafiają do historii, chyba że je zachowasz lub przypniesz.",
 
     version: "Wersja",
     code: "Zobacz na GitHubie",

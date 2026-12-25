@@ -3,8 +3,8 @@
 
 use crate::app::app;
 use crate::images;
-use crate::panel::{Panel, glass, keys_of, picture};
-use crate::pasteboard::MAX_BYTES;
+use crate::panel::{Panel, glass, keys_of, numbers, picture};
+use crate::pasteboard::{self, MAX_BYTES};
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
@@ -14,8 +14,8 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSControlSize, NSFont, NSLineBreakMode,
-    NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSPanel, NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -64,6 +64,7 @@ pub enum Subject {
 pub struct Several {
     /// Only the first ones: there may be a thousand.
     listed: Vec<Clip>,
+    all: Vec<i64>,
     sum: Sum,
 }
 
@@ -77,7 +78,7 @@ impl Subject {
         // "And 1 more" would take the same room as that one.
         let listed = if chosen.len() == LISTED + 1 { chosen.len() } else { LISTED.min(chosen.len()) };
         let listed = chosen[..listed].iter().filter_map(clip).collect();
-        Some(Subject::Several(Several { listed, sum: app().sum(chosen) }))
+        Some(Subject::Several(Several { listed, all: chosen.to_vec(), sum: app().sum(chosen) }))
     }
 
     /// The clip, when it is the only one.
@@ -85,6 +86,13 @@ impl Subject {
         match self {
             Subject::One(clip) => Some(clip.id),
             Subject::Several(_) => None,
+        }
+    }
+
+    fn clips(&self) -> Vec<i64> {
+        match self {
+            Subject::One(clip) => vec![clip.id],
+            Subject::Several(several) => several.all.clone(),
         }
     }
 }
@@ -203,11 +211,11 @@ impl Preview {
         let mtm = target.mtm();
         let panel = main.frame();
         let (facts, actions, pixels) = match what {
-            Subject::One(clip) => (facts(clip), actions(clip), clip.size),
+            Subject::One(clip) => (facts(clip), actions(clip, target), clip.size),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
         // The last fact leaves some room of its own, and the list of several clips does not.
-        let buttons = buttons(actions, if facts.is_empty() { 0.0 } else { 6.0 }, target);
+        let buttons = buttons(actions, &what.clips(), if facts.is_empty() { 0.0 } else { 6.0 }, target);
         // Under something this wide.
         let rows = |width: f64| facts.len().div_ceil(columns(width));
         let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
@@ -224,6 +232,7 @@ impl Preview {
         let large = large && grows;
 
         let content = match what {
+            Subject::One(clip) if clip.hidden.is_some() => hidden(mtm, clip, target.reveals(clip.id)),
             Subject::One(clip) => content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor()),
             Subject::Several(several) => Some(several.list(mtm)),
         };
@@ -397,16 +406,22 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page
 }
 
-/// What can be done with what is on show, this far from what comes before.
-fn buttons(actions: Vec<(String, Sel)>, top: f64, target: &Panel) -> Retained<Flipped> {
+/// What can be done with the clips on show, this far from what comes before.
+fn buttons(actions: Vec<(String, Sel)>, clips: &[i64], top: f64, target: &Panel) -> Retained<Flipped> {
     let mtm = target.mtm();
     let page = Flipped::new(mtm, NSRect::ZERO);
     let (mut x, mut y) = (PAD, top);
+    let clips = numbers(clips);
     for (title, action) in actions {
         // SAFETY: the actions exist on Panel, which outlives this window.
         let b = unsafe {
             NSButton::buttonWithTitle_target_action(&NSString::from_str(&title), Some(target), Some(action), mtm)
         };
+        // Another clip may be selected by the time it is pressed.
+        if let Some(cell) = b.cell() {
+            // SAFETY: it is only read back, in `Panel::given`.
+            unsafe { cell.setRepresentedObject(Some(&clips)) };
+        }
         b.setBezelStyle(NSBezelStyle::Push);
         b.setControlSize(NSControlSize::Small);
         b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -452,6 +467,21 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
             text_view(mtm, text.trim_end())
         }
     }
+}
+
+/// The dots of a key, or the key itself while the user wants to see it. VoiceOver would say
+/// it aloud, so it does not find it. It is what pasting it as plain text gives: some programs
+/// copy only a format.
+fn hidden(mtm: MainThreadMarker, clip: &Clip, shown: bool) -> Option<(Retained<NSView>, NSSize)> {
+    let text = shown.then(|| pasteboard::plain_text(&app().contents(clip.id).unwrap_or_default()));
+    let Some(text) = text.filter(|t| !t.is_empty()) else { return text_view(mtm, &views::own_title(clip)) };
+    let (view, size) = text_view(mtm, text::prefix(&text, MAX_TEXT as usize).trim_end())?;
+    view.setAccessibilityHidden(true);
+    if let Some(text) = view.downcast_ref::<NSScrollView>().and_then(|s| s.documentView()) {
+        text.setAccessibilityHidden(true);
+        text.setAccessibilityElement(false);
+    }
+    Some((view, size))
 }
 
 /// A color, with its code under it.
@@ -525,6 +555,10 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
         out.push((tr().from, site.to_string()));
     }
     out.push((tr().copied, views::full_date(c.last_at)));
+    if let Some(hidden) = &c.hidden {
+        out.push((tr().time_left, (tr().minutes)(views::minutes_left(hidden))));
+        return out;
+    }
     if c.copies > 1 {
         out.push((tr().first_time, views::full_date(c.first_at)));
         out.push((tr().copies, c.copies.to_string()));
@@ -538,7 +572,11 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     out
 }
 
-fn actions(c: &Clip) -> Vec<(String, Sel)> {
+fn actions(c: &Clip, panel: &Panel) -> Vec<(String, Sel)> {
+    if c.hidden.is_some() {
+        let show = if panel.reveals(c.id) { tr().hide } else { tr().show };
+        return vec![(show.into(), sel!(showHidden:)), (tr().keep.into(), sel!(keepClip:))];
+    }
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     if app().can_edit(c) {
         out.push((tr().edit, sel!(editClip:)));

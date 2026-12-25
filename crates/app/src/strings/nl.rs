@@ -53,6 +53,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "nu",
     minutes_ago: |n| format!("{n} min geleden"),
+    minutes_left: |n| format!("nog {n} min"),
     copied_times: |n| format!("{n} keer gekopieerd"),
     image: "Afbeelding",
     formatted_text: "Opgemaakte tekst",
@@ -69,6 +70,14 @@ pub const STRINGS: Strings = Strings {
     unpin: "Maak los",
     save: "Bewaar…",
     open_page: "Open pagina",
+    text_with_key: |n| {
+        if n == 1 { "Tekst met een sleutel, 1 regel".into() } else { format!("Tekst met een sleutel, {n} regels") }
+    },
+    time_left: "Resterende tijd",
+    minutes: |n| format!("{n} min"),
+    show: "Toon",
+    hide: "Verberg",
+    keep: "Behoud",
 
     selected: |n| format!("{n} onderdelen geselecteerd"),
     and_more: |n| format!("en nog {n}"),
@@ -134,6 +143,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Teruggezet",
     did_resume: "Kopieën worden weer bewaard",
     undo_hint: "⌘Z om te herstellen",
+    hidden_key: "Verborgen sleutel",
+    hidden_card: "Verborgen kaartnummer",
+    ends_with: |end| format!("eindigt op {end}"),
+    did_show: "Getoond",
+    did_hide: "Verborgen",
+    did_keep: "Behouden",
 
     general: "Algemeen",
     appearance: "Weergave",
@@ -234,6 +249,8 @@ pub const STRINGS: Strings = Strings {
     add: "Voeg toe…",
     remove: "Verwijder",
     confidential_note: "Inhoud die wachtwoordbeheerders als vertrouwelijk markeren, wordt nooit bewaard, uit welke app dan ook.",
+    hide_secrets: "Verberg sleutels en kaartnummers",
+    hide_secrets_note: "Ze verschijnen als puntjes, verdwijnen na 10 minuten en worden nooit in de geschiedenis bewaard, tenzij je ze behoudt of vastmaakt.",
 
     version: "Versie",
     code: "Bekijk op GitHub",

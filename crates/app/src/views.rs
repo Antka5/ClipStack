@@ -5,7 +5,7 @@ use crate::strings::{self, tr};
 use crate::system;
 use crate::voice;
 use block2::{RcBlock, StackBlock};
-use copylatch_core::{Clip, Kind, Theme, Tint, text};
+use copylatch_core::{Clip, Hidden, Kind, Sort, Theme, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver, ProtocolObject, Sel};
 use objc2::{
@@ -744,6 +744,9 @@ pub fn clip_title(c: &Clip) -> String {
 
 /// What a clip is called without a name.
 pub fn own_title(c: &Clip) -> String {
+    if let Some(lines) = c.hidden.as_ref().and_then(|h| h.secret.lines) {
+        return (tr().text_with_key)(lines);
+    }
     match (c.kind, c.size) {
         (Kind::Image, Some((w, h))) => format!("{} {w} × {h}", tr().image),
         (Kind::Image, None) => tr().image.into(),
@@ -752,11 +755,28 @@ pub fn own_title(c: &Clip) -> String {
     }
 }
 
+/// What a hidden clip is, and nothing of what is in it.
+pub fn hidden_name(hidden: &Hidden) -> &'static str {
+    match hidden.secret.sort {
+        Sort::Key => tr().hidden_key,
+        Sort::Card => tr().hidden_card,
+    }
+}
+
+/// How long a hidden clip still has. The last minute is one too.
+pub fn minutes_left(hidden: &Hidden) -> i64 {
+    ((hidden.until - system::steady()).max(1) as u64).div_ceil(60_000) as i64
+}
+
 /// The line under the title. A narrow row cuts its end, so what helps least to
 /// recognize a copy comes last.
 pub fn clip_subtitle(c: &Clip, now: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.extend(c.app_name.clone());
+    if let Some(hidden) = &c.hidden {
+        parts.push((tr().minutes_left)(minutes_left(hidden)));
+        return parts.join(" · ");
+    }
     parts.push(when(c.last_at, now));
     // For a link the site is already in the title.
     if c.kind != Kind::Link {
@@ -1170,6 +1190,9 @@ impl Front {
     /// The icon of a clip, or a symbol where there is none: another device does not say
     /// which app it was, and an app may be gone.
     pub fn of(clip: &Clip, icon: Option<Retained<NSImage>>) -> Front {
+        if let Some(hidden) = &clip.hidden {
+            return Front::Symbol(if hidden.secret.sort == Sort::Card { "creditcard" } else { "key" });
+        }
         let elsewhere = || clip.app_name.as_deref().is_some_and(strings::is_another_device);
         match icon {
             Some(icon) => Front::Icon(icon),

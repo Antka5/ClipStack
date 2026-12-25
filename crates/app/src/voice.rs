@@ -73,6 +73,16 @@ fn post(words: &str) {
 
 /// A clip in a few words, the most useful ones first.
 pub fn clip(c: &Clip, now: i64) -> String {
+    if let Some(hidden) = &c.hidden {
+        let end = hidden.secret.tail.as_deref().map(|t| {
+            // One by one, or it would be read as a word.
+            let letters: Vec<String> = t.chars().map(String::from).collect();
+            (tr().ends_with)(&letters.join(" "))
+        });
+        let name = Some(views::hidden_name(hidden).to_string());
+        let left = Some((tr().minutes_left)(views::minutes_left(hidden)));
+        return [name, end, c.app_name.clone(), left].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    }
     let mut parts = Vec::new();
     match c.kind {
         Kind::Link => parts.push(tr().link.to_string()),

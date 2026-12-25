@@ -34,8 +34,8 @@ use objc2_app_kit::{
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
     NSArray, NSData, NSIndexSet, NSInteger, NSIntersectionRect, NSMutableIndexSet, NSNotification,
-    NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
-    NSRect, NSSize, NSString, NSURL, ns_string,
+    NSNotificationCenter, NSNumber, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo,
+    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -571,6 +571,8 @@ pub struct Ivars {
     naming: RefCell<Option<Naming>>,
     preview: RefCell<Option<Rc<Preview>>>,
     preview_left: Cell<bool>,
+    /// The hidden clip whose text the preview shows, until another one is selected.
+    revealed: Cell<Option<i64>>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
     pointed: Cell<Option<i64>>,
     /// Where the mouse was when it stopped counting, for example at the last key. None
@@ -734,6 +736,7 @@ define_class!(
 
         #[unsafe(method(tableViewSelectionDidChange:))]
         fn selection_changed(&self, _: &NSNotification) {
+            self.hide_again();
             // With clips chosen one by one `set_chosen` does it, also when the rows stay the same.
             if self.ivars().chosen.borrow().is_empty() {
                 self.show_keys();
@@ -779,7 +782,7 @@ define_class!(
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
                 // On one of the chosen ones, a click is for all of them.
                 if self.order(id).is_some() {
-                    return self.choose(|ids| app().use_clips(ids, false, true));
+                    return self.choose(None, |ids| app().use_clips(ids, false, true));
                 }
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
                 self.use_one(id, plain);
@@ -878,54 +881,73 @@ define_class!(
         fn open_days(&self, calendar: &IconButton) { self.show_menu(calendar, &self.date_menu()) }
 
         #[unsafe(method(pasteClip:))]
-        fn paste_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, true)) }
+        fn paste_clip(&self, by: Option<&AnyObject>) { self.choose(by, |ids| app().use_clips(ids, false, true)) }
 
         #[unsafe(method(pastePlain:))]
-        fn paste_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, true)) }
+        fn paste_plain(&self, by: Option<&AnyObject>) { self.choose(by, |ids| app().use_clips(ids, true, true)) }
 
         #[unsafe(method(pasteOneByOne:))]
-        fn paste_one_by_one(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_in_turn(ids, false, true)) }
+        fn paste_one_by_one(&self, by: Option<&AnyObject>) { self.choose(by, |ids| app().use_in_turn(ids, false, true)) }
 
         #[unsafe(method(copyClip:))]
-        fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
+        fn copy_clip(&self, by: Option<&AnyObject>) { self.choose(by, |ids| app().use_clips(ids, false, false)) }
 
         #[unsafe(method(copyPlain:))]
-        fn copy_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, false)) }
+        fn copy_plain(&self, by: Option<&AnyObject>) { self.choose(by, |ids| app().use_clips(ids, true, false)) }
 
         #[unsafe(method(copyImageText:))]
-        fn copy_image_text(&self, _: Option<&AnyObject>) {
-            self.act(|id| {
+        fn copy_image_text(&self, by: Option<&AnyObject>) {
+            self.act(by, |id| {
                 self.try_with(&[id], |_| app().copy_image_text(id));
             });
         }
 
         #[unsafe(method(pinClip:))]
-        fn pin_clip(&self, _: Option<&AnyObject>) { self.pin() }
+        fn pin_clip(&self, by: Option<&AnyObject>) { self.pin(by) }
+
+        /// Shows a hidden clip in the preview, or hides it again.
+        #[unsafe(method(showHidden:))]
+        fn show_hidden(&self, by: Option<&AnyObject>) {
+            self.act(by, |id| {
+                // Only the selected one can be seen.
+                if self.selected() != Some(id) {
+                    let Some(row) = self.row_of(id) else { return app().beep() };
+                    self.select(row);
+                }
+                let shows = !self.reveals(id);
+                self.ivars().revealed.set(shows.then_some(id));
+                self.update_preview();
+                voice::say(|| if shows { tr().did_show } else { tr().did_hide }.into());
+            });
+        }
+
+        #[unsafe(method(keepClip:))]
+        fn keep_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| app().keep_hidden(id)) }
 
         #[unsafe(method(editClip:))]
-        fn edit_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().edit(id)) }
+        fn edit_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| app().edit(id)) }
 
         #[unsafe(method(renameClip:))]
-        fn rename_clip(&self, _: Option<&AnyObject>) { self.act(|id| self.start_naming(id)) }
+        fn rename_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| self.start_naming(id)) }
 
         #[unsafe(method(stopNaming:))]
         fn stop_naming_action(&self, _: Option<&AnyObject>) { _ = self.finish_naming() }
 
         #[unsafe(method(deleteClip:))]
-        fn delete_clip(&self, _: Option<&AnyObject>) { self.delete() }
+        fn delete_clip(&self, by: Option<&AnyObject>) { self.delete(by) }
 
         #[unsafe(method(saveClip:))]
-        fn save_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().save_image(id)) }
+        fn save_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| app().save_image(id)) }
 
         #[unsafe(method(openSource:))]
-        fn open_source(&self, _: Option<&AnyObject>) { self.act(|id| app().open_source(id)) }
+        fn open_source(&self, by: Option<&AnyObject>) { self.act(by, |id| app().open_source(id)) }
 
         #[unsafe(method(shareClip:))]
-        fn share_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().share(id)) }
+        fn share_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| app().share(id)) }
 
         #[unsafe(method(ignoreApp:))]
-        fn ignore_app(&self, _: Option<&AnyObject>) {
-            self.act(|id| {
+        fn ignore_app(&self, by: Option<&AnyObject>) {
+            self.act(by, |id| {
                 let clip = app().store().clip(id).ok().flatten();
                 if let Some((bundle, name)) = clip.and_then(|c| c.app_id.zip(c.app_name)) {
                     self.settle_text();
@@ -1025,6 +1047,21 @@ pub fn keys_of(action: Sel) -> &'static str {
     all.iter().find(|(a, _)| *a == action).map_or("", |(_, keys)| keys)
 }
 
+/// These clips, for a menu item or a button to carry.
+pub fn numbers(clips: &[i64]) -> Retained<NSArray<NSNumber>> {
+    NSArray::from_retained_slice(&clips.iter().map(|id| NSNumber::new_i64(*id)).collect::<Vec<_>>())
+}
+
+/// The clips that whoever asks for something carries. VoiceOver has nothing but them.
+fn given(by: Option<&AnyObject>) -> Option<Vec<i64>> {
+    let by = by?;
+    let of_item = by.downcast_ref::<NSMenuItem>().and_then(|i| i.representedObject());
+    let of_button = || by.downcast_ref::<NSButton>()?.cell()?.representedObject();
+    let carried = of_item.or_else(of_button);
+    let clips = carried.as_deref().unwrap_or(by).downcast_ref::<NSArray>()?;
+    Some(clips.iter().filter_map(|n| n.downcast_ref::<NSNumber>().map(|n| n.as_i64())).collect())
+}
+
 /// A translucent, rounded, floating window that never activates the app.
 pub fn glass(mtm: MainThreadMarker, window: &NSPanel, size: NSSize) -> Retained<NSVisualEffectView> {
     // SAFETY: the window is owned by a Retained, which releases it.
@@ -1095,6 +1132,7 @@ impl Panel {
             naming: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
+            revealed: Cell::new(None),
             pointed: Cell::new(None),
             resting: Cell::default(),
             trail: Cell::default(),
@@ -2302,17 +2340,17 @@ impl Panel {
         self.ivars().table.enumerateAvailableRowViewsUsingBlock(&number);
     }
 
-    fn pin(&self) {
-        let chosen = self.chosen();
+    fn pin(&self, by: Option<&AnyObject>) {
+        let chosen = self.meant(by);
         if !chosen.is_empty() {
             app().toggle_pin(&chosen);
         }
     }
 
     /// One clip or several, at once: they can come back until the panel closes.
-    fn delete(&self) {
-        let chosen = self.chosen();
-        if !chosen.is_empty() && !self.just_landed(&chosen) {
+    fn delete(&self, by: Option<&AnyObject>) {
+        let chosen = self.meant(by);
+        if !chosen.is_empty() && (given(by).is_some() || !self.just_landed(&chosen)) {
             self.settle_text();
             app().delete(&chosen);
         }
@@ -2834,7 +2872,8 @@ impl Panel {
     fn start_naming(&self, id: i64) {
         let v = self.ivars();
         let clip = app().store().clip(id).ok().flatten();
-        let Some((clip, row)) = clip.zip(self.row_of(id)) else { return };
+        // A name is written on the disk, and a hidden clip is not to leave anything there.
+        let Some((clip, row)) = clip.filter(|c| c.hidden.is_none()).zip(self.row_of(id)) else { return };
         self.ignore_mouse();
         v.table.scrollRowToVisible(row);
         let line = v.table.rowViewAtRow_makeIfNecessary(row, true);
@@ -3077,8 +3116,8 @@ impl Panel {
             36 | 76 if self.would_unfold() => self.unfold(),
             124 if sideways && self.would_unfold() => self.unfold(),
             123 if sideways && self.about() == About::Clip(true) => self.fold(),
-            36 | 76 if option => self.choose(|ids| app().use_in_turn(ids, shift, !command)),
-            36 | 76 => self.choose(|ids| app().use_clips(ids, shift, !command)),
+            36 | 76 if option => self.choose(None, |ids| app().use_in_turn(ids, shift, !command)),
+            36 | 76 => self.choose(None, |ids| app().use_clips(ids, shift, !command)),
             53 => {
                 let chosen = !v.chosen.borrow().is_empty();
                 if held.is_none() && chosen {
@@ -3093,7 +3132,7 @@ impl Panel {
             48 => self.set_filter((v.filter.get() + if shift { FILTERS.len() - 1 } else { 1 }) % FILTERS.len()),
             51 | 117 if for_clips => {
                 if !about_text {
-                    self.delete();
+                    self.delete(None);
                 }
             }
             // Whoever is still writing means the text, as everywhere else on the Mac.
@@ -3103,7 +3142,7 @@ impl Panel {
                     unsafe { e.deleteToBeginningOfLine(None) };
                 }
             }
-            51 if command => self.delete(),
+            51 if command => self.delete(None),
             _ if undo => self.at_once(event.isARepeat(), Self::undo),
             _ if command || control => {
                 let done = self.shortcut(&letter(event), command, editor.as_deref());
@@ -3146,20 +3185,20 @@ impl Panel {
             return true;
         }
         match key {
-            "p" => self.pin(),
-            "r" => self.act(|id| self.start_naming(id)),
-            "s" => self.act(|id| {
+            "p" => self.pin(None),
+            "r" => self.act(None, |id| self.start_naming(id)),
+            "s" => self.act(None, |id| {
                 if matches!(app().store().clip(id), Ok(Some(c)) if c.kind == Kind::Image) {
                     app().save_image(id);
                 }
             }),
-            "o" => self.act(|id| app().open_source(id)),
-            "e" => self.act(|id| app().edit(id)),
+            "o" => self.act(None, |id| app().open_source(id)),
+            "e" => self.act(None, |id| app().edit(id)),
             "n" => app().new_text(),
             "," => app().open_settings(),
             // Copies the clip, unless part of the search text is selected.
             "c" if editor.is_none_or(|e| e.selectedRange().length == 0) => {
-                self.choose(|ids| app().use_clips(ids, false, false));
+                self.choose(None, |ids| app().use_clips(ids, false, false));
             }
             "a" | "c" | "v" | "x" => return editor.is_some_and(|e| views::edit_key(e, key, false)),
             k => match k.parse::<u32>() {
@@ -3178,25 +3217,40 @@ impl Panel {
         true
     }
 
-    /// Runs `f` on the selected clip, if it is the only one: for what makes no sense with
-    /// several.
-    fn act(&self, f: impl FnOnce(i64)) {
+    /// The clips that a command is about: those its menu, its button or VoiceOver had when it
+    /// was offered, whatever has happened to the list since then, and otherwise the selected
+    /// ones. It beeps if they have gone.
+    fn meant(&self, by: Option<&AnyObject>) -> Vec<i64> {
+        let Some(mut given) = given(by) else { return self.chosen() };
+        let deleted = app().deleted();
+        given.retain(|id| !deleted.contains(id) && matches!(app().store().clip(*id), Ok(Some(_))));
+        if given.is_empty() {
+            app().beep();
+        }
+        given
+    }
+
+    /// Runs `f` on the clip that is meant, or on the selected one, if it is the only one: for
+    /// what makes no sense with several.
+    fn act(&self, by: Option<&AnyObject>, f: impl FnOnce(i64)) {
         self.stop_naming(true);
-        if let Some(id) = self.selected() {
+        let one = if given(by).is_some() { self.meant(by).first().copied() } else { self.selected() };
+        if let Some(id) = one {
             f(id);
         }
     }
 
-    /// Runs `f` on all the selected clips, in the order they were chosen, or on the one
+    /// Runs `f` on all the clips that are meant, in the order they were chosen, or on the one
     /// at the top when there are none. Only to copy or paste: whatever changes a clip
     /// waits for a choice. A title that is selected is not a clip. False means that it could
     /// not.
-    fn choose(&self, f: impl FnOnce(&[i64]) -> bool) {
-        if self.is_on_title() {
+    fn choose(&self, by: Option<&AnyObject>, f: impl FnOnce(&[i64]) -> bool) {
+        let free = given(by).is_none();
+        if free && self.is_on_title() {
             return;
         }
-        let mut chosen = self.chosen();
-        if chosen.is_empty() {
+        let mut chosen = self.meant(by);
+        if chosen.is_empty() && free {
             chosen.extend(self.first());
         }
         if !chosen.is_empty() {
@@ -3324,7 +3378,7 @@ impl Panel {
         }
     }
 
-    fn add_action(&self, menu: &NSMenu, title: &str, symbol: &str, action: Sel) {
+    fn add_action(&self, menu: &NSMenu, clips: &[i64], title: &str, symbol: &str, action: Sel) {
         // SAFETY: every action passed here exists on this class.
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -3335,19 +3389,22 @@ impl Panel {
             )
         };
         // SAFETY: the menu belongs to the table, which this object outlives.
-        unsafe { item.setTarget(Some(self)) };
+        unsafe {
+            item.setTarget(Some(self));
+            item.setRepresentedObject(Some(&numbers(clips)));
+        }
         views::set_symbol(&item, symbol);
         views::set_keys(&item, keys_of(action));
         menu.addItem(&item);
     }
 
-    fn add_pin(&self, menu: &NSMenu, pinned: bool) {
+    fn add_pin(&self, menu: &NSMenu, clips: &[i64], pinned: bool) {
         let (title, symbol) = if pinned { (tr().unpin, "pin.slash") } else { (tr().pin, "pin") };
-        self.add_action(menu, title, symbol, sel!(pinClip:));
+        self.add_action(menu, clips, title, symbol, sel!(pinClip:));
     }
 
     fn add_actions_to_several(&self, menu: &NSMenu, chosen: &[i64]) {
-        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, chosen, title, symbol, action);
         let sum = app().sum(chosen);
         if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
             if app().pastes() {
@@ -3357,7 +3414,7 @@ impl Panel {
         }
         add(tr().one_by_one, "list.number", sel!(pasteOneByOne:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        self.add_pin(menu, sum.all_pinned());
+        self.add_pin(menu, chosen, sum.all_pinned());
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         add(&(tr().delete_clips)(chosen.len() as u64), "trash", sel!(deleteClip:));
     }
@@ -3365,7 +3422,7 @@ impl Panel {
     /// Everything that can be done with a clip. VoiceOver offers it too, on its row.
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
-        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, &[id], title, symbol, action);
         let formatted = app().has_format(&clip);
         if app().pastes() {
             add(tr().paste, "doc.on.clipboard", sel!(pasteClip:));
@@ -3379,6 +3436,12 @@ impl Panel {
                 add(tr().copy_plain, "doc.plaintext", sel!(copyPlain:));
             }
         }
+        if clip.hidden.is_some() {
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+            let (show, symbol) = if self.reveals(id) { (tr().hide, "eye.slash") } else { (tr().show, "eye") };
+            add(show, symbol, sel!(showHidden:));
+            add(tr().keep, "tray.and.arrow.down", sel!(keepClip:));
+        }
         if app().can_edit(&clip) {
             add(tr().edit, "square.and.pencil", sel!(editClip:));
         }
@@ -3386,8 +3449,10 @@ impl Panel {
             add(tr().copy_text, "text.viewfinder", sel!(copyImageText:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        self.add_pin(menu, clip.pinned);
-        add(tr().rename, "pencil", sel!(renameClip:));
+        self.add_pin(menu, &[id], clip.pinned);
+        if clip.hidden.is_none() {
+            add(tr().rename, "pencil", sel!(renameClip:));
+        }
         if clip.kind == Kind::Image {
             add(tr().save_image, "square.and.arrow.down", sel!(saveClip:));
         }
@@ -3515,7 +3580,7 @@ impl Panel {
     /// The same as a click on a clip.
     pub fn press(&self, id: i64) -> bool {
         if self.order(id).is_some() {
-            self.soon(sel!(pasteClip:), 0.0);
+            self.soon_by(sel!(pasteClip:), Some(&numbers(&self.chosen())), 0.0);
             return true;
         }
         self.run(id, sel!(pasteClip:))
@@ -3529,7 +3594,7 @@ impl Panel {
         self.stop_naming(true);
         let Some(row) = self.row_of(id) else { return false };
         self.select(row);
-        self.soon(action, 0.0);
+        self.soon_by(action, Some(&numbers(&[id])), 0.0);
         true
     }
 
@@ -3541,10 +3606,15 @@ impl Panel {
 
     /// Runs an action of this class once, `delay` seconds after the last request.
     fn soon(&self, action: Sel, delay: f64) {
-        // SAFETY: callers pass an action this class implements.
+        self.soon_by(action, None, delay);
+    }
+
+    /// The same, as if `by` had asked for it.
+    fn soon_by(&self, action: Sel, by: Option<&AnyObject>, delay: f64) {
+        // SAFETY: callers pass an action this class implements, which takes any object.
         unsafe {
-            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, action, None);
-            self.performSelector_withObject_afterDelay(action, None, delay);
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, action, by);
+            self.performSelector_withObject_afterDelay(action, by, delay);
         }
     }
 
@@ -3556,8 +3626,20 @@ impl Panel {
         p.close();
     }
 
+    /// Whether the preview shows this clip, which is a hidden one.
+    pub fn reveals(&self, id: i64) -> bool {
+        self.ivars().revealed.get() == Some(id)
+    }
+
+    fn hide_again(&self) {
+        if self.selected().is_none_or(|id| !self.reveals(id)) {
+            self.ivars().revealed.set(None);
+        }
+    }
+
     pub fn update_preview(&self) {
         let v = self.ivars();
+        self.hide_again();
         let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();

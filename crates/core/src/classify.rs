@@ -225,10 +225,13 @@ impl Capture {
             }
             Kind::Text | Kind::Link => {
                 h.update(b"text\0");
-                match self.text() {
-                    Some(t) => h.update(t.as_bytes()),
-                    None => self.reps.iter().for_each(|r| h.update(&r.data)),
+                if let Some(t) = self.text() {
+                    h.update(t.as_bytes());
                 }
+                // An item without a plain text has only its formats to tell it apart.
+                let readable = |r: &Representation| r.uti == uti::TEXT && std::str::from_utf8(&r.data).is_ok();
+                let plain = |item| self.reps.iter().any(|r| r.item == item && readable(r));
+                self.reps.iter().filter(|r| !plain(r.item)).for_each(|r| h.update(&r.data));
             }
         }
         h.finalize().into()
@@ -453,6 +456,13 @@ mod tests {
         let b = cap(&[(uti::TEXT, "ciao"), (uti::HTML, "<b>ciao</b>")]);
         assert_eq!(a.fingerprint(Kind::Text), b.fingerprint(Kind::Text));
         assert_ne!(a.fingerprint(Kind::Text), cap(&[(uti::TEXT, "Ciao")]).fingerprint(Kind::Text));
+    }
+
+    #[test]
+    fn fingerprint_looks_at_every_item() {
+        let next_to = |html| items(&[(uti::TEXT, "ciao"), (uti::HTML, html)]).fingerprint(Kind::Text);
+        assert_ne!(next_to("<b>uno</b>"), cap(&[(uti::TEXT, "ciao")]).fingerprint(Kind::Text));
+        assert_ne!(next_to("<b>uno</b>"), next_to("<b>due</b>"));
     }
 
     /// One format per item, as when several things are copied together.

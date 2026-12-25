@@ -132,6 +132,8 @@ pub struct Settings {
     pub save_files: bool,
     /// Read the text inside images, to search and copy it.
     pub read_images: bool,
+    /// Hold keys and card numbers only in memory, for some minutes.
+    pub hide_secrets: bool,
     /// Days to keep each kind. 0 means forever.
     pub text_days: u32,
     pub image_days: u32,
@@ -169,6 +171,7 @@ impl Default for Settings {
             save_images: true,
             save_files: true,
             read_images: true,
+            hide_secrets: true,
             text_days: 0,
             image_days: 90,
             file_days: 90,
@@ -270,6 +273,7 @@ impl Settings {
             ("save_images", b(self.save_images)),
             ("save_files", b(self.save_files)),
             ("read_images", b(self.read_images)),
+            ("hide_secrets", b(self.hide_secrets)),
             ("text_days", self.text_days.to_string()),
             ("image_days", self.image_days.to_string()),
             ("file_days", self.file_days.to_string()),
@@ -322,6 +326,7 @@ impl Settings {
             save_images: flag("save_images", d.save_images),
             save_files: flag("save_files", d.save_files),
             read_images: flag("read_images", d.read_images),
+            hide_secrets: flag("hide_secrets", d.hide_secrets),
             text_days: number("text_days", d.text_days),
             image_days: number("image_days", d.image_days),
             file_days: number("file_days", d.file_days),

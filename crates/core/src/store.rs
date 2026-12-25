@@ -2,11 +2,13 @@
 //! asks for the rest when a row becomes visible.
 
 use crate::erasing::{Expired, RESERVE, give_reserve};
+use crate::hidden::{self, Hidden};
 use crate::{
     Capture, Kind, Query, Representation, Settings, Sum,
     classify::is_image,
     query::Days,
     rescue::{Rescued, rescue},
+    secrets::{Secret, Sort},
     text,
 };
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
@@ -94,6 +96,8 @@ pub struct Store {
     pub(crate) expired: RefCell<Option<Expired>>,
     /// Something could not be read or written because the file is damaged.
     damaged: Cell<bool>,
+    /// There may be hidden clips.
+    pub(crate) holds: Cell<bool>,
 }
 
 /// Small preview made when the image was copied.
@@ -136,6 +140,8 @@ pub struct Clip {
     pub pinned: bool,
     pub bytes: u64,
     pub size: Option<(u32, u32)>,
+    /// It has a key or a card number, and is only in memory. The title is made of dots.
+    pub hidden: Option<Hidden>,
 }
 
 /// How long and how much to keep. Pinned clips are never touched.
@@ -293,6 +299,7 @@ impl Store {
              PRAGMA journal_size_limit = 1000000;",
         )?;
         upgrade(&mut db)?;
+        db.execute_batch(hidden::TABLES)?;
         db.set_prepared_statement_cache_capacity(12);
         let store = Store {
             db,
@@ -302,8 +309,11 @@ impl Store {
             wiped: Cell::default(),
             expired: RefCell::default(),
             damaged: Cell::default(),
+            holds: Cell::default(),
         };
         store.resume_erasing()?;
+        // Rows of dots from a crash. With a full disk or a locked file they go later.
+        let _ = store.forget_hidden();
         Ok(store)
     }
 
@@ -379,6 +389,7 @@ impl Store {
             None => add(&tx, c, kind, thumb, &print, bytes, now)?,
         };
         fill(&tx, id, c)?;
+        hidden::drop_twin(&tx, &print)?;
         tx.commit()?;
         Ok(Inserted { id, new: old.is_none() })
     }
@@ -414,6 +425,7 @@ impl Store {
         if !text::title(name).is_empty() {
             call(&tx, id, name, &there)?;
         }
+        hidden::drop_twin(&tx, &c.fingerprint(kind))?;
         tx.commit()?;
         Ok(Inserted { id, new: old.is_none() })
     }
@@ -436,15 +448,8 @@ impl Store {
             forget_cleared(&tx, &print, self.clearing.get())?;
         }
         let (twin, print) = same_text(&tx, c, kind, id)?;
-        // Another clip with that same text leaves its pin and its name, and goes.
-        tx.execute(
-            "UPDATE clips SET pin = COALESCE(clips.pin, twin.pin), name = COALESCE(clips.name, twin.name),
-             name_folded = COALESCE(clips.name_folded, twin.name_folded)
-             FROM (SELECT pin, name, name_folded FROM clips WHERE id = ?2) AS twin
-             WHERE clips.id = ?1",
-            params![id, twin],
-        )?;
-        tx.execute("DELETE FROM clips WHERE id = ?1", [twin])?;
+        join_twin(&tx, id, twin)?;
+        hidden::drop_twin(&tx, &c.fingerprint(kind))?;
         tx.execute(
             "UPDATE clips SET kind = ?2, title = ?3, fingerprint = ?4, bytes = ?5 WHERE id = ?1",
             params![id, kind as i64, c.title(kind), &print[..], bytes as i64],
@@ -516,15 +521,26 @@ impl Store {
         self.db
             .prepare_cached(&format!(
                 "SELECT id, kind, title, app_id, app_name, source_url, first_at, last_at, copies,
-                 pin IS NOT NULL, bytes, width, height, name FROM clips WHERE id = ?1 AND {}",
+                 pin IS NOT NULL, bytes, width, height, name, until, card, tail, lines
+                 FROM clips LEFT JOIN held ON clip = id WHERE id = ?1 AND {}",
                 self.there("clips")
             ))?
             .query_row([id], |r| {
                 let (w, h): (Option<u32>, Option<u32>) = (r.get(11)?, r.get(12)?);
+                let until: Option<i64> = r.get(14)?;
+                let hidden = match until {
+                    Some(until) => {
+                        let sort = if r.get(15)? { Sort::Card } else { Sort::Key };
+                        Some(Hidden { until, secret: Secret { sort, tail: r.get(16)?, lines: r.get(17)? } })
+                    }
+                    None => None,
+                };
+                let title: String = r.get(2)?;
+                let tail = hidden.as_ref().and_then(|h| h.secret.tail.as_deref()).unwrap_or_default();
                 Ok(Clip {
                     id: r.get(0)?,
                     kind: Kind::from_i64(r.get(1)?),
-                    title: r.get(2)?,
+                    title: title + tail,
                     name: r.get(13)?,
                     app_id: r.get(3)?,
                     app_name: r.get(4)?,
@@ -535,6 +551,7 @@ impl Store {
                     pinned: r.get(9)?,
                     bytes: r.get::<_, i64>(10)? as u64,
                     size: w.zip(h),
+                    hidden,
                 })
             })
             .optional()
@@ -569,7 +586,10 @@ impl Store {
             return Ok(Vec::new());
         }
         self.db
-            .prepare_cached("SELECT item, uti, data FROM reps WHERE clip = ?1 ORDER BY item, seq")?
+            .prepare_cached(&format!(
+                "SELECT item, uti, data FROM {} WHERE clip = ?1 ORDER BY item, seq",
+                self.contents_of(id)?
+            ))?
             .query_map([id], |r| Ok(Representation { item: r.get(0)?, uti: r.get(1)?, data: r.get(2)? }))?
             .collect()
     }
@@ -648,9 +668,10 @@ impl Store {
         if id == self.leaving.get() {
             return Ok(None);
         }
-        let mut texts = self.db.prepare_cached(
-            "SELECT substr(data, 1, ?2) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item",
-        )?;
+        let mut texts = self.db.prepare_cached(&format!(
+            "SELECT substr(data, 1, ?2) FROM {} WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item",
+            self.contents_of(id)?
+        ))?;
         let texts: Vec<Vec<u8>> = texts.query_map(params![id, max_bytes], |r| r.get(0))?.collect::<Result<_>>()?;
         if texts.is_empty() {
             return Ok(None);
@@ -669,18 +690,20 @@ impl Store {
     /// How long the text is, in bytes, without reading it. Zero when there is none.
     pub fn text_bytes(&self, id: i64) -> Result<u64> {
         self.db
-            .prepare_cached(
-                "SELECT COALESCE(SUM(length(data)), 0) FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text'",
-            )?
+            .prepare_cached(&format!(
+                "SELECT COALESCE(SUM(length(data)), 0) FROM {} WHERE clip = ?1 AND uti = 'public.utf8-plain-text'",
+                self.contents_of(id)?
+            ))?
             .query_row([id], |r| Ok(r.get::<_, i64>(0)? as u64))
     }
 
     /// Whether there is more than plain text, without reading it: it may be large.
     pub fn is_formatted(&self, id: i64) -> Result<bool> {
         self.db
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM reps WHERE clip = ?1 AND uti IN ('public.html', 'public.rtf'))",
-            )?
+            .prepare_cached(&format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE clip = ?1 AND uti IN ('public.html', 'public.rtf'))",
+                self.contents_of(id)?
+            ))?
             .query_row([id], |r| r.get(0))
     }
 
@@ -702,6 +725,7 @@ impl Store {
     fn pin(&self, id: i64, pinned: bool) -> Result<()> {
         let there = self.there("clips");
         if pinned {
+            self.reveal(id)?;
             return pin(&self.db, id, &there);
         }
         self.db.execute(&format!("UPDATE clips SET pin = NULL WHERE id = ?1 AND {there}"), [id]).map(drop)
@@ -846,6 +870,7 @@ impl Store {
 
     /// What was cleared is not a part of the history to keep.
     fn finish_clearing(&self, settings: bool) -> Result<()> {
+        self.forget_hidden()?;
         while self.clear_some()? {}
         if !settings {
             self.db.execute("DELETE FROM settings", [])?;
@@ -975,7 +1000,7 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
 }
 
 /// For whoever has cleared the history, what is still there is not.
-fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
+pub(crate) fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result<()> {
     let sql = "DELETE FROM clips WHERE fingerprint = ?1 AND pin IS NULL AND id <= ?2";
     db.execute(sql, params![print, last]).map(drop)
 }
@@ -1051,10 +1076,31 @@ fn plain_text(db: &Connection, id: i64) -> Result<Vec<u8>> {
     Ok(texts.join(&b'\n'))
 }
 
+/// Another clip with that same text leaves its pin and its name, and goes.
+pub(crate) fn join_twin(db: &Connection, id: i64, twin: Option<i64>) -> Result<()> {
+    db.execute(
+        "UPDATE clips SET pin = COALESCE(clips.pin, twin.pin), name = COALESCE(clips.name, twin.name),
+         name_folded = COALESCE(clips.name_folded, twin.name_folded)
+         FROM (SELECT pin, name, name_folded FROM clips WHERE id = ?2) AS twin
+         WHERE clips.id = ?1",
+        params![id, twin],
+    )?;
+    db.execute("DELETE FROM clips WHERE id = ?1", [twin]).map(drop)
+}
+
 /// Writes the contents of a clip.
 pub(crate) fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
-    let mut row = db.prepare_cached("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)")?;
-    for (seq, r) in c.reps.iter().enumerate() {
+    fill_in(db, "reps", id, c.reps.iter())
+}
+
+pub(crate) fn fill_in<'a>(
+    db: &Connection,
+    table: &str,
+    id: i64,
+    reps: impl Iterator<Item = &'a Representation>,
+) -> Result<()> {
+    let mut row = db.prepare_cached(&format!("INSERT INTO {table} VALUES(?1,?2,?3,?4,?5)"))?;
+    for (seq, r) in reps.enumerate() {
         row.execute(params![id, r.item, seq as i64, r.uti, r.data])?;
     }
     Ok(())

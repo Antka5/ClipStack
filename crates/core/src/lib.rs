@@ -3,9 +3,11 @@
 
 pub mod classify;
 mod erasing;
+pub mod hidden;
 pub mod query;
 pub mod reading;
 mod rescue;
+pub mod secrets;
 pub mod settings;
 pub mod several;
 pub mod store;
@@ -13,7 +15,9 @@ pub mod text;
 pub mod version;
 
 pub use classify::{Capture, Representation, uti};
+pub use hidden::Hidden;
 pub use query::Query;
+pub use secrets::{Secret, Sort};
 pub use settings::{Arrangement, Hotkey, Look, PanelPosition, Settings, Theme, Tint};
 pub use several::{Sum, Together};
 pub use store::{Clip, Inserted, Keep, Recovered, Retention, Row, Store};

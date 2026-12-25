@@ -53,6 +53,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "ahora",
     minutes_ago: |n| format!("hace {n} min"),
+    minutes_left: |n| format!("quedan {n} min"),
     copied_times: |n| format!("copiado {n} veces"),
     image: "Imagen",
     formatted_text: "Texto con formato",
@@ -69,6 +70,14 @@ pub const STRINGS: Strings = Strings {
     unpin: "Desfijar",
     save: "Guardar…",
     open_page: "Abrir página",
+    text_with_key: |n| {
+        if n == 1 { "Texto con una clave, 1 línea".into() } else { format!("Texto con una clave, {n} líneas") }
+    },
+    time_left: "Tiempo restante",
+    minutes: |n| format!("{n} min"),
+    show: "Mostrar",
+    hide: "Ocultar",
+    keep: "Conservar",
 
     selected: |n| format!("{n} elementos seleccionados"),
     and_more: |n| format!("y {n} más"),
@@ -134,6 +143,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Restaurado",
     did_resume: "Las copias se guardan de nuevo",
     undo_hint: "⌘Z para deshacer",
+    hidden_key: "Clave oculta",
+    hidden_card: "Número de tarjeta oculto",
+    ends_with: |end| format!("termina en {end}"),
+    did_show: "Mostrado",
+    did_hide: "Oculto",
+    did_keep: "Conservado",
 
     general: "General",
     appearance: "Aspecto",
@@ -234,6 +249,8 @@ pub const STRINGS: Strings = Strings {
     add: "Añadir…",
     remove: "Eliminar",
     confidential_note: "El contenido que los gestores de contraseñas marcan como confidencial no se guarda nunca, sea cual sea la app.",
+    hide_secrets: "Ocultar claves y números de tarjeta",
+    hide_secrets_note: "Aparecen como puntos, desaparecen a los 10 minutos y no se guardan nunca en el historial, salvo que los conserves o los fijes.",
 
     version: "Versión",
     code: "Ver en GitHub",

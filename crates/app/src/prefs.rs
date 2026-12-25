@@ -123,11 +123,12 @@ enum Field {
     Images,
     Files,
     ReadImages,
+    Secrets,
     Updates,
 }
 
 impl Field {
-    const ALL: [Field; 20] = [
+    const ALL: [Field; 21] = [
         Field::Language,
         Field::Position,
         Field::Paste,
@@ -147,6 +148,7 @@ impl Field {
         Field::Images,
         Field::Files,
         Field::ReadImages,
+        Field::Secrets,
         Field::Updates,
     ];
 }
@@ -667,6 +669,7 @@ impl Prefs {
             pinned: false,
             bytes: 0,
             size: None,
+            hidden: None,
         };
         let ours = NSApplication::sharedApplication(mtm).applicationIconImage();
         for old in v.sample.subviews().iter() {
@@ -900,7 +903,9 @@ impl Prefs {
         buttons.addArrangedSubview(&remove);
         let _ = self.ivars().remove.set(remove);
         let note = self.note(tr().confidential_note);
-        self.page(&[&[(tr().ignored_apps, &scroll), ("", &buttons), ("", &note)]])
+        let hide = self.checkbox(Field::Secrets, tr().hide_secrets, app().settings().hide_secrets);
+        let hide = self.column(&[&hide, &self.note(tr().hide_secrets_note)]);
+        self.page(&[&[(tr().ignored_apps, &scroll), ("", &buttons), ("", &note)], &[("", &hide)]])
     }
 
     fn about(&self) -> Retained<NSView> {
@@ -1093,6 +1098,7 @@ impl Prefs {
             Field::Images => s.save_images = on,
             Field::Files => s.save_files = on,
             Field::ReadImages => s.read_images = on,
+            Field::Secrets => s.hide_secrets = on,
             Field::Updates => s.check_updates = on,
         }
         let heard = matches!(field, Field::Sound | Field::SoundName) && s.sound;

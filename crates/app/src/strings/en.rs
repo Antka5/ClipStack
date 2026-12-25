@@ -84,6 +84,8 @@ pub const STRINGS: Strings = Strings {
     // "Image" is also the name of saved pictures.
     now: "now",
     minutes_ago: |n| format!("{n} min ago"),
+    // After the app of a key, which goes away by itself: "Terminal · 9 min left".
+    minutes_left: |n| format!("{n} min left"),
     copied_times: |n| format!("copied {n} times"),
     image: "Image",
     formatted_text: "Formatted text",
@@ -101,6 +103,15 @@ pub const STRINGS: Strings = Strings {
     unpin: "Unpin",
     save: "Save…",
     open_page: "Open Page",
+    // A key or a card number, which is hidden and goes away by itself. The first is its title in
+    // the list, when it is inside a longer text. "Time left" is followed by the next one, and then
+    // three buttons: "Keep" writes it in the history.
+    text_with_key: |n| if n == 1 { "Text with a key, 1 line".into() } else { format!("Text with a key, {n} lines") },
+    time_left: "Time left",
+    minutes: |n| format!("{n} min"),
+    show: "Show",
+    hide: "Hide",
+    keep: "Keep",
 
     // The same with several clips, always two or more. The first ones are listed, and
     // "and 5 more" follows. Then one of the next two when they cannot be copied.
@@ -189,6 +200,14 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Restored",
     did_resume: "Copies are saved again",
     undo_hint: "⌘Z to undo",
+    // Read in place of a key: "Hidden key, ends with 3 f 9 a, Terminal, 9 min left". The first two
+    // are also the text of a notification. Then what was done with it, after the buttons above.
+    hidden_key: "Hidden key",
+    hidden_card: "Hidden card number",
+    ends_with: |end| format!("ends with {end}"),
+    did_show: "Shown",
+    did_hide: "Hidden",
+    did_keep: "Kept",
 
     // Settings: the pages.
     general: "General",
@@ -305,6 +324,8 @@ pub const STRINGS: Strings = Strings {
     add: "Add…",
     remove: "Remove",
     confidential_note: "Content marked as confidential by password managers is never saved, whatever the app.",
+    hide_secrets: "Hide keys and card numbers",
+    hide_secrets_note: "They appear as dots, go away after 10 minutes and are never saved in the history, unless you keep or pin them.",
 
     // Settings, About.
     version: "Version",
