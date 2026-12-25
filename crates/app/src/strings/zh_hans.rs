@@ -260,6 +260,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "已删除的项目仍在磁盘上",
     settings_not_saved: "设置未能存储",
     settings_not_saved_detail: "在退出 Copylatch 之前仍然有效，Copylatch 会继续尝试存储。请确认磁盘未满。",
+    not_cleared: "部分历史记录未能清除",
     copy_refused: "macOS 未接受此拷贝",
     text_not_saved: "文本未能存储",
     history_damaged: "历史记录已损坏",

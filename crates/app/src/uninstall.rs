@@ -50,7 +50,7 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
         }
     })?;
     if let Err(why) = app().erase(keep) {
-        explain(tr().not_all_deleted, &left(&why));
+        explain(tr().not_all_deleted, &left(&why, keep));
     }
     if let Some(id) = id {
         clean_up(&id, std::process::id(), keep);
@@ -110,8 +110,12 @@ impl Question {
     }
 }
 
-/// What to do with the data that is still there, and why it is.
-pub fn left(why: &str) -> String {
+/// What to do with the data that is still there, and why it is. Not when some of it was to
+/// stay: that is in the same folder.
+pub fn left(why: &str, keep: Keep) -> String {
+    if keep != Keep::default() {
+        return why.into();
+    }
     format!("{}\n({why})", tr().left_detail)
 }
 

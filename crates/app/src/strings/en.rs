@@ -314,6 +314,8 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved: "The settings were not saved",
     // Under "The settings were not saved", in a window. "They" are the settings.
     settings_not_saved_detail: "They work until you quit Copylatch, which keeps trying to save them. Make sure your disk is not full.",
+    // A window, with the reason that macOS gives under it.
+    not_cleared: "Not all of the history was cleared",
     // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",

@@ -331,11 +331,19 @@ struct Naming {
 /// in another place. No other app knows this type.
 pub const PLACE_ONLY: &str = "io.github.antka5.clipstack.place";
 
+/// Seconds that the footer says what could not be done.
+fn passing() -> f64 {
+    #[cfg(feature = "self-test")]
+    return crate::selftest::passing();
+    #[cfg(not(feature = "self-test"))]
+    4.0
+}
+
 /// Something that has just happened, said in the footer in place of the keys.
 struct Notice {
     text: String,
-    /// The title of its button and what that does, if anything can be done about it.
-    button: Option<(&'static str, Sel)>,
+    /// The title of its button and what that does.
+    button: (&'static str, Sel),
 }
 
 /// Something that can be dragged into another app.
@@ -352,6 +360,8 @@ pub struct Ivars {
     hint: Retained<NSTextField>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
+    /// Something that could not be done, over the notice for a few seconds.
+    passing: RefCell<Option<String>>,
     notice_button: OnceCell<Retained<NSButton>>,
     pause: OnceCell<Retained<IconButton>>,
     /// Only there when it has something to undo.
@@ -657,6 +667,9 @@ define_class!(
             });
         }
 
+        #[unsafe(method(endPassing:))]
+        fn end_passing_action(&self, _: Option<&AnyObject>) { self.end_passing() }
+
         #[unsafe(method(undoLast:))]
         fn undo_last(&self, _: Option<&AnyObject>) { self.take_back() }
     }
@@ -732,6 +745,7 @@ impl Panel {
             readable: Cell::new(true),
             hint: views::label(mtm, "", 11.0, &soft),
             notice: RefCell::default(),
+            passing: RefCell::default(),
             notice_button: OnceCell::new(),
             pause: OnceCell::new(),
             reset: OnceCell::new(),
@@ -930,7 +944,7 @@ impl Panel {
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
+        let undo = self.show_notice(t.did_delete, (t.undo, sel!(undoLast:)));
         self.end_notice();
         let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
@@ -1172,7 +1186,8 @@ impl Panel {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
-        let notice = v.notice.borrow().as_ref().map(|n| n.text.clone());
+        let passing = v.passing.borrow().clone();
+        let notice = passing.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
         // What is broken comes before what is only going on.
         let fault = || app().troubles().fault().map(Trouble::text);
         let hint = notice.or_else(fault).or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
@@ -1191,13 +1206,37 @@ impl Panel {
 
     /// Says something in the footer until the user does something else or the panel closes.
     /// `button` is a title and an action of this class. Gives the width it would like.
-    pub fn show_notice(&self, text: &str, button: Option<(&'static str, Sel)>) -> f64 {
+    pub fn show_notice(&self, text: &str, button: (&'static str, Sel)) -> f64 {
+        self.ivars().passing.take();
         self.ivars().notice.replace(Some(Notice { text: text.into(), button }));
         self.update_footer()
     }
 
+    /// Says for a few seconds that something was not done: there is nothing to press. A
+    /// notice with a button comes back afterwards.
+    pub fn show_passing(&self, text: &str) {
+        self.ivars().passing.replace(Some(text.into()));
+        self.update_footer();
+        self.soon(sel!(endPassing:), passing());
+    }
+
+    fn end_passing(&self) {
+        if self.ivars().passing.take().is_some() {
+            self.update_footer();
+        }
+    }
+
+    /// This is not true any more, if it is what the footer says.
+    pub fn stop_saying(&self, text: &str) {
+        if self.ivars().passing.borrow().as_deref() == Some(text) {
+            self.end_passing();
+        }
+    }
+
     pub fn end_notice(&self) {
-        if self.ivars().notice.take().is_some() {
+        let v = self.ivars();
+        let (passing, notice) = (v.passing.take(), v.notice.take());
+        if passing.is_some() || notice.is_some() {
             self.update_footer();
         }
     }
@@ -1219,7 +1258,7 @@ impl Panel {
         let Some(b) = v.notice_button.get() else { return 0.0 };
         let room = v.window.frame().size.width - BUTTONS;
         let notice = v.notice.borrow();
-        let button = notice.as_ref().and_then(|n| n.button);
+        let button = notice.as_ref().filter(|_| v.passing.borrow().is_none()).map(|n| n.button);
         b.setHidden(button.is_none());
         let text = v.hint.cell().map_or(0.0, |c| c.cellSize().width).ceil();
         let (width, all) = match button {

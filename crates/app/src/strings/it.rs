@@ -260,6 +260,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "Un elemento eliminato è ancora sul disco",
     settings_not_saved: "Le impostazioni non sono state salvate",
     settings_not_saved_detail: "Valgono finché non esci da Copylatch, che continuerà a provare a salvarle. Controlla che il disco non sia pieno.",
+    not_cleared: "Non tutta la cronologia è stata svuotata",
     copy_refused: "macOS non ha accettato questa copia",
     text_not_saved: "Il testo non è stato salvato",
     history_damaged: "La cronologia era danneggiata",

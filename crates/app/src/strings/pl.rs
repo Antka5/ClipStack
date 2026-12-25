@@ -270,6 +270,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "Usunięty element jest nadal na dysku",
     settings_not_saved: "Ustawienia nie zostały zachowane",
     settings_not_saved_detail: "Działają do zakończenia Copylatch, który będzie nadal próbował je zachować. Upewnij się, że dysk nie jest pełny.",
+    not_cleared: "Nie cała historia została wyczyszczona",
     copy_refused: "macOS nie przyjął tej kopii",
     text_not_saved: "Tekst nie został zachowany",
     history_damaged: "Historia była uszkodzona",

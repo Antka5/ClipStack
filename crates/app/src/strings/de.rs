@@ -262,6 +262,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "Gelöschtes Element ist noch auf dem Volume",
     settings_not_saved: "Einstellungen wurden nicht gesichert",
     settings_not_saved_detail: "Sie gelten, bis du Copylatch beendest. Copylatch versucht weiter, sie zu sichern. Stelle sicher, dass dein Volume nicht voll ist.",
+    not_cleared: "Nicht der ganze Verlauf wurde gelöscht",
     copy_refused: "macOS hat diese Kopie nicht angenommen",
     text_not_saved: "Der Text wurde nicht gesichert",
     history_damaged: "Der Verlauf war beschädigt",

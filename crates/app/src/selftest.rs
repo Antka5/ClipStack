@@ -92,6 +92,12 @@ thread_local! {
     static REHEARSAL: Cell<(&'static str, f64)> = const { Cell::new(("--hidden", 0.0)) };
     static FAILED: Cell<u32> = const { Cell::new(0) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// Seconds that a passing notice stays in the footer.
+    static PASSING: Cell<f64> = const { Cell::new(4.0) };
+    /// The titles of the alerts there would have been.
+    static ALERTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// As if the settings had the keyboard, which hidden windows never have.
+    static IN_USE: Cell<bool> = const { Cell::new(false) };
     static REFUSES: Cell<bool> = const { Cell::new(false) };
     static QUIT: Cell<bool> = const { Cell::new(false) };
     /// It quit with ⌘V still to be pressed.
@@ -134,6 +140,18 @@ pub fn hide(window: &NSWindow) -> bool {
 /// Makes macOS refuse what is put on the pasteboard, as it may do.
 pub fn refuses() -> bool {
     REFUSES.get()
+}
+
+pub fn passing() -> f64 {
+    PASSING.get()
+}
+
+pub fn alerted(title: &str) {
+    ALERTS.with_borrow_mut(|a| a.push(title.into()));
+}
+
+pub fn settings_in_use() -> bool {
+    IN_USE.get()
 }
 
 /// In place of quitting for good.
@@ -2058,6 +2076,12 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("an app in its place can go to the Trash", update::movable(&bundle));
     check!("not a copy macOS runs from a hidden folder", !update::movable(&hidden));
     let lock = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).expect("permissions");
+    let left = |history, settings| uninstall::left("un motivo", Keep { history, settings });
+    let whole = |s: String| s.contains(tr().left_detail) && s.contains("un motivo");
+    check!("what could not go can be deleted by hand with its folder", whole(left(false, false)));
+    check!("but never when something in there was to be kept", {
+        [(true, false), (false, true)].iter().all(|(h, s)| left(*h, *s) == "un motivo")
+    });
     lock(0o500);
     check!("nor one in a folder of someone else", !update::movable(&bundle));
 
@@ -4447,6 +4471,33 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("and the next copy is the end of it", menu().is_empty());
     text(&large);
     check!("with the panel open, it says it right away", footer() == too_large);
+    let line = || menu() == [too_large.as_str()];
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"segreto"), ("org.nspasteboard.ConcealedType", b"")]]);
+    check!("a private copy is the end of it too, everywhere", !line() && footer() != too_large);
+    // A picture takes longer than the copy after it.
+    let picture = painting(1600, 1200, 7, NSBitmapImageFileType::TIFF);
+    write_items(board, &[&[(uti::TIFF, &picture)]]);
+    app().check_pasteboard(origin("Preview"));
+    write_items(board, &[&[(uti::TEXT, large.as_bytes())]]);
+    app().check_pasteboard(origin("Notes"));
+    let slower = app().pending() == 1 && line();
+    check!("one from before is not", slower && wait(mtm, &|| app().pending() == 0) && line());
+
+    // It is not there for good, and it leaves what can be undone where it was.
+    PASSING.set(0.3);
+    text("da eliminare");
+    open();
+    press(mtm, 125, "\u{F701}", none);
+    press(mtm, 51, "\u{7f}", command);
+    let undo = || app().with_panel(|p| p.notice_button()).flatten().is_some();
+    check!("a deleted clip can come back", footer() == tr().did_delete && undo());
+    text(&large);
+    check!("the notice of a large copy covers that", footer() == too_large && !undo());
+    check!("for a moment", wait(mtm, &|| footer() == tr().did_delete && undo()));
+    spin(mtm, 0.4);
+    check!("the other one has no hurry", footer() == tr().did_delete && undo());
+    press(mtm, 6, "z", command);
+    check!("and still works", titles("")[0] == "da eliminare");
     drop(large);
     text("cinque");
 
@@ -4480,6 +4531,9 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     });
     press(mtm, 125, "\u{F701}", none);
     check!("the next key brings back what was there", footer() != tr().copy_refused);
+    refused("a clip again", &|| press(mtm, 36, "\r", none));
+    check!("and so does a moment without one", wait(mtm, &|| footer() != tr().copy_refused) && is_open());
+    PASSING.set(4.0);
 
     // A text that was changed, and could not go anywhere.
     let edit = || {
@@ -4566,7 +4620,47 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     allow();
     text("sei");
     check!("they are saved as soon as it works", !warns() && menu().is_empty() && on_disk().max_mb == 500);
+    app().open_settings();
+    let alerts = |in_use: bool, change: &dyn Fn()| {
+        ALERTS.take();
+        IN_USE.set(in_use);
+        change();
+        spin(mtm, 0.1);
+        IN_USE.set(false);
+        ALERTS.take()
+    };
+    let fail = || {
+        refuse("INSERT ON settings");
+        app().apply(usual());
+    };
+    check!("somebody who is changing them is told", alerts(true, &fail) == [tr().settings_not_saved]);
+    allow();
+    text("sette");
+    check!("not somebody who has gone elsewhere", alerts(false, &fail).is_empty() && warns());
+    allow();
+    text("otto");
+    let and_then_works = || {
+        fail();
+        allow();
+        text("nove");
+    };
+    check!("nor when it has worked in the meantime", alerts(true, &and_then_works).is_empty() && !warns());
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    spin(mtm, 0.1);
     app().apply(usual());
+
+    // The history that somebody wants to clear.
+    refuse("DELETE ON clips");
+    let before = titles("");
+    ALERTS.take();
+    app().clear();
+    check!("a history that cannot be cleared is an alert", ALERTS.take() == [tr().not_cleared] && titles("") == before);
+    check!("and nothing that goes on", !warns() && menu().is_empty());
+    allow();
+    text("dieci");
+    check!("nor is it tried again by itself", titles("").len() == before.len() + 1);
 
     // A deleted clip.
     refuse("DELETE ON clips");
@@ -7305,7 +7399,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         press(mtm, 6, "z", NSEventModifierFlags::Command);
         for trouble in Trouble::ALL {
             app().troubles().set(trouble, true);
-            app().with_panel(|p| p.show_notice(&trouble.text(), None));
+            app().with_panel(|p| p.show_passing(&trouble.text()));
             spin(mtm, 0.05);
             if let Some((main, _)) = app().with_panel(|p| p.windows()) {
                 look(std::slice::from_ref(&main), &format!("trouble-{trouble:?}").to_lowercase());
@@ -7317,7 +7411,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             }
             app().troubles().set(trouble, false);
         }
-        app().with_panel(|p| p.show_notice(tr().copy_refused, None));
+        app().with_panel(|p| p.show_passing(tr().copy_refused));
         spin(mtm, 0.05);
         if let Some((main, _)) = app().with_panel(|p| p.windows()) {
             look(&[main], "copy-refused");
@@ -7384,13 +7478,17 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             (question.alert.clone(), "uninstall"),
             (crate::app::clear_question(mtm), "clear"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
-            (uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error")), "uninstall-left"),
+            (
+                uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error", Keep::default())),
+                "uninstall-left",
+            ),
             (uninstall::by_hand(mtm, tr().history_damaged, tr().history_damaged_detail), "history-damaged"),
         ];
         // With one button there is nothing to choose, and any key will do.
         for (alert, name) in [
             (crate::app::cannot_open(mtm, "disk I/O error"), "cannot-open"),
             (crate::app::settings_alert(mtm), "settings-not-saved"),
+            (crate::app::not_cleared(mtm, "disk I/O error"), "not-cleared"),
         ] {
             let window = shown(mtm, &alert);
             spin(mtm, 0.1);

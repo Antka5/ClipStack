@@ -253,6 +253,7 @@ pub struct Strings {
     pub not_erased: &'static str,
     pub settings_not_saved: &'static str,
     pub settings_not_saved_detail: &'static str,
+    pub not_cleared: &'static str,
     pub copy_refused: &'static str,
     pub text_not_saved: &'static str,
     pub history_damaged: &'static str,

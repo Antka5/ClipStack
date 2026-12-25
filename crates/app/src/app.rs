@@ -142,6 +142,8 @@ pub struct Ivars {
     troubles: Troubles,
     /// The last copy was too large, and the panel has not said it yet.
     unsaid: Cell<bool>,
+    /// The change count of the last copy over the limit.
+    too_large_at: Cell<isize>,
     /// The history was damaged, and nobody knows yet.
     damaged: Cell<bool>,
     /// Another app has our shortcut.
@@ -322,7 +324,13 @@ define_class!(
         }
 
         #[unsafe(method(saySettings:))]
-        fn say_settings(&self, _: Option<&AnyObject>) { settings_alert(self.mtm()).runModal(); }
+        fn say_settings(&self, _: Option<&AnyObject>) {
+            // Somebody who has gone elsewhere sees the icon, and it may work again by now.
+            let in_use = self.ivars().prefs.borrow().as_ref().is_some_and(|p| p.is_in_use());
+            if in_use && self.ivars().troubles.has(Trouble::Settings) {
+                self.alert(&settings_alert(self.mtm()));
+            }
+        }
 
         #[unsafe(method(reap:))]
         fn reap(&self, _: Option<&AnyObject>) {
@@ -401,25 +409,31 @@ pub fn run(mtm: MainThreadMarker) {
     let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
         Ok(a) => a,
         Err(e) => {
+            eprintln!("copylatch: cannot open the history: {e}");
+            // Whoever then opens it, because the icon is not there, will read why.
             if !login::just_now() {
                 come_forward(mtm);
+                cannot_open(mtm, &e).runModal();
             }
-            cannot_open(mtm, &e).runModal();
             return;
         }
     };
     app.go_live();
     login::keep_up();
-    // At login somebody may already be working: then it waits for them to come here. The
-    // first time ever it is they who opened it.
+    // At login somebody may already be working: then it waits for them to come here.
     let by_hand = !login::just_now();
-    if first_run || by_hand && app.shortcut_refused() {
+    if opens_settings(by_hand, first_run, app.shortcut_refused()) {
         app.open_settings();
     }
     if by_hand {
         app.explain_damage();
     }
     ns.run();
+}
+
+/// Whether the settings open by themselves with Copylatch.
+fn opens_settings(by_hand: bool, first_run: bool, refused: bool) -> bool {
+    by_hand && (first_run || refused)
 }
 
 impl App {
@@ -470,6 +484,7 @@ impl App {
             to_erase: RefCell::default(),
             troubles: Troubles::default(),
             unsaid: Cell::default(),
+            too_large_at: Cell::default(),
             damaged: Cell::new(damaged.is_some()),
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
@@ -555,6 +570,10 @@ impl App {
         let v = self.ivars();
         v.queue.check();
         let count = v.board.changeCount();
+        // Also when what is there now will not be saved, or not even looked at.
+        if v.too_large_at.get() != count {
+            self.set_trouble(Trouble::TooLarge, false);
+        }
         let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
         if (self.paused() && !skipping) || v.seen.get() == count {
@@ -574,7 +593,7 @@ impl App {
         }
         let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
         if let Err(pasteboard::Skipped::TooLarge) = read {
-            return self.too_large();
+            return self.too_large(count);
         }
         let Some((capture, kind)) = read.ok().and_then(Capture::normalize) else { return };
         let at = system::now();
@@ -602,7 +621,6 @@ impl App {
     fn keep(&self, capture: &Capture, kind: Kind, thumb: Option<&Thumbnail>, at: i64, count: isize, pasted: bool) {
         let stored = self.ivars().store.borrow_mut().insert(capture, kind, thumb, at);
         let stored = check("cannot store a clip", stored);
-        self.set_trouble(Trouble::TooLarge, false);
         self.set_trouble(Trouble::Copy, stored.is_none());
         let Some(stored) = stored else { return };
         if self.ivars().troubles.has(Trouble::Settings) {
@@ -691,6 +709,9 @@ impl App {
         }
         if what == Trouble::TooLarge {
             v.unsaid.set(on);
+            if !on {
+                self.with_panel(|p| p.stop_saying(&what.text()));
+            }
         }
         let now = v.troubles.fault();
         if before.is_none()
@@ -703,15 +724,17 @@ impl App {
         self.with_panel(Panel::update_footer);
     }
 
-    /// The bottom of the panel says it for a moment, now or when it opens.
-    fn too_large(&self) {
+    /// The bottom of the panel says it for a moment, now or when it opens. It is about the
+    /// copy with this change count, and ends with any other.
+    fn too_large(&self, count: isize) {
+        self.ivars().too_large_at.set(count);
         self.set_trouble(Trouble::TooLarge, true);
         self.with_panel(|p| self.say_too_large(p));
     }
 
     fn say_too_large(&self, panel: &Panel) {
         if self.ivars().unsaid.take() {
-            panel.show_notice(&Trouble::TooLarge.text(), None);
+            panel.show_passing(&Trouble::TooLarge.text());
             voice::say(|| Trouble::TooLarge.text());
         }
     }
@@ -724,7 +747,7 @@ impl App {
     fn refused(&self) {
         // A text being changed says it in its own window.
         self.with_panel(|p| {
-            p.show_notice(tr().copy_refused, None);
+            p.show_passing(tr().copy_refused);
             voice::say(|| tr().copy_refused.into());
         });
     }
@@ -734,6 +757,15 @@ impl App {
         self.ivars().beeps.set(self.ivars().beeps.get() + 1);
         if self.ivars().live {
             NSBeep();
+        }
+    }
+
+    /// Shows a message and waits. Nothing in self-tests, where nobody would answer.
+    fn alert(&self, alert: &NSAlert) {
+        #[cfg(feature = "self-test")]
+        crate::selftest::alerted(&alert.messageText().to_string());
+        if self.ivars().live {
+            in_front_while(self.mtm(), || alert.runModal());
         }
     }
 
@@ -1223,7 +1255,7 @@ impl App {
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
             p.reload();
-            p.show_notice(tr().did_delete, Some((tr().undo, sel!(undoLast:))));
+            p.show_notice(tr().did_delete, (tr().undo, sel!(undoLast:)));
         });
         voice::say(|| {
             let what = several_clips(tr().did_delete, ids.len());
@@ -1330,8 +1362,12 @@ impl App {
         // Those that were pinned would stay.
         self.finish_deleting();
         self.ivars().queue.stop();
-        check("cannot clear the history", self.ivars().store.borrow().clear());
+        let cleared = self.ivars().store.borrow().clear();
         self.remove_dragged(|_| true);
+        if let Err(why) = cleared {
+            eprintln!("copylatch: cannot clear the history: {why}");
+            self.alert(&not_cleared(self.mtm(), &why.to_string()));
+        }
     }
 
     /// Pins the clips, or unpins them if they all are.
@@ -1371,7 +1407,7 @@ impl App {
         self.ignore_app(id);
         self.ivars().undo.borrow_mut().push(Undo::Ignored { id: id.into(), name: name.into() });
         let done = (tr().never_save_from)(name);
-        self.with_panel(|p| p.show_notice(&done, Some((tr().undo, sel!(undoLast:)))));
+        self.with_panel(|p| p.show_notice(&done, (tr().undo, sel!(undoLast:))));
         voice::say(|| format!("{done}. {}", tr().undo_hint));
     }
 
@@ -1626,7 +1662,7 @@ impl App {
         let news = !saved && !v.troubles.has(Trouble::Settings);
         self.set_trouble(Trouble::Settings, !saved);
         // Where they are being changed the bottom of the panel is not there to say it.
-        if news && v.live && v.prefs.borrow().is_some() {
+        if news && v.prefs.borrow().is_some() {
             // Later: this one may still be changing.
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(saySettings:), None, 0.0) };
@@ -2064,6 +2100,13 @@ pub fn settings_alert(mtm: MainThreadMarker) -> Retained<NSAlert> {
     alert
 }
 
+pub fn not_cleared(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().not_cleared));
+    alert.setInformativeText(&NSString::from_str(why));
+    alert
+}
+
 pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(tr().clear_question));
@@ -2145,6 +2188,13 @@ pub fn ask_for_notifications() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_window_opens_at_login() {
+        let all = [(false, false), (false, true), (true, false), (true, true)];
+        assert!(!all.iter().any(|(first, refused)| opens_settings(false, *first, *refused)));
+        assert!(all.iter().all(|(first, refused)| opens_settings(true, *first, *refused) == (*first || *refused)));
+    }
 
     #[test]
     fn the_limits_do_not_wait_for_a_clock_moved_back() {

@@ -588,6 +588,15 @@ impl Prefs {
         }
     }
 
+    /// Whether somebody is changing something here.
+    pub fn is_in_use(&self) -> bool {
+        #[cfg(feature = "self-test")]
+        if crate::selftest::settings_in_use() {
+            return true;
+        }
+        self.ivars().window.isKeyWindow()
+    }
+
     /// Whether another app has the shortcut.
     pub fn show_refusal(&self) {
         self.ivars().taken.setHidden(!app().shortcut_refused());

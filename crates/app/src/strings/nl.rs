@@ -260,6 +260,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "Een gewist onderdeel staat nog op de schijf",
     settings_not_saved: "De instellingen zijn niet bewaard",
     settings_not_saved_detail: "Ze werken tot je Copylatch stopt. Copylatch blijft proberen ze te bewaren. Controleer of de schijf niet vol is.",
+    not_cleared: "Niet de hele geschiedenis is gewist",
     copy_refused: "macOS heeft deze kopie niet geaccepteerd",
     text_not_saved: "De tekst is niet bewaard",
     history_damaged: "De geschiedenis was beschadigd",

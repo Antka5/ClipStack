@@ -260,6 +260,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "削除した項目がまだディスクにあります",
     settings_not_saved: "設定を保存できませんでした",
     settings_not_saved_detail: "Copylatchを終了するまでは有効です。Copylatchは保存を再試行します。ディスクに空き領域があることを確認してください。",
+    not_cleared: "履歴の一部を消去できませんでした",
     copy_refused: "macOSがこのコピーを受け付けませんでした",
     text_not_saved: "テキストを保存できませんでした",
     history_damaged: "履歴が破損していました",

@@ -263,6 +263,7 @@ pub const STRINGS: Strings = Strings {
     not_erased: "Un élément supprimé est encore sur le disque",
     settings_not_saved: "Réglages non enregistrés",
     settings_not_saved_detail: "Ils restent actifs jusqu’à ce que vous quittiez Copylatch, qui continue d’essayer de les enregistrer. Vérifiez que le disque n’est pas plein.",
+    not_cleared: "L’historique n’a pas été entièrement effacé",
     copy_refused: "macOS n’a pas accepté cette copie",
     text_not_saved: "Le texte n’a pas été enregistré",
     history_damaged: "L’historique était endommagé",
