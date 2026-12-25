@@ -641,7 +641,13 @@ define_class!(
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
-        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(self.rest()) }
+        fn selection_changed(&self, _: &NSNotification) {
+            // With clips chosen one by one `set_chosen` does it, also when the rows stay the same.
+            if self.ivars().chosen.borrow().is_empty() {
+                self.show_keys();
+            }
+            self.schedule_preview(self.rest());
+        }
     }
 
     unsafe impl NSWindowDelegate for Panel {
@@ -847,28 +853,40 @@ enum About {
     Nothing,
     /// None is selected yet.
     List,
-    Clip,
-    /// Several that go together, and several that do not.
+    /// One, and whether it is pinned.
+    Clip(bool),
+    /// Several that go together.
     Together,
-    Apart,
+    /// Several that do not, and whether all of them are pinned.
+    Apart(bool),
     /// The name being written.
     Name,
 }
 
 impl About {
-    const ALL: [About; 6] = [About::Nothing, About::List, About::Clip, About::Together, About::Apart, About::Name];
+    const ALL: [About; 8] = [
+        About::Nothing,
+        About::List,
+        About::Clip(false),
+        About::Clip(true),
+        About::Together,
+        About::Apart(false),
+        About::Apart(true),
+        About::Name,
+    ];
 
     /// The most useful keys and what they do.
     fn keys(self) -> String {
         let t = tr();
         let choose = ("↩", if app().pastes() { t.key_paste } else { t.key_copy });
-        let (in_turn, pin, delete) = (("⌥↩", t.key_one_by_one), ("⌘P", t.key_pin), ("⌘⌫", t.key_delete));
+        let (in_turn, delete) = (("⌥↩", t.key_one_by_one), ("⌘⌫", t.key_delete));
+        let pin = |pinned| ("⌘P", if pinned { t.key_unpin } else { t.key_pin });
         let keys = match self {
             About::Nothing => vec![],
             About::List => vec![choose, ("↑↓", t.key_choose)],
-            About::Clip => vec![choose, ("⇧↩", t.key_plain), pin],
+            About::Clip(pinned) => vec![choose, ("⇧↩", t.key_plain), pin(pinned)],
             About::Together => vec![choose, in_turn, delete],
-            About::Apart => vec![in_turn, pin, delete],
+            About::Apart(pinned) => vec![in_turn, pin(pinned), delete],
             About::Name => vec![("↩", t.key_save), ("⎋", t.key_cancel)],
         };
         keys.iter().map(|(key, what)| format!("{key} {what}")).collect::<Vec<_>>().join("    ")
@@ -1493,6 +1511,10 @@ impl Panel {
 
     /// Gives the width that a notice would like.
     pub fn update_footer(&self) -> f64 {
+        self.write_footer(self.about())
+    }
+
+    fn write_footer(&self, about: About) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
@@ -1500,7 +1522,6 @@ impl Panel {
         let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
         // What is broken comes before what is only going on.
         let fault = || app().troubles().fault().map(Trouble::text);
-        let about = self.about();
         v.about.set(about);
         let name = || (about == About::Name).then(|| about.keys());
         let said = notice.or_else(name).or_else(fault).or_else(|| app().still_to_paste()).or(text);
@@ -1524,6 +1545,7 @@ impl Panel {
         width
     }
 
+    /// With several clips it asks the history about each of them: once is enough.
     fn about(&self) -> About {
         if self.ivars().naming.borrow().is_some() {
             return About::Name;
@@ -1531,19 +1553,26 @@ impl Panel {
         match self.chosen()[..] {
             [] if self.first().is_none() => About::Nothing,
             [] => About::List,
-            [_] => About::Clip,
-            ref several => match app().sum(several).together(MAX_BYTES as u64) {
-                Together::Text | Together::Files => About::Together,
-                Together::Mixed | Together::TooLarge => About::Apart,
-            },
+            [id] => {
+                let row = self.row_of(id).map(|r| r as usize);
+                About::Clip(row.is_some_and(|r| pinned(&self.ivars().entries.borrow()).contains(&r)))
+            }
+            ref several => {
+                let sum = app().sum(several);
+                match sum.together(MAX_BYTES as u64) {
+                    Together::Text | Together::Files => About::Together,
+                    Together::Mixed | Together::TooLarge => About::Apart(sum.all_pinned()),
+                }
+            }
         }
     }
 
     /// After a change of the list or of the selection, writes the keys that do something now.
     fn show_keys(&self) {
         let v = self.ivars();
-        if self.about() != v.about.get() {
-            self.update_footer();
+        let about = self.about();
+        if about != v.about.get() {
+            self.write_footer(about);
         }
         // The others have a number, whatever is selected.
         let first = v.entries.borrow().iter().position(|e| e.clip().is_some());
@@ -1873,6 +1902,7 @@ impl Panel {
         v.found.set(false);
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
+        self.show_keys();
         self.schedule_preview(self.rest());
     }
 
@@ -2975,9 +3005,7 @@ impl Panel {
 
     // MARK: Preview
 
-    /// Every change of the selection comes here.
     fn schedule_preview(&self, delay: f64) {
-        self.show_keys();
         self.soon(sel!(updatePreview:), delay);
     }
 

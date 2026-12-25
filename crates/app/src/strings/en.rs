@@ -40,6 +40,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "paste",
     key_plain: "plain text",
     key_pin: "pin",
+    key_unpin: "unpin",
     // Up and down the list, before anything is selected: ↩ copy ↑↓ choose.
     key_choose: "choose",
     // With several clips: ↩ copy ⌥↩ one by one ⌘⌫ delete.

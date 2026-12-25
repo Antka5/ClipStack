@@ -36,6 +36,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "wklej",
     key_plain: "bez formatowania",
     key_pin: "przypnij",
+    key_unpin: "odepnij",
     key_choose: "wybierz",
     key_one_by_one: "po kolei",
     key_delete: "usuń",

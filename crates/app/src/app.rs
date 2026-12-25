@@ -1218,6 +1218,8 @@ impl App {
     }
 
     pub fn sum(&self, ids: &[i64]) -> Sum {
+        #[cfg(feature = "self-test")]
+        crate::selftest::SUMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         check("cannot read the clips", self.ivars().store.borrow().sum(ids)).unwrap_or_default()
     }
 

@@ -93,6 +93,9 @@ const MAX_READING_MB: f64 = 10.0;
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
 
+/// How many times several clips were looked up in the history to know what they are.
+pub static SUMS: AtomicU32 = AtomicU32::new(0);
+
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -6540,6 +6543,37 @@ fn commands(mtm: MainThreadMarker, board: &NSPasteboard) {
     escape();
     check!("and leaves them as they were", footer() == first && rows()[0] == "↩");
 
+    // Pinned ones. The first clip stays in the first row when it is.
+    let one_pinned = one.replace(t.key_pin, t.key_unpin);
+    let apart_pinned = apart.replace(t.key_pin, t.key_unpin);
+    down(none);
+    press(mtm, 35, "p", command);
+    check!("with a pinned clip the same key takes the pin away, and says so", footer() == one_pinned);
+    press(mtm, 35, "p", command);
+    check!("then it pins again", footer() == one);
+    let id = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows")[0].id;
+    let two = [id(Kind::Text), id(Kind::Image)];
+    app().toggle_pin(&two);
+    app().with_panel(|p| p.select_first());
+    down(shift);
+    check!("so with several, when all are pinned", footer() == apart_pinned);
+    down(shift);
+    check!("and not with one that is not", footer() == apart);
+    let sums = |f: &dyn Fn()| {
+        let before = SUMS.load(Relaxed);
+        f();
+        SUMS.load(Relaxed) - before
+    };
+    let step = |down| move || _ = app().with_panel(|p| p.extend(down));
+    check!("each change looks at the clips once", sums(&step(true)) == 1 && sums(&step(false)) == 1);
+    check!("also when it changes what the keys do", {
+        sums(&step(false)) == 1 && footer() == apart_pinned && sums(&step(true)) == 1 && footer() == apart
+    });
+    app().with_panel(|p| p.extend(false));
+    press(mtm, 35, "p", command);
+    check!("without their pins, the key is to pin again", footer() == apart);
+    escape();
+
     // The row of the text with a format, and the one of the picture.
     let menu = |row: isize| keys_in(&app().with_panel(|p| p.clip_menu(row)).expect("the panel is open"));
     let tips = || {
@@ -9448,15 +9482,16 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().apply(Settings { paste_directly, ..app().settings() });
             app().open_panel(false);
             let mut said = HashSet::new();
-            for about in ["list", "clip", "together", "apart", "name"] {
+            for about in ["list", "pinned", "pinned-apart", "clip", "together", "apart", "name"] {
                 match about {
-                    "clip" => _ = app().with_panel(|p| p.select_first()),
-                    "together" => {
+                    "pinned" => _ = app().with_panel(|p| p.select_first()),
+                    "clip" => {
                         _ = app().with_panel(|p| {
+                            p.select_first();
                             p.step(5);
-                            p.extend(true);
                         })
                     }
+                    "pinned-apart" | "together" => _ = app().with_panel(|p| p.extend(true)),
                     "apart" => _ = app().with_panel(|p| (0..12).for_each(|_| p.extend(true))),
                     "name" => {
                         app().with_panel(|p| p.select_first());
@@ -9474,7 +9509,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                     astray = true;
                 }
             }
-            check!(format!("{} has keys for all that can be selected", l.name()), said.len() == 5);
+            check!(format!("{} has keys for all that can be selected", l.name()), said.len() == 7);
             app().with_panel(|p| p.stop_naming(false));
         }
         app().with_panel(|p| p.select_first());

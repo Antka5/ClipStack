@@ -48,6 +48,7 @@ pub struct Strings {
     pub key_paste: &'static str,
     pub key_plain: &'static str,
     pub key_pin: &'static str,
+    pub key_unpin: &'static str,
     pub key_choose: &'static str,
     pub key_one_by_one: &'static str,
     pub key_delete: &'static str,

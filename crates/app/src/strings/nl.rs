@@ -27,6 +27,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "plak",
     key_plain: "zonder opmaak",
     key_pin: "zet vast",
+    key_unpin: "maak los",
     key_choose: "kies",
     key_one_by_one: "een voor een",
     key_delete: "verwijder",

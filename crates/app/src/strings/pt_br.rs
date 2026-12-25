@@ -27,6 +27,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "colar",
     key_plain: "sem formatação",
     key_pin: "fixar",
+    key_unpin: "desafixar",
     key_choose: "escolher",
     key_one_by_one: "um por um",
     key_delete: "apagar",

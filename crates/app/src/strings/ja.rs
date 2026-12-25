@@ -27,6 +27,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "ペースト",
     key_plain: "書式なし",
     key_pin: "固定",
+    key_unpin: "固定を解除",
     key_choose: "選択",
     key_one_by_one: "順番に",
     key_delete: "削除",

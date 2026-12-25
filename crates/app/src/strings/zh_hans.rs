@@ -27,6 +27,7 @@ pub const STRINGS: Strings = Strings {
     key_paste: "粘贴",
     key_plain: "纯文本",
     key_pin: "置顶",
+    key_unpin: "取消置顶",
     key_choose: "选择",
     key_one_by_one: "逐个",
     key_delete: "删除",
