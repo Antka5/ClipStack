@@ -3684,11 +3684,19 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     sounding("dot");
     app().play_sound();
     sounding("glass");
+    // The loop does not turn here, so ⌘V waits however slow the Mac is.
+    let send_at_once = |window: Retained<NSWindow>, code: u16, chars: &str, flags| {
+        let event = key_event(&window, code, chars, flags, false).expect("a key");
+        autoreleasepool(|_| window.sendEvent(&event));
+    };
+    let at_once = |code: u16, chars: &str, flags| {
+        send_at_once(app().with_panel(|p| p.windows().0).expect("a panel"), code, chars, flags);
+    };
     let choose = |flags| {
         autoreleasepool(|_| app().open_panel(false));
         app().with_panel(|p| p.select_first());
         press(mtm, 125, "\u{F701}", none);
-        press(mtm, 36, "\r", flags);
+        at_once(36, "\r", flags);
     };
     // Whether ⌘V was pressed, with this app in front by then.
     let pressed = |then: i32| {
@@ -3723,12 +3731,6 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     let (first, beeps) = (read(), app().beeps());
     FRONT.set(Some(3));
     let is_open = || app().with_panel(|_| ()).is_some();
-    // The loop does not turn here, so ⌘V waits however slow the Mac is.
-    let at_once = |code: u16, chars: &str, flags| {
-        let window = app().with_panel(|p| p.windows().0).expect("a panel");
-        let event = key_event(&window, code, chars, flags, false).expect("a key");
-        autoreleasepool(|_| window.sendEvent(&event));
-    };
     // The second clip of the list, alone or with the third.
     let refused = [none, NSEventModifierFlags::Command, NSEventModifierFlags::Option].into_iter().all(|flags| {
         autoreleasepool(|_| app().open_panel(false));
@@ -3742,7 +3744,7 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
     });
     check!("nothing takes the place of what is about to be pasted", refused && app().beeps() == beeps + 3);
     check!("which is not pasted in the app of the second choice", pressed(3) == 0 && read() == first);
-    press(mtm, 36, "\r", none);
+    at_once(36, "\r", none);
     check!("then the second one can be chosen", !is_open() && pressed(3) == 1 && read() != first);
 
     crate::voice::heard::listen(true);
@@ -3768,7 +3770,7 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
         let e = edit();
         e.text().setString(&NSString::from_str(text));
         e.text().didChangeText();
-        press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
+        send_at_once(e.window(), 36, "\r", NSEventModifierFlags::Command);
     };
     use_text("cambiato");
     check!("the same goes for a text that was changed", pressed(3) == 0 && read() == "cambiato");
