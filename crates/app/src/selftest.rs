@@ -3444,9 +3444,117 @@ fn hiding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Option
     open();
     LATER.store(11 * MINUTE, Relaxed);
     app().let_expired_go();
-    check!("it goes from an open panel too", {
+    check!("a selected one does not go under the hand", count() == 2 && app().deleted().is_empty());
+    app().with_panel(|p| p.step(1));
+    app().let_expired_go();
+    check!("it goes from an open panel once another is selected", {
         wait(mtm, &|| count() == 1) && app().with_panel(|p| p.count()) == Some(1)
     });
+    start();
+    text(&one);
+    open();
+    LATER.store(11 * MINUTE, Relaxed);
+    app().close_panel();
+    check!("or as soon as the panel closes", wait(mtm, &|| count() == 0));
+
+    // A menu, a button and VoiceOver are about the clip they were opened for.
+    let (two, three) = (key("2222"), key("3333"));
+    let kept = |id: i64| app().store().clip(id).expect("read").is_some_and(|c| c.hidden.is_none());
+    let begin = || {
+        start();
+        [&three, &two, &one].into_iter().for_each(|k| text(k));
+        open();
+        app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect::<Vec<i64>>()
+    };
+    let next = || app().with_panel(|p| p.step(1));
+    let choose = |menu: &NSMenu, title: &str| {
+        let place = items(menu).iter().position(|i| i.0 == title).expect("the item");
+        menu.performActionForItemAtIndex(place as isize);
+    };
+    let menu_of_first = || app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+    let ids = begin();
+    let menu = menu_of_first();
+    next();
+    choose(&menu, tr().keep);
+    check!("a menu keeps its own clip", kept(ids[0]) && !kept(ids[1]));
+    choose(&menu, tr().delete);
+    check!("and deletes only that", app().deleted().into_iter().collect::<Vec<_>>() == [ids[0]]);
+    let beeps = app().beeps();
+    voice::heard::take();
+    [tr().keep, tr().pin, tr().copy, tr().delete].into_iter().for_each(|t| choose(&menu, t));
+    check!("once it has gone it only beeps", {
+        app().beeps() == beeps + 4 && !kept(ids[1]) && app().deleted().len() == 1 && voice::heard::take().is_empty()
+    });
+    let ids = begin();
+    let menu = menu_of_first();
+    next();
+    choose(&menu, tr().show);
+    see_preview(mtm);
+    check!("show goes back to its clip", shows(&one) && app().with_panel(|p| p.chosen()) == Some(vec![ids[0]]));
+    let ids = begin();
+    next();
+    // The preview comes a moment later.
+    push(tr().keep);
+    check!("a button keeps the clip of its preview", kept(ids[0]) && !kept(ids[1]));
+    let ids = begin();
+    let actions = app().with_panel(|p| p.spoken_actions(ids[0])).expect("the panel is open");
+    let keep = actions.iter().find(|a| a.name().to_string() == tr().keep).expect("the action");
+    // SAFETY: the block is alive as long as its action.
+    unsafe { &*keep.handler() }.call(());
+    next();
+    check!("voiceover keeps the one it asked for", wait(mtm, &|| kept(ids[0]) || kept(ids[1])) && kept(ids[0]));
+
+    // A copy that takes minutes to come.
+    let slow = |s: &str, meanwhile: &dyn Fn()| {
+        copy_only(board, &[&[(uti::TEXT, s.as_bytes())]]);
+        HELD.store(board.changeCount(), Relaxed);
+        app().check_pasteboard(origin("Terminal"));
+        meanwhile();
+        HELD.store(0, Relaxed);
+        wait(mtm, &|| app().pending() == 0);
+    };
+    let hides = |hide_secrets| app().apply(Settings { hide_secrets, ..usual() });
+    start();
+    slow(&one, &|| hides(false));
+    check!("hiding turned off meanwhile is for the next copy", is_hidden() && !written(&one));
+    start();
+    hides(false);
+    slow(&one, &|| hides(true));
+    check!("turned on meanwhile it is for this one too", is_hidden() && !written(&one));
+    start();
+    slow(&one, &|| LATER.store(4 * MINUTE, Relaxed));
+    check!("its time is counted from the copy", {
+        first().and_then(|c| c.hidden).is_some_and(|h| views::minutes_left(&h) == 6)
+    });
+
+    // Addresses are saved too.
+    let address = format!("https://me:{}@example.com/", key("4444"));
+    let page = format!("https://example.com/?token={}", key("4444"));
+    start();
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"Pannello"), (uti::URL, address.as_bytes())]]);
+    check!("a key in the copied address hides the clip", is_hidden() && !written(&key("4444")));
+    start();
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"una riga"), (uti::CHROMIUM_SOURCE, page.as_bytes())]]);
+    check!("one in the page only leaves out the page", {
+        first().is_some_and(|c| c.hidden.is_none() && c.title == "una riga" && c.source_url.is_none())
+            && !written(&key("4444"))
+    });
+    let picture = painting(20, 20, 7, NSBitmapImageFileType::PNG);
+    start();
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &picture), (uti::URL, page.as_bytes()), (uti::TEXT, page.as_bytes())]]);
+    check!("and so does one in the address of a picture", {
+        first().is_some_and(|c| c.kind == Kind::Image && c.source_url.is_none()) && !written(&key("4444"))
+    });
+
+    // Without a plain text.
+    let bare = key("7777");
+    let rtf = format!("{{\\rtf1\\ansi {{\\b {bare}}}}}");
+    for (kind, data) in [(uti::HTML, format!("<p><b>{bare}</b></p>")), (uti::RTF, rtf)] {
+        start();
+        copy(mtm, board, "Notes", &[&[(kind, data.as_bytes())]]);
+        open();
+        check!(format!("show has the text of {kind}"), is_hidden() && push(tr().show) && shows(&bare));
+    }
 
     // Kept, pinned, or not a key.
     start();
@@ -3533,16 +3641,28 @@ fn hiding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Option
 
     // Several, one by one: none goes away in the middle.
     start();
-    let keys = ["aaaa", "bbbb"].map(key);
+    let keys = ["cccc", "bbbb", "aaaa"].map(key);
     keys.iter().for_each(|k| text(k));
     let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
-    LATER.store(9 * MINUTE, Relaxed);
     app().use_in_turn(&ids, false, false);
-    LATER.store(12 * MINUTE, Relaxed);
+    LATER.store(11 * MINUTE, Relaxed);
     app().let_expired_go();
-    check!("pasting one by one gives time to all", count() == 2 && app().queue().left() == 2);
+    check!("whoever waits for its turn does not go", count() == 3 && app().queue().left() == 3);
+    let paste = || {
+        let before = app().queue().left();
+        app().set_pressing(1);
+        let got = pasted();
+        wait(mtm, &|| app().queue().left() < before);
+        got.unwrap_or_default()
+    };
+    check!("and each paste gives the next one", paste() == keys[2] && paste() == keys[1]);
+    LATER.store(22 * MINUTE, Relaxed);
+    app().let_expired_go();
+    wait(mtm, &|| count() == 1);
+    check!("also after as long again", count() == 1 && app().queue().left() == 1);
     app().queue().stop();
-    check!("and leaves the last one marked", marked());
+    check!("stopped, the last one is marked", marked() && pasted().as_deref() == Some(&*keys[0]));
+    check!("and what was overdue goes at once", wait(mtm, &|| count() == 0));
 
     // How it looks, in every language.
     let before = strings::language();

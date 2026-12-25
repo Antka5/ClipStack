@@ -254,3 +254,38 @@ fn an_older_copy_does_not_take_a_hidden_clip_back() {
     s.insert_hidden(&c, kind, &secret, 4, CLOCK, &[]).unwrap();
     assert_eq!(of(&s), Some(("Mail".into(), 4, 3)));
 }
+
+#[test]
+fn a_key_next_to_a_known_text_is_hidden_too() {
+    let dir = TempDir::new("next");
+    let mut s = Store::open(&dir.history()).unwrap();
+    let old = ordinary(&mut s, "una nota", 1);
+    // The second item has no plain text.
+    let both = |n: usize| {
+        let html = format!("<b>{}</b>", key(n));
+        let rep = |item, uti: &str, data: &str| Representation { item, uti: uti.into(), data: data.into() };
+        let reps = vec![rep(0, uti::TEXT, "una nota"), rep(1, uti::HTML, &html)];
+        Capture { reps, ..Capture::default() }.normalize().unwrap()
+    };
+    let secret = secrets::find(&key(1)).unwrap();
+    let hide = |s: &mut Store, n| {
+        let (c, kind) = both(n);
+        s.insert_hidden(&c, kind, &secret, 2, CLOCK, &[]).unwrap().id
+    };
+    let new = hide(&mut s, 1);
+    assert!(new != old && s.is_hidden(new).unwrap() && !is_there(&dir.0, "ghp_"));
+    assert_eq!(s.representations(old).unwrap().len(), 1);
+    // Another key is another clip, and a kept one is found again.
+    assert_ne!(hide(&mut s, 2), new);
+    s.keep_hidden(&[new]).unwrap();
+    assert_eq!(hide(&mut s, 1), new);
+    assert!(!s.is_hidden(new).unwrap());
+}
+
+#[test]
+fn a_slow_copy_does_not_shorten_the_time() {
+    let mut s = Store::in_memory().unwrap();
+    let id = hide(&mut s, &key(1), 5000);
+    assert_eq!(hide(&mut s, &key(1), 1000), id);
+    assert!(s.expired_hidden(CLOCK + HELD_MS + 4999).unwrap().is_empty());
+}

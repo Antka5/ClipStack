@@ -68,8 +68,8 @@ pub(crate) fn is_hidden(print: &[u8]) -> bool {
 impl Store {
     /// Stores a copy without writing it: only that there was one, from which app and when.
     /// What is already in the history as an ordinary clip stays one, or "Keep" would last
-    /// until the next copy. `clock` is the time in milliseconds of a clock that nobody can
-    /// put back, the same for all these methods. `newer` is as in `insert_late`.
+    /// until the next copy. `clock` is when it was copied, in milliseconds of a clock that
+    /// nobody can put back, the same for all these methods. `newer` is as in `insert_late`.
     pub fn insert_hidden(
         &mut self,
         c: &Capture,
@@ -113,7 +113,8 @@ impl Store {
                     params![id, now, c.app_id, c.app_name, folded],
                 )?;
             }
-            tx.execute("UPDATE held SET until = ?2 WHERE clip = ?1", [id, clock + HELD_MS])?;
+            // This one may have been read late.
+            tx.execute("UPDATE held SET until = MAX(until, ?2) WHERE clip = ?1", [id, clock + HELD_MS])?;
             tx.commit()?;
             return Ok(Inserted { id, new: false });
         }

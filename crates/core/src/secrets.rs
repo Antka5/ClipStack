@@ -152,28 +152,42 @@ fn is_made_up(key: &[u8]) -> bool {
     different < 8 || key.windows(7).any(|w| w.eq_ignore_ascii_case(b"example"))
 }
 
-/// A certificate may come first, in the same text.
+/// A certificate may come first, in the same text. The first line alone is in the code of
+/// whatever reads keys, so what is under it has to be one.
 fn private_key(t: &str) -> Option<&str> {
     const BEGIN: &str = "-----BEGIN ";
     t.match_indices(BEGIN).find_map(|(at, _)| {
-        let rest = &t[at + BEGIN.len()..];
-        let (name, body) = rest.split_once("-----")?;
-        if !name.contains("PRIVATE KEY") || name.len() > 40 || body.len() < 64 {
+        let (name, rest) = t[at + BEGIN.len()..].split_once("-----")?;
+        if !name.contains("PRIVATE KEY") || name.len() > 40 {
             return None;
         }
-        let end = body.find("-----END ").and_then(|e| Some(e + 9 + body[e + 9..].find("-----")? + 5));
-        let end = end.map_or(t.len(), |e| at + BEGIN.len() + name.len() + 5 + e);
-        Some(&t[at..end])
+        // Copied without its last line, nothing else may come after it.
+        let (body, last) = rest.split_once("-----END ").unwrap_or((rest, ""));
+        let left = last.split_once("-----").map_or("", |(_, left)| left);
+        is_key_body(body).then(|| &t[at..t.len() - left.len()])
     })
 }
 
-/// What the QR code of a second factor says.
+/// Lines of base64, as many as the shortest key has, which is one of Ed25519. An encrypted
+/// one says how before them. In code and in JSON the lines may be in quotes, with `\n` at the end.
+fn is_key_body(body: &str) -> bool {
+    let body = body.replace("\\n", " ").replace("\\r", " ");
+    let lines = body.split_whitespace().map(|l| l.trim_matches(|c| "\"'`,;\\>#|".contains(c)));
+    let is_base64 = |l: &str| l.bytes().all(base64);
+    let mut lines = lines.filter(|l| !l.is_empty()).skip_while(|l| l.len() < 16 || !is_base64(l));
+    lines.try_fold(0, |n, l| is_base64(l).then_some(n + l.len())).is_some_and(|n| n >= 64)
+}
+
+/// What the QR code of a second factor says. It ends with the quote it begins with, or
+/// with a space.
 fn one_time_code(t: &str) -> Option<&str> {
-    let is = |w: &&str| {
-        w.starts_with("otpauth://") && w.contains("secret=")
-            || w.starts_with("otpauth-migration://") && w.contains("data=")
-    };
-    t.split_whitespace().find(is)
+    t.match_indices("otpauth").find_map(|(at, _)| {
+        let quote = t[..at].chars().next_back().filter(|c| "\"'`".contains(*c));
+        let w = t[at..].split(|c: char| c.is_whitespace() || Some(c) == quote).next()?;
+        let is = w.starts_with("otpauth://") && w.contains("secret=")
+            || w.starts_with("otpauth-migration://") && w.contains("data=");
+        is.then_some(w)
+    })
 }
 
 /// Three parts, the first two being JSON.
@@ -301,6 +315,60 @@ mod tests {
         assert_eq!(find(&format!("ftp://someone:{}@h", random(16, LETTERS))), whole);
         let jwt = format!("eyJ{}.eyJ{}.{}", random(30, LETTERS), random(60, LETTERS), random(43, LETTERS));
         assert_eq!(find(&jwt).unwrap().tail.as_deref(), Some(&jwt[jwt.len() - 4..]));
+    }
+
+    #[test]
+    fn a_second_factor_is_found_wherever_its_address_is() {
+        let address = format!("otpauth://totp/Me:it's%20mine?secret={}&issuer=Me", random(32, CAPITALS));
+        assert_eq!(find(&address).unwrap().lines, None);
+        for text in [
+            format!("OTP_URI=\"{}\"", address.replace('\'', "")),
+            format!("OTP_URI={address}"),
+            format!("uri: '{}'", address.replace('\'', "")),
+            format!("{{\"uri\":\"{address}\",\"n\":1}}"),
+            format!("url=(otpauth-migration://offline?data={})", random(40, LETTERS)),
+        ] {
+            assert_eq!(find(&text).map(|s| (s.sort, s.tail, s.lines)), Some((Sort::Key, None, Some(1))), "{text}");
+        }
+        assert_eq!(find("URI=\"otpauth://totp/Me\" # and then secret=x"), None);
+    }
+
+    #[test]
+    fn a_private_key_needs_its_body() {
+        let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+        let body = |n: usize| {
+            let all = random(n, LETTERS);
+            all.as_bytes().chunks(64).map(|l| str::from_utf8(l).unwrap()).collect::<Vec<_>>().join("\n")
+        };
+        let code =
+            "fn is_pem(text: &str) -> bool {\n    text.trim().starts_with(BEGIN) && text.len() > 64\n}\n".repeat(3);
+        for text in [
+            format!("const BEGIN: &str = \"{begin}\";\n{code}"),
+            format!("const BEGIN: &str = \"{begin}\";\nconst END: &str = \"{end}\";\n{code}"),
+            format!("const BEGIN: &str = \"{begin}\";\n{code}const END: &str = \"{end}\";\n"),
+            format!("{begin}\n{}\n{end}", body(60)),
+            format!("{begin}\n{}\nand so on, for many more lines than these.", body(200)),
+            format!("{begin}\n...\n{end}\n{code}"),
+        ] {
+            assert_eq!(find(&text), None, "{text}");
+        }
+        let encrypted = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n";
+        for text in [
+            // The shortest there is: Ed25519.
+            format!("{begin}\n{}\n{end}", body(64)),
+            format!("{begin}\r\n{}\r\n{end}", body(1600).replace('\n', "\r\n")),
+            // Copied without its end.
+            format!("{begin}\n{}", body(200)),
+            // In a JSON file, in code, in YAML, and out of a web page.
+            format!("{{\"private_key\": \"{begin}\\n{}\\n{end}\\n\"}}", body(1600).replace('\n', "\\n")),
+            format!("k = \"{begin}\\n\" +\n  \"{}\\n\" +\n  \"{end}\"", body(300).replace('\n', "\\n\" +\n  \"")),
+            format!("key: |\n  {begin}\n  {}\n  {end}\nother: 1", body(300).replace('\n', "\n  ")),
+            format!("{begin} {} {end}", body(300).replace('\n', " ")),
+            format!("-----BEGIN RSA PRIVATE KEY-----\n{encrypted}{}\n-----END RSA PRIVATE KEY-----", body(600)),
+            format!("const BEGIN: &str = \"{begin}\";\n{code}\n{begin}\n{}\n{end}\n{code}", body(300)),
+        ] {
+            assert_eq!(sort(&text), Some(Sort::Key), "{text}");
+        }
     }
 
     #[test]

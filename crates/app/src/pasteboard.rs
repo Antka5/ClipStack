@@ -123,6 +123,11 @@ pub fn texts(reps: &[Representation]) -> Vec<(u32, String)> {
     reps.chunk_by(|a, b| a.item == b.item).filter_map(text).collect()
 }
 
+/// The same, one under the other.
+pub fn plain_text(reps: &[Representation]) -> String {
+    texts(reps).into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n")
+}
+
 /// What is used of a clip. With `plain` only its texts, if there are any. A file or a
 /// picture without one would be lost, so then everything stays.
 fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
@@ -226,6 +231,8 @@ mod tests {
         let both = [rep(2, uti::TEXT, b"tre"), rep(2, uti::HTML, b"<i>tre</i>")];
         let all = [&[html.clone(), rtf.clone()][..], &both].concat();
         assert_eq!(plain(&all[..2]), [text(0, "uno"), text(1, "due")]);
+        assert_eq!((plain_text(&all[..1]), plain_text(&all[1..2])), ("uno".into(), "due".into()));
+        assert_eq!(plain_text(&all), "uno\ndue\ntre");
         assert_eq!(plain(&all), [text(0, "uno"), text(1, "due"), text(2, "tre")]);
         // The page around a picture is not a text that was copied.
         let picture = [html, rep(0, uti::PNG, b"png")];
