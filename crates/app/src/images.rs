@@ -82,7 +82,8 @@ struct Owned(Ref);
 
 impl Owned {
     fn new(r: Ref) -> Option<Owned> {
-        (!r.is_null()).then_some(Owned(r))
+        // Not `then_some`: it would make one of nothing, and releasing nothing ends the app.
+        (!r.is_null()).then(|| Owned(r))
     }
 }
 
@@ -400,6 +401,11 @@ mod tests {
         for other in [&b"8BPS\0\x01"[..], b"BM", b"RIFF\0\0\0\0WEBP", b"%PDF-1.7", b"\0\0\0", b""] {
             assert!(!is_known(other));
         }
+    }
+
+    #[test]
+    fn nothing_is_not_released() {
+        assert!(Owned::new(std::ptr::null_mut()).is_none());
     }
 
     #[test]
