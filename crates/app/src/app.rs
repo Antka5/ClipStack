@@ -24,7 +24,7 @@ use copylatch_core::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
@@ -1355,6 +1355,8 @@ impl App {
     }
 
     pub fn sum(&self, ids: &[i64]) -> Sum {
+        #[cfg(feature = "self-test")]
+        crate::selftest::SUMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         check("cannot read the clips", self.ivars().store.borrow().sum(ids)).unwrap_or_default()
     }
 
@@ -2090,11 +2092,11 @@ impl App {
         if menu.numberOfItems() > 0 {
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         }
-        if self.ivars().queue.left() > 0 {
-            self.add_item(&menu, tr().stop_one_by_one, "stop.circle", sel!(stopPasting:));
-            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        self.add_way_out(&menu);
+        let open = self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
+        if !self.shortcut_refused() {
+            views::set_keys(&open, &system::describe(self.settings().hotkey));
         }
-        self.add_item(&menu, tr().open_history, "list.clipboard", sel!(openFromMenu:));
         if self.paused() {
             self.add_item(&menu, tr().resume, "play.circle", sel!(resume:));
         } else {
@@ -2119,8 +2121,18 @@ impl App {
     /// The menu of the gear in the panel, where ⌘, works even without the menu.
     pub fn gear_menu(&self) -> Retained<NSMenu> {
         let menu = NSMenu::new(self.mtm());
-        self.add_app_items(&menu).setKeyEquivalent(ns_string!(","));
+        self.add_way_out(&menu);
+        views::set_keys(&self.add_app_items(&menu), "⌘,");
         menu
+    }
+
+    /// While clips are pasted one by one, how to stop. In both menus: one is next to the
+    /// number that says so, the other next to the words.
+    fn add_way_out(&self, menu: &NSMenu) {
+        if self.ivars().queue.left() > 0 {
+            self.add_item(menu, tr().stop_one_by_one, "stop.circle", sel!(stopPasting:));
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        }
     }
 
     /// Adds what every Mac app has under its name. Returns the item of the settings.
@@ -2146,10 +2158,7 @@ impl App {
             item.setTarget(Some(self));
             item
         };
-        // Menus have icons since macOS 26. Before, they would look out of place.
-        if !icon.is_empty() && available!(macos = 26.0) {
-            item.setImage(views::symbol(icon, title).as_deref());
-        }
+        views::set_symbol(&item, icon);
         menu.addItem(&item);
         item
     }

@@ -3,7 +3,7 @@
 
 use crate::app::app;
 use crate::images;
-use crate::panel::{Panel, glass, picture};
+use crate::panel::{Panel, glass, keys_of, picture};
 use crate::pasteboard::MAX_BYTES;
 use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
@@ -399,6 +399,7 @@ fn buttons(actions: Vec<(String, Sel)>, top: f64, target: &Panel) -> Retained<Fl
         b.setBezelStyle(NSBezelStyle::Push);
         b.setControlSize(NSControlSize::Small);
         b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        b.setToolTip(Some(&NSString::from_str(keys_of(action))));
         b.sizeToFit();
         let w = b.frame().size.width;
         // In some languages three buttons are too many for one line.

@@ -72,6 +72,7 @@ use objc2_foundation::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming};
 use objc2_service_management::SMAppServiceStatus;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::{OsStr, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -91,6 +92,9 @@ const MAX_READING_MB: f64 = 10.0;
 
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
+
+/// How many times several clips were looked up in the history to know what they are.
+pub static SUMS: AtomicU32 = AtomicU32::new(0);
 
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -262,6 +266,7 @@ pub fn run(mtm: MainThreadMarker) {
         deleting(mtm, &board);
         steering(mtm, &board);
         in_turn(mtm, &board, &dir);
+        commands(mtm, &board);
         holding(mtm, &board);
         buttons(mtm);
         looks(mtm, &board);
@@ -1905,6 +1910,23 @@ fn items(menu: &NSMenu) -> Vec<(String, String, String)> {
     menu.itemArray().iter().map(|i| (i.title().to_string(), name(&i), i.keyEquivalent().to_string())).collect()
 }
 
+/// The items of a menu that do something, with their keys as they are given to macOS.
+fn keys_in(menu: &NSMenu) -> Vec<(String, String)> {
+    let written = |i: &NSMenuItem| {
+        let (key, flags) = (i.keyEquivalent().to_string(), i.keyEquivalentModifierMask());
+        let down = [
+            (NSEventModifierFlags::Control, "⌃"),
+            (NSEventModifierFlags::Option, "⌥"),
+            (NSEventModifierFlags::Shift, "⇧"),
+            (NSEventModifierFlags::Command, "⌘"),
+        ];
+        let down: String = down.iter().filter(|(f, _)| flags.contains(*f)).map(|(_, s)| *s).collect();
+        if key.is_empty() { key } else { down + &key }
+    };
+    let real = menu.itemArray().iter().filter(|i| i.action().is_some()).collect::<Vec<_>>();
+    real.iter().map(|i| (i.title().to_string(), written(i))).collect()
+}
+
 /// Chooses from the menus without opening them: an open menu would show up on the
 /// screen and wait there for a real click.
 fn menus(mtm: MainThreadMarker) {
@@ -1923,7 +1945,16 @@ fn menus(mtm: MainThreadMarker) {
     let mut same = expected.to_vec();
     same[2].2.clear();
     check!("the menu of the icon ends with the same ones", items(&icon).ends_with(&same));
-    check!("without shortcuts, which only work in the panel", items(&icon).iter().all(|i| i.2.is_empty()));
+    let shortcuts = |menu: &NSMenu| -> Vec<_> { keys_in(menu).into_iter().filter(|i| !i.1.is_empty()).collect() };
+    let opens = |keys: &str| vec![(tr().open_history.to_string(), keys.to_string())];
+    check!("and says how else to open the panel, but no keys that only work there", shortcuts(&icon) == opens("⇧⌘c"));
+    let every = modifier::CONTROL | modifier::OPTION | modifier::SHIFT | modifier::COMMAND;
+    app().apply(Settings { hotkey: Hotkey { key_code: 111, modifiers: every }, ..app().settings() });
+    check!("also with a key that has a name", shortcuts(&app().icon_menu()) == opens("⌃⌥⇧⌘\u{F70F}"));
+    app().apply(Settings { hotkey: Settings::default().hotkey, ..app().settings() });
+    app().set_shortcut_refused(true);
+    check!("not one that macOS refused", shortcuts(&app().icon_menu()).is_empty());
+    app().set_shortcut_refused(false);
     for menu in [&gear, &icon] {
         menu.update();
         let real = || menu.itemArray().iter().filter(|i| !i.isSeparatorItem()).collect::<Vec<_>>();
@@ -5053,8 +5084,9 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     start();
     let says = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
     let button = || app().with_panel(|p| p.notice_button()).flatten();
-    let usual = says();
+    let opened = says();
     down(none);
+    let usual = says();
     delete();
     check!("the footer says that it is deleted, with a button", {
         says() == tr().did_delete && button().is_some_and(|b| b.title().to_string().starts_with(tr().undo))
@@ -5089,7 +5121,7 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("not the one of a clip that was copied again", shown().contains(&"due".to_string()));
     close();
     open();
-    check!("nothing is left of it at the next opening", says() == usual && !app().can_undo());
+    check!("nothing is left of it at the next opening", says() == opened && !app().can_undo());
     down(none);
     let first = shown().remove(0);
     delete();
@@ -5112,7 +5144,7 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         shown() == ["uno", "tre", "quattro"] && button().is_some()
     });
     text("due");
-    check!("which goes away with the last one", says() == usual && button().is_none());
+    check!("which goes away with the last one", says() == opened && button().is_none());
 
     // An app, by name.
     let menu = || {
@@ -6467,10 +6499,17 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     start(&["uno", "due", "tre"], none);
     let menu = app().icon_menu();
     check!("the menu of the icon can stop it", items(&menu)[0].0 == tr().stop_one_by_one);
+    open();
+    let gear = items(&app().gear_menu());
+    check!("and the one of the gear, next to where it is said", {
+        gear[0].0 == tr().stop_one_by_one && gear[1].0.is_empty() && gear[2].0 == tr().about_copylatch
+    });
+    app().close_panel();
     paste(uti::TEXT);
     menu.performActionForItemAtIndex(0);
     check!("the next one stays there for good", left() == 0 && !temporary() && read(uti::TEXT) == b"due");
     check!("and the menu is the usual one", items(&app().icon_menu())[0].0 == tr().open_history);
+    check!("also in the panel", items(&app().gear_menu())[0].0 == tr().about_copylatch);
     start(&["uno", "due", "tre"], none);
     paste(uti::TEXT);
     text("copiato intanto");
@@ -6609,6 +6648,145 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("with shift they are plain", !offers(uti::HTML) && paste_all(2) == ["grassetto", "uno"]);
     app().close_panel();
     spin(mtm, 0.05);
+    app().apply(Settings::default());
+}
+
+/// Where the keys are written: at the bottom of the panel, in its first row, in the menus
+/// and on the buttons of the preview.
+fn commands(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let (none, shift) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Shift);
+    let command = NSEventModifierFlags::Command;
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+    let page = || app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    // What is written at the right of the rows, from the top.
+    let rows = || {
+        spin(mtm, 0.05);
+        let mut all = clips(&page());
+        all.sort_by(|a, b| {
+            let top = |c: &ClipCell| c.convertRect_toView(c.bounds(), None).origin.y;
+            top(b).total_cmp(&top(a))
+        });
+        all.iter().map(|c| find::<NSTextField>(c)[2].stringValue().to_string()).collect::<Vec<_>>()
+    };
+    let down = |flags| press(mtm, 125, "\u{F701}", flags);
+    let escape = || press(mtm, 53, "\u{1b}", none);
+    let t = tr();
+    let first = format!("↩ {}    ↑↓ {}", t.key_copy, t.key_choose);
+    let one = format!("↩ {}    ⇧↩ {}    ⌘P {}", t.key_copy, t.key_plain, t.key_pin);
+    let together = format!("↩ {}    ⌥↩ {}    ⌘⌫ {}", t.key_copy, t.key_one_by_one, t.key_delete);
+    let apart = format!("⌥↩ {}    ⌘P {}    ⌘⌫ {}", t.key_one_by_one, t.key_pin, t.key_delete);
+    let name = format!("↩ {}    ⎋ {}", t.key_save, t.key_cancel);
+
+    delete_all();
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    app().open_panel(false);
+    check!("an empty panel teaches no key", footer().is_empty());
+    let png = painting(300, 200, 3, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &png), (uti::CHROMIUM_SOURCE, b"https://example.com/foto")]]);
+    check!("a first copy brings them", footer() == first && rows() == ["↩"]);
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"due"), (uti::HTML, b"<b>due</b>")]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"uno")]]);
+    check!("with nothing selected, the first row is the one of return", {
+        footer() == first && rows() == ["↩", "⌘2", "⌘3"]
+    });
+    down(none);
+    check!("once one is, the bottom says what can be done with it", footer() == one);
+    check!("and the first row has its number back", rows() == ["⌘1", "⌘2", "⌘3"]);
+    press(mtm, 15, "r", command);
+    check!("while a clip gets a name, the bottom says how to end", footer() == name);
+    app().troubles().set(Trouble::Copy, true);
+    app().with_panel(|p| p.update_footer());
+    check!("before anything that is broken", footer() == name);
+    escape();
+    check!("which comes before the keys", footer() == t.copy_not_saved);
+    app().troubles().set(Trouble::Copy, false);
+    app().with_panel(|p| p.update_footer());
+    check!("then they are the ones of a clip again", footer() == one);
+    down(shift);
+    check!("several texts have their own", footer() == together);
+    check!("and their numbers", rows() == ["1", "2", "⌘3"]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"zero")]]);
+    check!("also after a new copy", footer() == together && rows() == ["⌘1", "1", "2", "⌘4"]);
+    down(shift);
+    check!("with a picture they only go one by one", footer() == apart);
+    let several = app().with_panel(|p| p.clip_menu(2)).expect("the panel is open");
+    let item = |title: &str, keys: &str| (title.to_string(), keys.to_string());
+    check!("as in their menu", {
+        let delete = (t.delete_clips)(3);
+        keys_in(&several) == [item(t.one_by_one, "⌥\r"), item(t.pin, "⌘p"), item(&delete, "⌘\u{8}")]
+    });
+    escape();
+    check!("with none of them again, it is as on opening", footer() == first && rows()[0] == "↩");
+    app().with_panel(|p| p.type_text("niente di simile"));
+    check!("a search that finds nothing teaches no key", footer().is_empty());
+    escape();
+    check!("and leaves them as they were", footer() == first && rows()[0] == "↩");
+
+    // Pinned ones. The first clip stays in the first row when it is.
+    let one_pinned = one.replace(t.key_pin, t.key_unpin);
+    let apart_pinned = apart.replace(t.key_pin, t.key_unpin);
+    down(none);
+    press(mtm, 35, "p", command);
+    check!("with a pinned clip the same key takes the pin away, and says so", footer() == one_pinned);
+    press(mtm, 35, "p", command);
+    check!("then it pins again", footer() == one);
+    let id = |kind| app().store().rows(&Query::default(), Some(kind)).expect("rows")[0].id;
+    let two = [id(Kind::Text), id(Kind::Image)];
+    app().toggle_pin(&two);
+    app().with_panel(|p| p.select_first());
+    down(shift);
+    check!("so with several, when all are pinned", footer() == apart_pinned);
+    down(shift);
+    check!("and not with one that is not", footer() == apart);
+    let sums = |f: &dyn Fn()| {
+        let before = SUMS.load(Relaxed);
+        f();
+        SUMS.load(Relaxed) - before
+    };
+    let step = |down| move || _ = app().with_panel(|p| p.extend(down));
+    check!("each change looks at the clips once", sums(&step(true)) == 1 && sums(&step(false)) == 1);
+    check!("also when it changes what the keys do", {
+        sums(&step(false)) == 1 && footer() == apart_pinned && sums(&step(true)) == 1 && footer() == apart
+    });
+    app().with_panel(|p| p.extend(false));
+    press(mtm, 35, "p", command);
+    check!("without their pins, the key is to pin again", footer() == apart);
+    escape();
+
+    // The row of the text with a format, and the one of the picture.
+    let menu = |row: isize| keys_in(&app().with_panel(|p| p.clip_menu(row)).expect("the panel is open"));
+    let tips = || {
+        app().with_panel(|p| p.update_preview());
+        let side = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("the preview");
+        let tip = |b: &NSButton| b.toolTip().map(|t| t.to_string()).unwrap_or_default();
+        find::<NSButton>(&side).iter().map(|b| (b.title().to_string(), tip(b))).collect::<Vec<_>>()
+    };
+    let never = item(&(t.never_save_from)("Safari"), "");
+    let rest = |keys: &[(String, String)]| [keys, &[never.clone(), item(t.delete, "⌘\u{8}")]].concat();
+    let (edit, pin, rename) = (item(t.edit, "⌘e"), item(t.pin, "⌘p"), item(t.rename, "⌘r"));
+    let share = item(t.share, "");
+    check!("the menu of a clip says its keys, and copying is always the same one", {
+        let copies = [item(t.copy, "⌘c"), item(t.copy_plain, "⇧\r")];
+        menu(3) == rest(&[&copies[..], &[edit.clone(), pin.clone(), rename.clone(), share.clone()]].concat())
+    });
+    check!("so do the buttons of the preview", {
+        tips() == [item(t.pin, "⌘P"), item(t.edit, "⌘E"), item(t.copy_plain, "⇧↩")]
+    });
+    let real = [item(t.copy, "⌘c"), pin.clone(), rename.clone(), item(t.save_image, "⌘s"), item(t.open_page, "⌘o")];
+    check!("a picture has others", menu(4) == rest(&[&real[..], std::slice::from_ref(&share)].concat()));
+    check!("in the preview too", { tips() == [item(t.pin, "⌘P"), item(t.save, "⌘S"), item(t.open_page, "⌘O")] });
+    app().apply(Settings { paste_directly: true, ..app().settings() });
+    // Not the real key: with the menu open it would paste, whatever item one had gone to.
+    let pastes = [item(t.paste, "↩"), item(t.paste_plain, "⇧\r"), item(t.copy, "⌘c")];
+    check!("return is only next to Paste", menu(3) == rest(&[&pastes[..], &[edit, pin, rename, share]].concat()));
+    let icons = |menu: &NSMenu| {
+        let real: Vec<_> = menu.itemArray().iter().filter(|i| i.action().is_some()).collect();
+        (real.iter().filter(|i| i.image().is_some()).count(), real.len())
+    };
+    let all = [icons(&app().with_panel(|p| p.clip_menu(3)).expect("the panel is open")), icons(&several)];
+    let wanted = |n: usize| if available!(macos = 26.0) { n } else { 0 };
+    check!("each item has a symbol where menus have them", all.iter().all(|(some, n)| *some == wanted(*n)));
+    app().close_panel();
     app().apply(Settings::default());
 }
 
@@ -7196,6 +7374,10 @@ fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
         let titles = title.iter().flat_map(|c| find::<NSTextField>(c));
         for l in titles.chain(others.iter().flat_map(|c| find::<NSTextField>(c).split_off(1))) {
             need("a small text", write(&l, glass), Some(glass), if more { 7.0 } else { 4.5 });
+        }
+        let keys = app().with_panel(|p| p.footer_text()).expect("the panel is open");
+        for l in find::<NSTextField>(&page).iter().filter(|l| l.stringValue().to_string() == keys) {
+            need("the keys at the bottom", write(l, glass), Some(glass), if more { 7.0 } else { 4.5 });
         }
         let looks_on = |b: &NSButton| colors_of(mtm, b, glass);
         // The button of a pause that goes on, and one next to it.
@@ -8346,6 +8528,21 @@ fn exploring(mtm: MainThreadMarker, board: &NSPasteboard) {
             check!("and so do the keys chosen for macOS", menu_opened_by(&asks) == wanted);
         }
     }
+    if !HIDDEN.with(Cell::get) {
+        // Up from nowhere is the last item, and return is for that one and not for Paste.
+        copy(mtm, board, "Notes", &[&[(uti::TEXT, b"di troppo")]]);
+        app().apply(Settings { paste_directly: true, ..app().settings() });
+        let extra = app().store().rows(&Query::parse("troppo"), None).expect("rows")[0].id;
+        let pastes = app().times_pasted();
+        app().with_panel(|p| p.step(1));
+        press_in_menu(&[(126, "\u{F700}"), (36, "\r")], &|| press(mtm, 36, "\r", NSEventModifierFlags::Control));
+        let gone = wait(mtm, &|| titles_of(&[extra]) == 0);
+        check!("return in the menu is for the item one has gone to", gone && app().times_pasted() == pastes);
+        app().apply(Settings { paste_directly: false, ..app().settings() });
+        app().close_panel();
+        app().open_panel(false);
+        wait(mtm, &|| clips(&page()).len() == 3);
+    }
     heard::listen(true);
     let pinned = || app().store().clip(ids[1]).expect("clip").expect("exists").pinned;
     let pins = run(ids[1], tr().pin) && wait(mtm, &pinned) && heard::take() == [tr().did_pin];
@@ -8626,6 +8823,32 @@ fn menu_opened_by(open: &dyn Fn()) -> Vec<String> {
     // SAFETY: what was just added.
     unsafe { center.removeObserver((*token).as_ref()) };
     seen.take()
+}
+
+/// Presses these keys in the menu that `open` shows. It closes after a second anyway.
+fn press_in_menu(keys: &'static [(u16, &'static str)], open: &dyn Fn()) {
+    let block = RcBlock::new(move |n: NonNull<NSNotification>| {
+        // SAFETY: AppKit passes a notification about the menu that opens.
+        let Some(menu) = unsafe { n.as_ref() }.object().and_then(|o| o.downcast::<NSMenu>().ok()) else { return };
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        for (code, chars) in keys {
+            let event = key_event(&window, *code, chars, NSEventModifierFlags::empty(), false).expect("an event");
+            NSApplication::sharedApplication(menu.mtm()).postEvent_atStart(&event, false);
+        }
+        // SAFETY: the menu has this method.
+        unsafe {
+            let modes = NSArray::from_slice(&[NSEventTrackingRunLoopMode]);
+            menu.performSelector_withObject_afterDelay_inModes(sel!(cancelTracking), None, 1.0, &modes);
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the block runs on this thread, where menus open.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(NSMenuDidBeginTrackingNotification), None, None, &block)
+    };
+    open();
+    // SAFETY: what was just added.
+    unsafe { center.removeObserver((*token).as_ref()) };
 }
 
 /// How many of these clips are still in the history.
@@ -9650,6 +9873,43 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 look(&[main], if in_turn { "one-by-one" } else { "narrow" });
                 astray |= !lined_up();
             }
+        }
+        // And the keys, whatever they are about.
+        app().queue().stop();
+        for (paste_directly, name) in [(true, "keys-paste"), (false, "keys")] {
+            app().close_panel();
+            app().apply(Settings { paste_directly, ..app().settings() });
+            app().open_panel(false);
+            let mut said = HashSet::new();
+            for about in ["list", "pinned", "pinned-apart", "clip", "together", "apart", "name"] {
+                match about {
+                    "pinned" => _ = app().with_panel(|p| p.select_first()),
+                    "clip" => {
+                        _ = app().with_panel(|p| {
+                            p.select_first();
+                            p.step(5);
+                        })
+                    }
+                    "pinned-apart" | "together" => _ = app().with_panel(|p| p.extend(true)),
+                    "apart" => _ = app().with_panel(|p| (0..12).for_each(|_| p.extend(true))),
+                    "name" => {
+                        app().with_panel(|p| p.select_first());
+                        press(mtm, 15, "r", NSEventModifierFlags::Command);
+                    }
+                    _ => {}
+                }
+                spin(mtm, 0.03);
+                said.insert(app().with_panel(|p| p.footer_text()).unwrap_or_default());
+                let main = app().with_panel(|p| p.windows().0).expect("the panel is open");
+                let least = main.minSize().width;
+                look(&[main], &format!("{name}-{about}"));
+                if least > 420.0 {
+                    println!("     {}: {least} points for the keys", l.name());
+                    astray = true;
+                }
+            }
+            check!(format!("{} has keys for all that can be selected", l.name()), said.len() == 7);
+            app().with_panel(|p| p.stop_naming(false));
         }
         app().with_panel(|p| p.select_first());
         press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command);

@@ -40,6 +40,15 @@ pub const STRINGS: Strings = Strings {
     key_paste: "paste",
     key_plain: "plain text",
     key_pin: "pin",
+    key_unpin: "unpin",
+    // Up and down the list, before anything is selected: ↩ copy ↑↓ choose.
+    key_choose: "choose",
+    // With several clips: ↩ copy ⌥↩ one by one ⌘⌫ delete.
+    key_one_by_one: "one by one",
+    key_delete: "delete",
+    // While a clip gets a name: ↩ save ⎋ cancel.
+    key_save: "save",
+    key_cancel: "cancel",
     // The button after "Deleted" or "Never save from Safari", which take the place of the
     // keys. The word of the Edit menu.
     undo: "Undo",

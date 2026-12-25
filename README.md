@@ -110,7 +110,9 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌃↩ | Open the menu of the clip, as a right click does |
 | ⌘, | Settings |
 
-The gear in the panel opens a menu to check for updates, change the settings or quit Copylatch. Right-click the menu bar icon to do the same, pause Copylatch, clear the history or stop pasting one by one.
+The bottom of the panel shows the most useful ones at each moment, and the right-click menu of a clip shows the keys of its actions.
+
+The gear in the panel opens a menu to check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
 
 ## Privacy
 

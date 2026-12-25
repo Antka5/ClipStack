@@ -466,6 +466,7 @@ pub struct Ivars {
     /// How to come back here.
     then: Retained<NSTextField>,
     hint: Retained<NSTextField>,
+    about: Cell<About>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
     /// Something that could not be done, over the notice for a few seconds.
@@ -645,7 +646,13 @@ define_class!(
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
-        fn selection_changed(&self, _: &NSNotification) { self.schedule_preview(self.rest()) }
+        fn selection_changed(&self, _: &NSNotification) {
+            // With clips chosen one by one `set_chosen` does it, also when the rows stay the same.
+            if self.ivars().chosen.borrow().is_empty() {
+                self.show_keys();
+            }
+            self.schedule_preview(self.rest());
+        }
     }
 
     unsafe impl NSWindowDelegate for Panel {
@@ -852,11 +859,71 @@ fn is_about_search(news: &NSNotification) -> bool {
     news.object().is_some_and(|o| o.downcast::<NSSearchField>().is_ok())
 }
 
-/// The most useful keys and what they do.
-fn keys() -> String {
-    let t = tr();
-    let choose = if app().pastes() { t.key_paste } else { t.key_copy };
-    format!("↩ {choose}    ⇧↩ {}    ⌘P {}", t.key_plain, t.key_pin)
+/// What the keys are about now, and so which ones are worth knowing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum About {
+    /// There are no clips, and nothing to teach.
+    Nothing,
+    /// None is selected yet.
+    List,
+    /// One, and whether it is pinned.
+    Clip(bool),
+    /// Several that go together.
+    Together,
+    /// Several that do not, and whether all of them are pinned.
+    Apart(bool),
+    /// The name being written.
+    Name,
+}
+
+impl About {
+    const ALL: [About; 8] = [
+        About::Nothing,
+        About::List,
+        About::Clip(false),
+        About::Clip(true),
+        About::Together,
+        About::Apart(false),
+        About::Apart(true),
+        About::Name,
+    ];
+
+    /// The most useful keys and what they do.
+    fn keys(self) -> String {
+        let t = tr();
+        let choose = ("↩", if app().pastes() { t.key_paste } else { t.key_copy });
+        let (in_turn, delete) = (("⌥↩", t.key_one_by_one), ("⌘⌫", t.key_delete));
+        let pin = |pinned| ("⌘P", if pinned { t.key_unpin } else { t.key_pin });
+        let keys = match self {
+            About::Nothing => vec![],
+            About::List => vec![choose, ("↑↓", t.key_choose)],
+            About::Clip(pinned) => vec![choose, ("⇧↩", t.key_plain), pin(pinned)],
+            About::Together => vec![choose, in_turn, delete],
+            About::Apart(pinned) => vec![in_turn, pin(pinned), delete],
+            About::Name => vec![("↩", t.key_save), ("⎋", t.key_cancel)],
+        };
+        keys.iter().map(|(key, what)| format!("{key} {what}")).collect::<Vec<_>>().join("    ")
+    }
+}
+
+/// The keys that do the same as an action of the panel, as they are written. Nothing for
+/// those that have none.
+pub fn keys_of(action: Sel) -> &'static str {
+    let all = [
+        (sel!(pasteClip:), "↩"),
+        (sel!(pastePlain:), "⇧↩"),
+        (sel!(copyPlain:), "⇧↩"),
+        // Also where Return copies: one command, one key.
+        (sel!(copyClip:), "⌘C"),
+        (sel!(pasteOneByOne:), "⌥↩"),
+        (sel!(editClip:), "⌘E"),
+        (sel!(pinClip:), "⌘P"),
+        (sel!(renameClip:), "⌘R"),
+        (sel!(saveClip:), "⌘S"),
+        (sel!(openSource:), "⌘O"),
+        (sel!(deleteClip:), "⌘⌫"),
+    ];
+    all.iter().find(|(a, _)| *a == action).map_or("", |(_, keys)| keys)
 }
 
 /// A translucent, rounded, floating window that never activates the app.
@@ -867,6 +934,8 @@ pub fn glass(mtm: MainThreadMarker, window: &NSPanel, size: NSSize) -> Retained<
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window.setHasShadow(true);
+    // The app is never the active one while they are open.
+    window.setAllowsToolTipsWhenApplicationIsInactive(true);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -912,6 +981,7 @@ impl Panel {
             readable: Cell::new(true),
             then: views::label(mtm, "", 11.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
+            about: Cell::new(About::Nothing),
             notice: RefCell::default(),
             brief: RefCell::default(),
             notice_button: OnceCell::new(),
@@ -1128,9 +1198,9 @@ impl Panel {
         // The narrowest that shows every filter, and the footer whatever it says.
         let t = tr();
         let left = (t.still_to_paste)(100);
-        let texts = [&keys(), t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
-        let troubles = Trouble::ALL.map(Trouble::text);
-        let texts = texts.into_iter().map(|s| s as &str).chain(troubles.iter().map(String::as_str));
+        let texts = [t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
+        let (troubles, keys) = (Trouble::ALL.map(Trouble::text), About::ALL.map(About::keys));
+        let texts = texts.into_iter().chain(troubles.iter().chain(&keys).map(String::as_str));
         let footer = texts.chain([t.copy_refused]).map(|s| {
             v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
@@ -1271,7 +1341,7 @@ impl Panel {
         let v = self.ivars();
         v.chips.borrow().iter().for_each(|b| b.recolor());
         self.icon_buttons().for_each(|b| b.recolor());
-        v.hint.setTextColor(Some(&views::soft_text()));
+        self.update_footer();
         v.empty.setTextColor(Some(&views::soft_text()));
         for row in 0..v.table.numberOfRows() {
             // Only those on show: the others are made when they appear.
@@ -1354,6 +1424,7 @@ impl Panel {
         self.load();
         self.ivars().table.reloadData();
         self.update_empty();
+        self.show_keys();
     }
 
     /// Lists what is wanted now, from the top.
@@ -1459,6 +1530,10 @@ impl Panel {
 
     /// Gives the width that a notice would like.
     pub fn update_footer(&self) -> f64 {
+        self.write_footer(self.about())
+    }
+
+    fn write_footer(&self, about: About) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
         let paused = text.is_some();
@@ -1466,8 +1541,17 @@ impl Panel {
         let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
         // What is broken comes before what is only going on.
         let fault = || app().troubles().fault().map(Trouble::text);
-        let hint = notice.or_else(fault).or_else(|| app().still_to_paste()).or(text).unwrap_or_else(keys);
-        v.hint.setStringValue(&NSString::from_str(&hint));
+        v.about.set(about);
+        let name = || (about == About::Name).then(|| about.keys());
+        let said = notice.or_else(name).or_else(fault).or_else(|| app().still_to_paste()).or(text);
+        let keys = about.keys();
+        let hint = said.as_deref().unwrap_or(&keys);
+        v.hint.setStringValue(&NSString::from_str(hint));
+        // For VoiceOver an empty one would still be something.
+        v.hint.setHidden(hint.is_empty());
+        // The keys are as gray as the others in the list. What happens stands out more.
+        let color = if hint == keys { views::small_text() } else { views::soft_text() };
+        v.hint.setTextColor(Some(&color));
         let width = self.lay_notice();
         if let Some(b) = v.pause.get() {
             let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
@@ -1478,6 +1562,43 @@ impl Panel {
             b.set_active(paused);
         }
         width
+    }
+
+    /// With several clips it asks the history about each of them: once is enough.
+    fn about(&self) -> About {
+        if self.ivars().naming.borrow().is_some() {
+            return About::Name;
+        }
+        match self.chosen()[..] {
+            [] if self.first().is_none() => About::Nothing,
+            [] => About::List,
+            [id] => {
+                let row = self.row_of(id).map(|r| r as usize);
+                About::Clip(row.is_some_and(|r| pinned(&self.ivars().entries.borrow()).contains(&r)))
+            }
+            ref several => {
+                let sum = app().sum(several);
+                match sum.together(MAX_BYTES as u64) {
+                    Together::Text | Together::Files => About::Together,
+                    Together::Mixed | Together::TooLarge => About::Apart(sum.all_pinned()),
+                }
+            }
+        }
+    }
+
+    /// After a change of the list or of the selection, writes the keys that do something now.
+    fn show_keys(&self) {
+        let v = self.ivars();
+        let about = self.about();
+        if about != v.about.get() {
+            self.write_footer(about);
+        }
+        // The others have a number, whatever is selected.
+        let first = v.entries.borrow().iter().position(|e| e.clip().is_some());
+        let view = first.and_then(|r| v.table.viewAtColumn_row_makeIfNecessary(0, r as NSInteger, false));
+        if let Some(cell) = view.and_then(|c| c.downcast::<ClipCell>().ok()) {
+            cell.set_next(self.chosen().is_empty());
+        }
     }
 
     /// Says something in the footer until the user does something else or the panel closes.
@@ -1626,6 +1747,7 @@ impl Panel {
                 let nth = (nth <= 9).then_some(nth as usize);
                 cell.show(width, &clip, front, nth, system::now());
                 cell.set_order(self.order(id));
+                cell.set_next(nth == Some(1) && self.chosen().is_empty());
                 cell.mark(&v.words.borrow());
                 Some(Retained::into_super(Retained::into_super(cell)))
             }
@@ -1799,6 +1921,7 @@ impl Panel {
         v.found.set(false);
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
+        self.show_keys();
         self.schedule_preview(self.rest());
     }
 
@@ -2300,6 +2423,7 @@ impl Panel {
         line.addSubview(&frame);
         v.naming.replace(Some(Naming { clip: id, field: field.clone(), frame }));
         self.write_in(&field);
+        self.show_keys();
     }
 
     /// Goes back to the list, with or without the name just written. False when
@@ -2751,7 +2875,7 @@ impl Panel {
         }
     }
 
-    fn add_action(&self, menu: &NSMenu, title: &str, action: Sel) {
+    fn add_action(&self, menu: &NSMenu, title: &str, symbol: &str, action: Sel) {
         // SAFETY: every action passed here exists on this class.
         let item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -2763,69 +2887,76 @@ impl Panel {
         };
         // SAFETY: the menu belongs to the table, which this object outlives.
         unsafe { item.setTarget(Some(self)) };
+        views::set_symbol(&item, symbol);
+        views::set_keys(&item, keys_of(action));
         menu.addItem(&item);
     }
 
+    fn add_pin(&self, menu: &NSMenu, pinned: bool) {
+        let (title, symbol) = if pinned { (tr().unpin, "pin.slash") } else { (tr().pin, "pin") };
+        self.add_action(menu, title, symbol, sel!(pinClip:));
+    }
+
     fn add_actions_to_several(&self, menu: &NSMenu, chosen: &[i64]) {
-        let add = |title: &str, action| self.add_action(menu, title, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
         let sum = app().sum(chosen);
         if matches!(sum.together(MAX_BYTES as u64), Together::Text | Together::Files) {
             if app().pastes() {
-                add(tr().paste, sel!(pasteClip:));
+                add(tr().paste, "doc.on.clipboard", sel!(pasteClip:));
             }
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
         }
-        add(tr().one_by_one, sel!(pasteOneByOne:));
+        add(tr().one_by_one, "list.number", sel!(pasteOneByOne:));
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(if sum.all_pinned() { tr().unpin } else { tr().pin }, sel!(pinClip:));
+        self.add_pin(menu, sum.all_pinned());
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(&(tr().delete_clips)(chosen.len() as u64), sel!(deleteClip:));
+        add(&(tr().delete_clips)(chosen.len() as u64), "trash", sel!(deleteClip:));
     }
 
     /// Everything that can be done with a clip. VoiceOver offers it too, on its row.
     fn add_actions(&self, menu: &NSMenu, id: i64) {
         let Some(clip) = app().store().clip(id).ok().flatten() else { return };
-        let add = |title: &str, action| self.add_action(menu, title, action);
+        let add = |title: &str, symbol, action| self.add_action(menu, title, symbol, action);
         let formatted = app().has_format(&clip);
         if app().pastes() {
-            add(tr().paste, sel!(pasteClip:));
+            add(tr().paste, "doc.on.clipboard", sel!(pasteClip:));
             if formatted {
-                add(tr().paste_plain, sel!(pastePlain:));
+                add(tr().paste_plain, "doc.plaintext", sel!(pastePlain:));
             }
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
         } else {
-            add(tr().copy, sel!(copyClip:));
+            add(tr().copy, "doc.on.doc", sel!(copyClip:));
             if formatted {
-                add(tr().copy_plain, sel!(copyPlain:));
+                add(tr().copy_plain, "doc.plaintext", sel!(copyPlain:));
             }
         }
         if app().can_edit(&clip) {
-            add(tr().edit, sel!(editClip:));
+            add(tr().edit, "square.and.pencil", sel!(editClip:));
         }
         if clip.kind == Kind::Image && app().store().has_image_text(id).unwrap_or(false) {
-            add(tr().copy_text, sel!(copyImageText:));
+            add(tr().copy_text, "text.viewfinder", sel!(copyImageText:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        add(if clip.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:));
-        add(tr().rename, sel!(renameClip:));
+        self.add_pin(menu, clip.pinned);
+        add(tr().rename, "pencil", sel!(renameClip:));
         if clip.kind == Kind::Image {
-            add(tr().save_image, sel!(saveClip:));
+            add(tr().save_image, "square.and.arrow.down", sel!(saveClip:));
         }
         if app().source_of(id).is_some() {
-            add(tr().open_page, sel!(openSource:));
+            add(tr().open_page, "safari", sel!(openSource:));
         }
         if app().can_share(&clip) {
-            add(tr().share, sel!(shareClip:));
+            add(tr().share, "square.and.arrow.up", sel!(shareClip:));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         if let (Some(id), Some(name)) = (&clip.app_id, &clip.app_name)
             && !app().ignores(id)
         {
-            add(&(tr().never_save_from)(name), sel!(ignoreApp:));
+            add(&(tr().never_save_from)(name), "hand.raised", sel!(ignoreApp:));
             // Away from the most used one, which is always alone at the end.
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         }
-        add(tr().delete, sel!(deleteClip:));
+        add(tr().delete, "trash", sel!(deleteClip:));
     }
 
     // MARK: VoiceOver
