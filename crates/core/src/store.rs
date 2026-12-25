@@ -155,7 +155,7 @@ pub struct Recovered {
     /// The damaged file, kept for a while because something in it could not be read. With
     /// nothing missing it is gone.
     pub kept: Option<PathBuf>,
-    /// Whether the settings could be read.
+    /// Whether there still are settings, from the file or from elsewhere.
     pub settings: bool,
 }
 
@@ -188,15 +188,20 @@ impl Store {
         Store::prepare(Connection::open_in_memory()?)
     }
 
-    /// Opens the history. From a damaged one it takes what can be read.
-    pub fn open_or_recover(path: &Path, now: i64) -> Result<(Store, Option<Recovered>)> {
+    /// Opens the history. From a damaged one it takes what can be read, and then `settings`
+    /// is asked for the last ones that were written somewhere else.
+    pub fn open_or_recover(
+        path: &Path,
+        now: i64,
+        settings: impl FnOnce() -> Option<Settings>,
+    ) -> Result<(Store, Option<Recovered>)> {
         if path.with_extension(READY).exists() {
             // Stopped just before the end, the last time.
             put_in_place(path)?;
         }
         // Without the settings the app cannot begin.
         match Store::open(path).and_then(|s| s.settings().map(|_| s)) {
-            Err(e) if is_damage(&e) => Store::recover(path, now).map(|(s, r)| (s, Some(r))),
+            Err(e) if is_damage(&e) => Store::recover(path, now, settings().as_ref()).map(|(s, r)| (s, Some(r))),
             other => other.map(|s| (s, None)),
         }
     }
@@ -204,11 +209,14 @@ impl Store {
     /// Makes a new history with what can be read of a damaged one, which nobody must have
     /// open. The old file stays aside only if something is missing. After an error, or if
     /// the app is stopped halfway, it is still in its place.
-    pub fn recover(path: &Path, now: i64) -> Result<(Store, Recovered)> {
+    ///
+    /// `settings` win over those in the file, which may have been spoiled too.
+    pub fn recover(path: &Path, now: i64, settings: Option<&Settings>) -> Result<(Store, Recovered)> {
         let partial = path.with_extension("recovering.sqlite");
         let found = remove_with_log(&partial).and_then(|()| {
             let mut new = Store::open(&partial)?;
             let found = rescue(path, &mut new.db, now)?;
+            settings.map_or(Ok(()), |s| new.save_settings(s))?;
             // All of it in one file, which can be moved.
             new.empty_log_left()?;
             new.db.close().map_err(|(_, e)| e)?;
@@ -226,7 +234,12 @@ impl Store {
         // From here on the new one is the good one.
         std::fs::rename(&partial, path.with_extension(READY)).map_err(disk_error)?;
         put_in_place(path)?;
-        Ok((Store::open(path)?, Recovered { clips: found.clips, kept, settings: found.settings }))
+        Ok((Store::open(path)?, Recovered { clips: found.clips, kept, settings: found.settings || settings.is_some() }))
+    }
+
+    /// False once the app has given its folder back, to be uninstalled.
+    pub fn is_on_disk(&self) -> bool {
+        self.db.path().is_some_and(|p| !p.is_empty())
     }
 
     /// Whether the file turned out to be damaged since it was opened. It can be only a part
@@ -771,7 +784,7 @@ impl Store {
         }
         self.db.close().map_err(|(_, e)| e.to_string())?;
         if keep.history {
-            return Ok(());
+            return remove_if_there(&dir.join(SETTINGS_COPY)).map_err(|e| e.to_string());
         }
         // One file that cannot be deleted must not save the others.
         let mut failed = None;
@@ -821,6 +834,9 @@ impl Store {
         Ok(())
     }
 }
+
+/// The settings are written here too, by the app, in the folder of the history.
+pub const SETTINGS_COPY: &str = "settings.json";
 
 /// The end of the name of a recovered history that has still to take its place.
 const READY: &str = "recovered.sqlite";

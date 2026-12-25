@@ -271,5 +271,6 @@ pub const STRINGS: Strings = Strings {
         format!("Copylatch 已用可读取的内容新建历史记录：{clips}。损坏的文件会在其文件夹中保留至 {day}。")
     },
     delete_now: "立即删除",
+    settings_started_over: "设置也已恢复为初始状态。请重新选择 Copylatch 不应存储其内容的 App。",
     cannot_open_detail: "Copylatch 需要退出。请确认磁盘未满，然后重新打开。",
 };

@@ -285,5 +285,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Usuń teraz",
+    settings_started_over: "Ustawienia także zaczynają się od nowa. Wybierz ponownie aplikacje, z których Copylatch ma nic nie zachowywać.",
     cannot_open_detail: "Copylatch musi zakończyć działanie. Upewnij się, że dysk nie jest pełny, i otwórz go ponownie.",
 };

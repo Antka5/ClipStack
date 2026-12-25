@@ -352,5 +352,7 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Delete Now",
+    // Under one of those two, when it is so.
+    settings_started_over: "The settings started over too. Choose again the apps that Copylatch must never save from.",
     cannot_open_detail: "Copylatch has to quit. Make sure your disk is not full, then open it again.",
 };

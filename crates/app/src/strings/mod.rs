@@ -272,6 +272,7 @@ pub struct Strings {
     pub history_recovered: fn(&str) -> String,
     pub history_partly: fn(&str, &str) -> String,
     pub delete_now: &'static str,
+    pub settings_started_over: &'static str,
     pub cannot_open_detail: &'static str,
 }
 

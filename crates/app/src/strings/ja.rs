@@ -275,5 +275,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "今すぐ削除",
+    settings_started_over: "設定も初期状態に戻りました。Copylatchが保存しないアプリをもう一度選んでください。",
     cannot_open_detail: "Copylatchを終了します。ディスクに空き領域があることを確認してから、もう一度開いてください。",
 };

@@ -7,6 +7,7 @@ use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::queue::Queue;
 use crate::reader::Reader;
+use crate::settings_file;
 use crate::share::{self, Contents, Shares};
 use crate::sounds::{self, Sound};
 use crate::strings::{self, Language, tr};
@@ -516,11 +517,14 @@ impl App {
         // Also fixes the permissions of a folder that already existed.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         let now = system::now();
-        let (store, damaged) = Store::open_or_recover(&dir.join(HISTORY), now).map_err(|e| e.to_string())?;
+        let (store, damaged) =
+            Store::open_or_recover(&dir.join(HISTORY), now, || settings_file::kept(&dir)).map_err(|e| e.to_string())?;
         if damaged.is_some() {
             eprintln!("copylatch: the history was damaged");
         }
         let settings = store.settings().map_err(|e| e.to_string())?;
+        // An older version of the app may have changed them without telling this file.
+        check("cannot write the settings again", settings_file::keep(&dir, &settings));
         let seen = board.changeCount();
         let this = App::alloc(mtm).set_ivars(Ivars {
             store: RefCell::new(store),
@@ -976,7 +980,9 @@ impl App {
         let Some(nowhere) = check("cannot recover the history", Store::in_memory()) else { return };
         // Closed first: nobody else may be using the file.
         drop(v.store.replace(nowhere));
-        let store = match Store::recover(&path, now) {
+        // The settings in use are the good ones.
+        let recovered = Store::recover(&path, now, Some(&v.settings.borrow()));
+        let store = match recovered {
             Ok((store, what)) => {
                 *v.damaged.borrow_mut() = Some((what, now));
                 Ok(store)
@@ -995,8 +1001,6 @@ impl App {
                 return NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
         }
-        // The ones in use are the good ones.
-        self.save_settings();
         // Whoever is looking at the list is told now, the others when they come.
         if v.damaged.borrow().is_some() && v.panel.borrow().is_some() {
             self.close_panel();
@@ -1933,6 +1937,10 @@ impl App {
     fn save_settings(&self) {
         let v = self.ivars();
         let saved = v.store.borrow_mut().save_settings(&v.settings.borrow());
+        // Nobody needs to know: it only matters if the history is damaged one day.
+        if v.store.borrow().is_on_disk() {
+            check("cannot write the settings again", settings_file::keep(&v.dir, &v.settings.borrow()));
+        }
         let saved = check("cannot save the settings", saved).is_some();
         let news = !saved && !v.troubles.has(Trouble::Settings);
         v.settings_unsaid.set(!saved && (news || v.settings_unsaid.get()));
@@ -2424,6 +2432,7 @@ pub fn damage_alert(mtm: MainThreadMarker, what: &Recovered, at: i64) -> Retaine
         Some(_) => (tr().history_partly)(&clips, &views::date(Recovered::until(at))),
         None => (tr().history_recovered)(&clips),
     };
+    let detail = if what.settings { detail } else { format!("{detail}\n\n{}", tr().settings_started_over) };
     alert.setInformativeText(&NSString::from_str(&detail));
     if what.kept.is_some() {
         alert.addButtonWithTitle(&NSString::from_str(tr().show_folder));

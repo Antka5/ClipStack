@@ -679,7 +679,7 @@ fn a_history_of_version_1_gets_names_and_loses_nothing() {
     }
     assert_eq!(version(&path), 1);
     {
-        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        let (mut s, aside) = Store::open_or_recover(&path, 9, || None).unwrap();
         assert!(aside.is_none());
         assert_eq!((ids(&s, ""), ids(&s, "due app:mail")), (vec![1, 2], vec![2]));
         let c = s.clip(1).unwrap().unwrap();
@@ -730,7 +730,7 @@ fn an_upgrade_that_fails_changes_nothing() {
     }
     let before = columns();
     // Nor is the file taken for a damaged one.
-    assert!(Store::open_or_recover(&path, 9).is_err());
+    assert!(Store::open_or_recover(&path, 9, || None).is_err());
     assert_eq!((version(&path), columns()), (1, before));
     Connection::open(&path).unwrap().execute_batch("ALTER TABLE clips DROP COLUMN name_folded").unwrap();
     assert_eq!(ids(&Store::open(&path).unwrap(), ""), [1, 2]);
@@ -757,7 +757,7 @@ fn a_history_of_version_1_gets_the_text_of_images_and_loses_nothing() {
     }
     assert_eq!(version(&path), 1);
     {
-        let (mut s, aside) = Store::open_or_recover(&path, 9).unwrap();
+        let (mut s, aside) = Store::open_or_recover(&path, 9, || None).unwrap();
         assert!(aside.is_none());
         assert_eq!((ids(&s, ""), ids(&s, "due app:mail"), ids(&s, "example.com")), (vec![1, 3, 2], vec![2], vec![3]));
         let c = s.clip(1).unwrap().unwrap();
@@ -800,7 +800,7 @@ fn an_upgrade_that_fails_at_the_last_step_undoes_the_others() {
         // In the way of the table of the texts, which comes after the names.
         db.execute_batch("CREATE TABLE texts(other TEXT)").unwrap();
     }
-    assert!(Store::open_or_recover(&path, 9).is_err());
+    assert!(Store::open_or_recover(&path, 9, || None).is_err());
     let db = Connection::open(&path).unwrap();
     let names = "SELECT COUNT(*) FROM pragma_table_info('clips') WHERE name = 'name'";
     assert_eq!((version(&path), db.query_row(names, [], |r| r.get::<_, i64>(0)).unwrap()), (1, 0));
@@ -826,13 +826,13 @@ fn a_damaged_file_is_set_aside() {
     let path = dir.0.join("history.sqlite");
     let junk = b"questo non e' un database, ma va conservato lo stesso".repeat(50);
     std::fs::write(&path, &junk).unwrap();
-    let (mut s, found) = Store::open_or_recover(&path, 42).unwrap();
+    let (mut s, found) = Store::open_or_recover(&path, 42, || None).unwrap();
     let found = found.unwrap();
     assert_eq!((found.clips, found.settings), (0, false));
     assert_eq!(std::fs::read(found.kept.unwrap()).unwrap(), junk);
     text(&mut s, "si riparte", 1);
     drop(s);
-    let (s, found) = Store::open_or_recover(&path, 43).unwrap();
+    let (s, found) = Store::open_or_recover(&path, 43, || None).unwrap();
     assert!(found.is_none());
     assert_eq!(ids(&s, "").len(), 1);
 }
@@ -920,7 +920,7 @@ fn what_can_be_read_of_a_damaged_history_is_saved() {
     for first in (20..pages - 20).step_by(pages as usize / 12) {
         std::fs::copy(&good, &path).unwrap();
         ruin(&path, first..first + 20);
-        let (s, found) = Store::recover(&path, 1_000_000).unwrap();
+        let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
         let rows = ids(&s, "");
         assert_eq!(rows.len() as u64, found.clips);
         let whole = rows.iter().filter(|id| is_whole(&s, **id)).count() as i64;
@@ -948,7 +948,7 @@ fn a_history_with_only_an_index_damaged_loses_nothing() {
         let _ = std::fs::remove_file(&path);
         filled(&path);
         ruin(&path, [root(&path, name)]);
-        let (s, found) = Store::recover(&path, 1_000_000).unwrap();
+        let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
         assert_eq!(found, Recovered { clips: 300, kept: None, settings: true }, "{name}");
         assert!((1..=CLIPS).all(|id| is_whole(&s, id)), "{name}");
         assert_eq!((ids(&s, "")[..2].to_vec(), s.settings().unwrap().max_mb), (vec![9, 4], 250));
@@ -967,7 +967,7 @@ fn the_contents_are_saved_also_without_what_was_known_of_them() {
     let path = dir.0.join("history.sqlite");
     filled(&path);
     ruin(&path, [root(&path, "clips")]);
-    let (s, found) = Store::recover(&path, 1_000_000).unwrap();
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
     assert!(found.clips == 300 && found.kept.is_some());
     assert!((1..=CLIPS).all(|id| !is_whole(&s, id)));
     assert_eq!(s.clip(3).unwrap().unwrap().title, "breve 3");
@@ -981,7 +981,7 @@ fn damage_is_noticed_when_it_is_met() {
     filled(&path);
     ruin(&path, [root(&path, "clips")]);
     // Nobody can tell while opening it.
-    let (s, found) = Store::open_or_recover(&path, 42).unwrap();
+    let (s, found) = Store::open_or_recover(&path, 42, || None).unwrap();
     assert!(found.is_none() && !s.is_damaged());
     assert!(s.rows(&Query::default(), None).is_err() && s.is_damaged());
 }
@@ -992,9 +992,27 @@ fn the_settings_of_a_damaged_history_do_not_stop_the_app() {
     let path = dir.0.join("history.sqlite");
     filled(&path);
     ruin(&path, [root(&path, "settings")]);
-    let (s, found) = Store::open_or_recover(&path, 42).unwrap();
+    let (s, found) = Store::open_or_recover(&path, 42, || None).unwrap();
     assert_eq!(found, Some(Recovered { clips: 300, kept: None, settings: false }));
     assert_eq!(s.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn settings_written_elsewhere_win_over_a_damaged_history() {
+    let dir = TempDir::new("settings-elsewhere");
+    let path = dir.0.join("history.sqlite");
+    let last = Settings { max_mb: 500, ignored_apps: vec!["a.b".into()], ..Default::default() };
+    for damaged in ["settings", "clips"] {
+        let _ = std::fs::remove_file(&path);
+        filled(&path);
+        ruin(&path, [root(&path, damaged)]);
+        let (s, found) = Store::recover(&path, 1, Some(&last)).unwrap();
+        assert!(found.settings && s.settings().unwrap() == last);
+        drop(s);
+        // Nobody asks for them while the history is good, and there its own win.
+        let (s, _) = Store::open_or_recover(&path, 2, || panic!("not damaged")).unwrap();
+        assert_eq!(s.settings().unwrap(), last);
+    }
 }
 
 #[test]
@@ -1006,13 +1024,13 @@ fn a_recovery_stopped_halfway_goes_on_or_starts_again() {
     // Before the new history was ready: that one is of no use.
     std::fs::write(dir.0.join("history.recovering.sqlite"), "a half").unwrap();
     std::fs::write(dir.0.join("history.recovering.sqlite-wal"), "a half").unwrap();
-    drop(Store::open_or_recover(&path, 42).unwrap());
+    drop(Store::open_or_recover(&path, 42, || None).unwrap());
     assert_eq!(names(&dir.0), ["history.sqlite"]);
     // After that: it takes its place, and the log of the old one goes with it.
     std::fs::rename(&path, dir.0.join("history.recovered.sqlite")).unwrap();
     std::fs::write(&path, "damaged").unwrap();
     std::fs::write(dir.0.join("history.sqlite-wal"), "damaged").unwrap();
-    let (s, found) = Store::open_or_recover(&path, 43).unwrap();
+    let (s, found) = Store::open_or_recover(&path, 43, || None).unwrap();
     assert!(found.is_none() && ids(&s, "").len() == 300);
 }
 
@@ -1024,7 +1042,7 @@ fn a_history_of_version_1_can_be_recovered_too() {
     db.execute_batch(VERSION_1).unwrap();
     fill_version_1(&db, |t| clip(uti::TEXT, t.as_bytes(), "Safari").0.fingerprint(Kind::Text).to_vec());
     drop(db);
-    let (s, found) = Store::recover(&path, 42).unwrap();
+    let (s, found) = Store::recover(&path, 42, None).unwrap();
     assert_eq!((found.clips, found.kept, ids(&s, "")), (2, None, vec![1, 2]));
 }
 
@@ -1138,6 +1156,7 @@ fn removed(name: &str, keep: Keep) -> (TempDir, Vec<String>) {
     let id = text(&mut s, "SEGRETO", 1);
     s.set_pinned(id, true).unwrap();
     std::fs::write(dir.0.join("history.damaged-42.sqlite"), "SEGRETO").unwrap();
+    std::fs::write(dir.0.join("settings.json"), "{}").unwrap();
     std::fs::create_dir_all(dir.0.join("Drag/1")).unwrap();
     std::fs::write(dir.0.join("Drag/1/a.png"), "SEGRETO").unwrap();
     s.remove(&dir.0, keep).unwrap();

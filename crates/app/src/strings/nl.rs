@@ -275,5 +275,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Verwijder nu",
+    settings_started_over: "Ook de instellingen zijn opnieuw begonnen. Kies opnieuw de apps waaruit Copylatch nooit iets mag bewaren.",
     cannot_open_detail: "Copylatch moet stoppen. Controleer of de schijf niet vol is en open de app opnieuw.",
 };

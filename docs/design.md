@@ -22,6 +22,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 - **Damage is also noticed later.** Opening a history reads very little of it. When the list, a clip or a new copy meets the damage, the same is done within half a second, once for each launch. The clips keep their identifiers, so everything else goes on.
 - **The old file is in its place until the new one is whole.** With the disk full, or if the app is killed halfway, nothing has changed.
 
+**The settings are also in a file of their own.** They are in the history, and with it they would start over: the apps one never wants to save from would be saved again, and a pause would be over. So each change is written to `settings.json` too, in one step and only for the user. As long as the history can be read, its own settings win and the file is written again at launch, because an older version of the app may have changed them. After damage the file comes first. When there is nothing at all, the alert says that the list of apps has to be made again.
+
 All the files of the history can be read only by the user, whatever happens to the folder around them.
 
 **What is written is on the disk.** macOS may leave a write in the memory of the disk, and a power cut while SQLite moves its log into the history could damage it. `checkpoint_fullfsync` waits for the disk itself: a few milliseconds, at a deletion and every few MB of copies.

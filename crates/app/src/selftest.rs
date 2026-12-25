@@ -2681,6 +2681,7 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         std::fs::remove_dir_all(p).expect("out of the Trash");
     }
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO, troppo tardi")]]);
+    app().apply(Settings::default());
     let left: Vec<_> = std::fs::read_dir(dir).expect("folder").flatten().map(|f| f.path()).collect();
     check!("only the settings are left", left == [history.as_path()]);
     let data = std::fs::read(&history).unwrap_or_default();
@@ -5665,6 +5666,7 @@ fn damage(dir: &Path, name: &str) {
 
 /// A history that turns out to be damaged while the app is in use.
 fn recovering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     unpin_all();
     app().store().clear().expect("cleared");
     let usual = Settings { position: PanelPosition::Center, max_mb: 250, ..Settings::default() };
@@ -5695,6 +5697,13 @@ fn recovering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("the clips are there again, the same ones", back == ["due", "tre", "uno"] && ids() == before);
     check!("the damaged file is kept, because their dates are lost", aside() == 1);
     check!("the settings are those in use", app().store().settings().is_ok_and(|s| s == usual));
+    let mode = std::fs::metadata(dir.join("settings.json")).expect("a file").permissions().mode() & 0o777;
+    let kept = settings_file::kept(dir);
+    check!("which are also in a file of their own, only for the user", kept == Some(usual.clone()) && mode == 0o600);
+    app().pause_until(Settings::UNTIL_RESUMED);
+    let paused = settings_file::kept(dir).is_some_and(|s| s.paused_until == Settings::UNTIL_RESUMED);
+    app().pause_until(0);
+    check!("a pause too", paused && settings_file::kept(dir) == Some(usual.clone()));
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"quattro")]]);
     check!("and copies are saved again", titles("quattro").len() == 1);
     app().open_panel(false);
@@ -10620,7 +10629,10 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
-        let damaged = |clips, kept| damage_alert(mtm, &Recovered { clips, kept, settings: true }, AUGUST_30);
+        let damaged = |clips, kept: Option<PathBuf>| {
+            let settings = kept.is_none();
+            damage_alert(mtm, &Recovered { clips, kept, settings }, AUGUST_30)
+        };
         let question = Question::new(mtm);
         let alerts = [
             (question.alert.clone(), "uninstall"),

@@ -280,5 +280,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Supprimer maintenant",
+    settings_started_over: "Les réglages sont eux aussi repartis de zéro. Choisissez à nouveau les apps dont Copylatch ne doit rien garder.",
     cannot_open_detail: "Copylatch doit quitter. Vérifiez que le disque n’est pas plein, puis rouvrez-la.",
 };

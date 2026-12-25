@@ -277,5 +277,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Apagar Agora",
+    settings_started_over: "Os ajustes também recomeçaram do zero. Escolha de novo os apps dos quais o Copylatch nunca deve salvar.",
     cannot_open_detail: "O Copylatch precisa encerrar. Verifique se o disco não está cheio e abra-o novamente.",
 };

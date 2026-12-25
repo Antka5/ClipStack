@@ -279,5 +279,6 @@ pub const STRINGS: Strings = Strings {
         )
     },
     delete_now: "Jetzt löschen",
+    settings_started_over: "Auch die Einstellungen beginnen von vorn. Wähle erneut die Apps aus, aus denen Copylatch nie sichern soll.",
     cannot_open_detail: "Copylatch muss beendet werden. Stelle sicher, dass dein Volume nicht voll ist, und öffne es dann erneut.",
 };
