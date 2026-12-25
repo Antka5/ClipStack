@@ -390,7 +390,7 @@ fn it_stops_if_maccy_opens_a_history_that_nobody_was_using() {
                 count += 1;
                 let db = Connection::open(&copy).unwrap();
                 db.execute_batch("UPDATE ZHISTORYITEM SET ZPIN = 'b'").unwrap();
-                other = Some(db).filter(|_| !closes);
+                other = (!closes).then_some(db);
             }
             true
         };
