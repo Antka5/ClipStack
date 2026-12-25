@@ -117,6 +117,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Vastgemaakt",
     did_unpin: "Losgemaakt",
     did_delete: "Verwijderd",
+    did_ignore: |app| format!("Niet meer bewaard: {app}"),
     did_restore: "Teruggezet",
     did_resume: "Kopieën worden weer bewaard",
     undo_hint: "⌘Z om te herstellen",

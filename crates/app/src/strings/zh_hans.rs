@@ -117,6 +117,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "已置顶",
     did_unpin: "已取消置顶",
     did_delete: "已删除",
+    did_ignore: |app| format!("不再存储：{app}"),
     did_restore: "已恢复",
     did_resume: "已恢复存储拷贝的内容",
     undo_hint: "按 ⌘Z 撤销",

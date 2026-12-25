@@ -3946,8 +3946,11 @@ fn dates(mtm: MainThreadMarker, dir: &Path) {
     check!(format!("when comes right after the app: {line}"), {
         line == format!("Safari · {} · example.com · {}", tr().now, (tr().copied_times)(2))
     });
-    // Noon in Greenwich, on 30 August, 30 December 2026 and 2 January 2027.
+    // Noon in Greenwich, on 30 August, 30 December 2026 and 2 January 2027. The first one is
+    // moved to noon of that day here, because east of there it may be the 31st already.
     let [august, december, january] = [1_788_091_200_000, 1_798_632_000_000, 1_798_891_200_000];
+    let near = [0, 1, -1].map(|days| system::day_start(august, days) + 12 * 3_600_000);
+    let august = near.into_iter().find(|at| views::file_stamp(*at).starts_with("2026-08-30")).expect("30 August");
     let before = strings::language();
     for l in Language::ALL {
         strings::speak(Some(l));
@@ -5198,7 +5201,7 @@ fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("never save stays away from delete", menu().ends_with(&[never.clone(), "-".into(), tr().delete.into()]));
     app().with_panel(|p| p.point_at_row(1));
     app().never_save_from("com.apple.Notes", "Notes");
-    check!("the footer says that too", says() == never && button().is_some());
+    check!("the footer says that too", says() == (tr().did_ignore)("Notes") && button().is_some());
     check!("and the menu does not offer it again", {
         let menu = menu();
         !menu.contains(&never)
@@ -10451,6 +10454,12 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command);
         if let Some((main, _)) = app().with_panel(|p| p.windows()) {
             look(&[main], "deleted");
+        }
+        press(mtm, 6, "z", NSEventModifierFlags::Command);
+        app().never_save_from("com.example.test", "Safari");
+        spin(mtm, 0.05);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            look(&[main], "ignored");
         }
         press(mtm, 6, "z", NSEventModifierFlags::Command);
         for trouble in Trouble::ALL {

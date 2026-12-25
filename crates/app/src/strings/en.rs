@@ -55,7 +55,7 @@ pub const STRINGS: Strings = Strings {
     // While a clip gets a name: ↩ save ⎋ cancel.
     key_save: "save",
     key_cancel: "cancel",
-    // The button after "Deleted" or "Never Save from Safari", which take the place of the
+    // The button after "Deleted" or "No longer saved: Safari", which take the place of the
     // keys. The word of the Edit menu.
     undo: "Undo",
     paused: "Paused: copies are not saved",
@@ -153,6 +153,8 @@ pub const STRINGS: Strings = Strings {
     // The rest are names of parts of the panel and how many clips there are. "Copies are
     // saved again" is the end of a pause. "Deleted" is also at the bottom of the
     // panel. It is heard as "Deleted. ⌘Z to undo.", and then "Restored" with the clip.
+    // So is "No longer saved: Safari", after "Never Save from Safari": a long name is
+    // cut there, so it comes last if it can.
     preview: "Preview",
     filter: "Filter",
     found: |n| if n == 1 { "1 clip".into() } else { format!("{n} clips") },
@@ -164,6 +166,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Pinned",
     did_unpin: "Unpinned",
     did_delete: "Deleted",
+    did_ignore: |app| format!("No longer saved: {app}"),
     did_restore: "Restored",
     did_resume: "Copies are saved again",
     undo_hint: "⌘Z to undo",

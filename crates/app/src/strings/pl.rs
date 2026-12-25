@@ -127,6 +127,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Przypięto",
     did_unpin: "Odpięto",
     did_delete: "Usunięto",
+    did_ignore: |app| format!("Bez zachowywania z: {app}"),
     did_restore: "Przywrócono",
     did_resume: "Kopie są znowu zachowywane",
     undo_hint: "⌘Z, aby cofnąć",

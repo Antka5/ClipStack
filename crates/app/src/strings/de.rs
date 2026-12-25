@@ -119,6 +119,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fixiert",
     did_unpin: "Nicht mehr fixiert",
     did_delete: "Gelöscht",
+    did_ignore: |app| format!("Wird ignoriert: {app}"),
     did_restore: "Wiederhergestellt",
     did_resume: "Kopien werden wieder gesichert",
     undo_hint: "⌘Z zum Widerrufen",

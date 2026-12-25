@@ -1613,7 +1613,7 @@ impl App {
         }
         self.ignore_app(id);
         self.ivars().undo.borrow_mut().push(Undo::Ignored { id: id.into(), name: name.into() });
-        let done = (tr().never_save_from)(name);
+        let done = (tr().did_ignore)(name);
         self.with_panel(|p| p.show_notice(&done, (tr().undo, sel!(undoLast:))));
         voice::say(|| format!("{done}. {}", tr().undo_hint));
     }

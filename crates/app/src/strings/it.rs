@@ -117,6 +117,7 @@ pub const STRINGS: Strings = Strings {
     did_pin: "Fissato",
     did_unpin: "Tolto dai fissati",
     did_delete: "Eliminato",
+    did_ignore: |app| format!("Non si salva più da {app}"),
     did_restore: "Ripristinato",
     did_resume: "Le copie vengono di nuovo salvate",
     undo_hint: "⌘Z per annullare",
