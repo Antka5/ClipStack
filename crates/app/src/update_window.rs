@@ -28,6 +28,7 @@ pub struct Ivars {
     buttons: Retained<NSStackView>,
     progress: Retained<NSStackView>,
     spinner: Retained<NSProgressIndicator>,
+    state: OnceCell<Retained<NSTextField>>,
     cancel: OnceCell<Retained<NSButton>>,
 }
 
@@ -92,6 +93,7 @@ impl UpdateWindow {
             buttons: NSStackView::new(mtm),
             progress: NSStackView::new(mtm),
             spinner: NSProgressIndicator::new(mtm),
+            state: OnceCell::new(),
             cancel: OnceCell::new(),
         });
         // SAFETY: NSObject's designated initializer.
@@ -133,6 +135,17 @@ impl UpdateWindow {
     /// From here on the update cannot be cancelled.
     pub fn set_replacing(&self) {
         self.can_leave(false);
+    }
+
+    /// The new version is in place, and only a text somebody is writing is in the way. There
+    /// is nothing to cancel any more.
+    pub fn set_waiting(&self, waiting: bool) {
+        let v = self.ivars();
+        v.spinner.setHidden(waiting);
+        if let (Some(state), Some(cancel)) = (v.state.get(), v.cancel.get()) {
+            state.setStringValue(&NSString::from_str(if waiting { tr().restart_waits } else { tr().installing }));
+            cancel.setHidden(waiting);
+        }
     }
 
     fn can_leave(&self, can: bool) {
@@ -196,16 +209,19 @@ impl UpdateWindow {
         v.spinner.setControlSize(NSControlSize::Small);
         // The text next to it says the same.
         v.spinner.setAccessibilityElement(false);
-        let busy = tr().installing;
-        let busy = views::label(mtm, busy, 12.0, &NSColor::secondaryLabelColor());
+        let state = views::label(mtm, tr().restart_waits, 12.0, &NSColor::secondaryLabelColor());
         let cancel = self.button(tr().cancel, sel!(cancel:));
         cancel.setKeyEquivalent(ns_string!("\u{1b}"));
         v.progress.addView_inGravity(&v.spinner, NSStackViewGravity::Leading);
-        v.progress.addView_inGravity(&busy, NSStackViewGravity::Leading);
+        v.progress.addView_inGravity(&state, NSStackViewGravity::Leading);
         v.progress.addView_inGravity(&cancel, NSStackViewGravity::Trailing);
-        let _ = v.cancel.set(cancel);
+        let _ = (v.cancel.set(cancel), v.state.set(state));
         // Hidden, it would not count, and the window would grow on the way.
-        let width = COLUMN_WIDTH.max(v.progress.fittingSize().width);
+        let row = |waiting| {
+            self.set_waiting(waiting);
+            v.progress.fittingSize().width
+        };
+        let width = COLUMN_WIDTH.max(row(true)).max(row(false));
         v.progress.setHidden(true);
         // The same height as the buttons, so nothing moves when they swap.
         let height = v.buttons.fittingSize().height;

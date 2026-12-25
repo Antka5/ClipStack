@@ -1,6 +1,6 @@
 //! The settings window. Like the panel, it exists only while it is open.
 
-use crate::app::app;
+use crate::app::{alert, app};
 use crate::login;
 use crate::maccy;
 use crate::panel::{MARGIN, RADIUS, WIDTH};
@@ -18,15 +18,14 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAlert, NSAppearanceCustomization, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle,
-    NSBezierPath, NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSGridCellPlacement, NSGridRowAlignment,
-    NSGridView, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSModalResponseOK,
-    NSObjectNSKeyValueBindingCreation, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTabView,
-    NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView,
-    NSViewController, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask, NSWorkspace,
+    NSAppearanceCustomization, NSApplication, NSBackgroundStyle, NSBackingStoreType, NSBezelStyle, NSBezierPath,
+    NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
+    NSEvent, NSFocusRingType, NSFont, NSGridCellPlacement, NSGridRowAlignment, NSGridView, NSImageView,
+    NSLayoutAttribute, NSLayoutConstraint, NSModalResponseOK, NSObjectNSKeyValueBindingCreation, NSOpenPanel,
+    NSPopUpButton, NSScrollView, NSStackView, NSTabView, NSTabViewController, NSTabViewControllerTabStyle,
+    NSTabViewItem, NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTextField, NSTitleBinding, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -324,9 +323,7 @@ impl Recorder {
         app().apply(Settings { hotkey, ..old.clone() });
         if !app().set_hotkey_enabled(true) {
             app().apply(old);
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(tr().shortcut_taken));
-            alert.runModal();
+            alert(self.mtm(), tr().shortcut_taken, "", None).runModal();
         }
         self.stop();
         voice::say(|| self.title().to_string());
@@ -1133,10 +1130,7 @@ impl Prefs {
     fn set_login(&self, on: bool, control: &NSButton) {
         if let Err(why) = login::set(on) {
             control.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(tr().change_refused));
-            alert.setInformativeText(&NSString::from_str(&why));
-            alert.runModal();
+            alert(self.mtm(), tr().change_refused, &why, None).runModal();
             login::show_if_blocked();
         }
     }

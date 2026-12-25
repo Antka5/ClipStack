@@ -1663,6 +1663,7 @@ impl App {
     pub fn editor_closed(&self) {
         // SAFETY: the selector exists and takes one object argument.
         unsafe { self.performSelector_withObject_afterDelay(sel!(reap:), None, 0.5) };
+        self.show_restart();
         if self.changed_texts().is_empty() {
             if self.ivars().leaving.get().is_some() {
                 // The window is still closing. While macOS waits, only some modes run.
@@ -1686,6 +1687,7 @@ impl App {
     /// Whether no changed text would be lost by leaving now. Otherwise each window asks,
     /// and once all of them have closed it goes on by itself.
     pub fn settle_texts(&self, leaving: Leaving) -> bool {
+        self.show_restart();
         let texts = self.changed_texts();
         if texts.is_empty() {
             return true;
@@ -1725,6 +1727,18 @@ impl App {
         self.changed_texts().iter().for_each(|e| e.ask(false));
         if leaving == Leaving::Quitting {
             self.answer_quitting(false);
+            if self.ivars().restarting.get() {
+                voice::say(|| tr().restart_waits.into());
+            }
+        }
+    }
+
+    /// The window of an update that is in place says whether a text keeps it waiting.
+    fn show_restart(&self) {
+        if self.ivars().restarting.get()
+            && let Some(w) = self.updates().window()
+        {
+            w.set_waiting(!self.changed_texts().is_empty());
         }
     }
 
@@ -2296,10 +2310,7 @@ impl App {
             }
             let Some(path) = save.URL().and_then(|u| u.path()) else { return };
             if let Err(e) = std::fs::write(path.to_string(), &image.data) {
-                let alert = NSAlert::new(mtm);
-                alert.setMessageText(&NSString::from_str(tr().image_not_saved));
-                alert.setInformativeText(&NSString::from_str(&e.to_string()));
-                alert.runModal();
+                alert(mtm, tr().image_not_saved, &e.to_string(), None).runModal();
             }
         });
     }
@@ -2349,10 +2360,7 @@ impl App {
             Some(c) if c.kind == Kind::Image => (tr().image_not_saved, ""),
             _ => (tr().nothing_to_share, tr().nothing_to_share_detail),
         };
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(title));
-        alert.setInformativeText(&NSString::from_str(detail));
-        in_front_while(self.mtm(), || alert.runModal());
+        in_front_while(self.mtm(), || alert(self.mtm(), title, detail, None).runModal());
     }
 
     /// The process with the share menu has quit. Its files last a while more: the app
@@ -3059,6 +3067,16 @@ pub fn in_front_while<T>(mtm: MainThreadMarker, ask: impl FnOnce() -> T) -> T {
     answer
 }
 
+/// A message with a title, what to do about it and, in brackets, the technical reason. It has
+/// the button of macOS, unless others are added.
+pub fn alert(mtm: MainThreadMarker, title: &str, advice: &str, why: Option<&str>) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    let detail = why.map_or_else(|| advice.into(), |why| format!("{advice}\n({why})"));
+    alert.setInformativeText(&NSString::from_str(&detail));
+    alert
+}
+
 /// Adds the two buttons of a question. What cannot be undone never answers to Return.
 /// Escape always leaves: by itself macOS gives it only to a button called Cancel, in
 /// the language the app was opened in.
@@ -3073,10 +3091,7 @@ pub fn add_answers(alert: &NSAlert, act: &str, leave: &str, destructive: bool) {
 
 /// The history cannot be used, not even a new one, and the app is about to quit.
 pub fn cannot_open(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(tr().cannot_open_history));
-    alert.setInformativeText(&NSString::from_str(&format!("{}\n({why})", tr().cannot_open_detail)));
-    alert
+    alert(mtm, tr().cannot_open_history, tr().cannot_open_detail, Some(why))
 }
 
 /// With nothing left aside there is only something to know.
@@ -3101,23 +3116,15 @@ pub fn damage_alert(mtm: MainThreadMarker, what: &Recovered, at: i64) -> Retaine
 }
 
 pub fn settings_alert(mtm: MainThreadMarker) -> Retained<NSAlert> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(tr().settings_not_saved));
-    alert.setInformativeText(&NSString::from_str(tr().settings_not_saved_detail));
-    alert
+    alert(mtm, tr().settings_not_saved, tr().settings_not_saved_detail, None)
 }
 
 pub fn not_cleared(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(tr().not_cleared));
-    alert.setInformativeText(&NSString::from_str(why));
-    alert
+    alert(mtm, tr().not_cleared, tr().not_cleared_detail, Some(why))
 }
 
 pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(tr().clear_question));
-    alert.setInformativeText(&NSString::from_str(tr().clear_detail));
+    let alert = alert(mtm, tr().clear_question, tr().clear_detail, None);
     add_answers(&alert, tr().clear, tr().cancel, true);
     alert
 }

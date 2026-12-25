@@ -358,6 +358,9 @@ pub(super) fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) 
                 w.set_busy(true);
                 spin(mtm, 0.1);
                 look(&[w.window()], "busy");
+                w.set_waiting(true);
+                spin(mtm, 0.1);
+                look(&[w.window()], "waiting");
             }
             app().updates().close();
         }
@@ -388,6 +391,7 @@ pub(super) fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) 
             (crate::app::not_cleared(mtm, "disk I/O error"), "not-cleared"),
             (imported(End::Whole), "maccy"),
             (imported(End::NoRoom), "maccy-no-room"),
+            (imported(End::Stopped), "maccy-stopped"),
             (imported(End::Closed(Closed::Refused)), "maccy-refused"),
             (imported(End::Closed(Closed::Unknown)), "maccy-unknown"),
             (imported(End::Closed(Closed::Missing)), "maccy-empty"),
@@ -709,6 +713,10 @@ pub(super) fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Pat
             w.set_busy(true);
             spin(mtm, 0.4);
             check!(format!("screenshot: busy, {name}"), shoot(&[w.window()], &dir.join(format!("busy-{name}.png"))));
+            w.set_waiting(true);
+            spin(mtm, 0.1);
+            let path = dir.join(format!("waiting-{name}.png"));
+            check!(format!("screenshot: waiting for a text, {name}"), shoot(&[w.window()], &path));
         }
         app().updates().close();
         let window = shown(mtm, &Question::new(mtm).alert);

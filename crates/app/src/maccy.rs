@@ -4,7 +4,7 @@
 //! step at a time: at most 100 clips or 2 MB, or one larger clip, with everything else in
 //! between. Only two steps are in memory at once, the one being stored and the next.
 
-use crate::app::{App, app, leave_out_pages, secret_in};
+use crate::app::{self, App, app, leave_out_pages, secret_in};
 use crate::incoming;
 use crate::strings::tr;
 use crate::{images, system, voice};
@@ -228,23 +228,16 @@ pub fn alert(mtm: MainThreadMarker, o: &Outcome) -> Retained<NSAlert> {
         End::NoRoom | End::Stopped => t.import_stopped.into(),
         End::Whole => came().unwrap_or_else(|| t.nothing_new.into()),
     };
+    let (private, unwanted) = (count(o.left.private, t.left_private), count(o.left.unwanted, t.left_unwanted));
     let detail = match o.end {
         End::Closed(Closed::Refused) => vec![Some(t.maccy_refused_detail.into())],
-        End::Closed(_) => vec![],
-        End::NoRoom => vec![Some(t.disk_full.into()), came()],
-        End::Stopped => vec![came()],
-        End::Whole => {
-            vec![
-                count(o.left.private, t.left_private),
-                count(o.left.unwanted, t.left_unwanted),
-                Some(t.maccy_keeps.into()),
-            ]
-        }
+        End::Closed(Closed::Unknown) => vec![Some(t.maccy_unknown_detail.into())],
+        End::Closed(Closed::Missing) => vec![],
+        End::NoRoom => vec![Some(t.disk_full.into()), came(), private, unwanted, Some(t.import_again.into())],
+        End::Stopped => vec![came(), private, unwanted, Some(t.import_again.into())],
+        End::Whole => vec![private, unwanted, Some(t.maccy_keeps.into())],
     };
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(&title));
-    alert.setInformativeText(&NSString::from_str(&detail.into_iter().flatten().collect::<Vec<_>>().join("\n")));
-    alert
+    app::alert(mtm, &title, &detail.into_iter().flatten().collect::<Vec<_>>().join("\n"), None)
 }
 
 // MARK: Off the main thread

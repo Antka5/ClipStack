@@ -7,12 +7,13 @@ use super::helpers::{
 use super::{ALERTS, FAILED, GIVEN, IMPORTED, IN_USE, MACCY, PASSING, REFUSES, STEPS, maccy_history};
 use crate::app::app;
 use crate::editor::Editor;
+use crate::maccy::{self, End};
 use crate::strings::tr;
 use crate::trouble::Trouble;
 use crate::views::MenuIcon;
 use crate::voice::heard;
 use crate::{alone, settings_file, system};
-use copylatch_core::maccy::Left;
+use copylatch_core::maccy::{Closed, Left};
 use copylatch_core::{Capture, Hotkey, PanelPosition, Query, Representation, Settings, Store, uti};
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
@@ -279,6 +280,15 @@ pub(super) fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path,
     meddle(dir, "CREATE TRIGGER refuse BEFORE INSERT ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
     fails("a history that cannot be written", t.import_stopped);
     meddle(dir, "DROP TRIGGER refuse");
+    let says = |new, end| {
+        let left = Left { private: 12, unwanted: 30 };
+        maccy::alert(mtm, &maccy::Outcome { new, left, end }).informativeText().to_string()
+    };
+    check!("an unknown Maccy comes with what to do", says(0, End::Closed(Closed::Unknown)) == t.maccy_unknown_detail);
+    let known = [(t.imported)(993), (t.left_private)(12), (t.left_unwanted)(30), t.import_again.into()].join("\n");
+    check!("an import that stopped says how far it went, and that it can be done again", {
+        says(993, End::Stopped) == known && says(993, End::NoRoom) == format!("{}\n{known}", t.disk_full)
+    });
 
     MACCY.set(None);
     app().apply(Settings::default());
@@ -626,6 +636,8 @@ pub(super) fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     ALERTS.take();
     app().clear();
     check!("a history that cannot be cleared is an alert", ALERTS.take() == [tr().not_cleared] && titles("") == before);
+    let advice = crate::app::not_cleared(mtm, "a test").informativeText().to_string();
+    check!("with what to do, and only then the reason", advice == format!("{}\n(a test)", tr().not_cleared_detail));
     check!("and nothing that goes on", !warns() && menu().is_empty());
     allow();
     text("dieci");
