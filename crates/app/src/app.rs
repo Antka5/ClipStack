@@ -135,9 +135,22 @@ fn purge_due(elapsed: i64) -> bool {
 enum Undo {
     /// Clips left out of the list and still in the history, until the panel has closed.
     Deleted(Vec<i64>),
+    /// Clips that got a pin and went under the folded title, out of sight.
+    Pinned(Vec<i64>),
     /// An app whose copies are no longer saved.
     /// Its hidden clips go with it, and are out of the list too.
     Ignored { id: String, name: String, hidden: Vec<i64> },
+}
+
+impl Undo {
+    /// What the footer says of it.
+    fn said(&self) -> String {
+        match self {
+            Undo::Deleted(ids) => several_clips(tr().did_delete, ids.len()),
+            Undo::Pinned(ids) => several_clips(tr().did_pin, ids.len()),
+            Undo::Ignored { name, .. } => (tr().did_ignore)(name),
+        }
+    }
 }
 
 /// What waits for an answer about the texts that were changed and not saved.
@@ -290,6 +303,9 @@ define_class!(
                 self.purge();
             }
             self.let_expired_go();
+            if self.store().may_hold_hidden() {
+                self.with_panel(Panel::count_down);
+            }
             // The panel is not to be slowed down. Closing it goes on.
             if self.ivars().panel.borrow().is_none() {
                 self.erase_if_due(Instant::now());
@@ -2000,10 +2016,8 @@ impl App {
             return self.erase();
         }
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
-        self.with_panel(|p| {
-            p.change(Change::Done);
-            p.show_notice(tr().did_delete, (tr().undo, sel!(undoLast:)));
-        });
+        self.with_panel(|p| p.change(Change::Done));
+        self.show_undo();
         voice::say(|| {
             let what = several_clips(tr().did_delete, ids.len());
             let next = self.with_panel(Panel::after_delete);
@@ -2110,27 +2124,44 @@ impl App {
     pub fn deleted(&self) -> HashSet<i64> {
         let undo = self.ivars().undo.borrow();
         let deleted = undo.iter().flat_map(|u| match u {
-            Undo::Deleted(ids) | Undo::Ignored { hidden: ids, .. } => ids,
+            Undo::Deleted(ids) | Undo::Ignored { hidden: ids, .. } => &ids[..],
+            Undo::Pinned(_) => &[],
         });
         deleted.chain(self.ivars().to_erase.borrow().iter()).copied().collect()
     }
 
-    /// Takes back the last thing done since the panel is open.
+    /// The footer says the last thing that can be taken back, with the button that does it.
+    fn show_undo(&self) {
+        let said = self.ivars().undo.borrow().last().map(Undo::said);
+        if let Some(said) = said {
+            self.with_panel(|p| p.show_notice(&said, (tr().undo, sel!(undoLast:))));
+        }
+    }
+
+    /// Takes back the last thing done since the panel is open. Then the footer says what
+    /// comes next, if there is more.
     pub fn undo(&self) {
-        let last = self.ivars().undo.borrow_mut().pop();
+        let Some(last) = self.ivars().undo.borrow_mut().pop() else { return };
+        if let Undo::Pinned(ids) = &last
+            && check("cannot unpin a clip", self.store().pin_all(ids, false)).is_none()
+        {
+            self.ivars().undo.borrow_mut().push(last);
+            self.show_undo();
+            return self.not_done(tr().change_not_saved);
+        }
+        let bring_back = |ids: &[i64], done: &str| {
+            self.with_panel(|p| p.bring_back(ids));
+            voice::say(|| match ids {
+                [id] => {
+                    [Some(done.into()), voice::describe(*id)].into_iter().flatten().collect::<Vec<String>>().join(". ")
+                }
+                _ => several_clips(done, ids.len()),
+            });
+        };
         match last {
-            Some(Undo::Deleted(ids)) => {
-                self.with_panel(|p| p.bring_back(&ids));
-                voice::say(|| match ids[..] {
-                    [id] => [Some(tr().did_restore.into()), voice::describe(id)]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<String>>()
-                        .join(". "),
-                    _ => several_clips(tr().did_restore, ids.len()),
-                });
-            }
-            Some(Undo::Ignored { id, name, hidden }) => {
+            Undo::Deleted(ids) => bring_back(&ids, tr().did_restore),
+            Undo::Pinned(ids) => bring_back(&ids, tr().did_unpin),
+            Undo::Ignored { id, name, hidden } => {
                 let mut s = self.settings();
                 s.ignored_apps.retain(|a| *a != id);
                 self.apply(s);
@@ -2139,28 +2170,27 @@ impl App {
                 }
                 voice::say(|| format!("{}, {name}", tr().did_restore));
             }
-            None => {}
         }
+        self.show_undo();
     }
 
     /// Copied again or changed, a clip is not to be erased any more.
     fn not_deleted(&self, id: i64) {
         self.ivars().to_erase.borrow_mut().remove(&id);
         let mut undo = self.ivars().undo.borrow_mut();
-        // The notice is about the last thing done.
-        let last = matches!(undo.last(), Some(Undo::Deleted(ids)) if ids[..] == [id]);
         undo.retain_mut(|u| {
             let (ids, ends) = match u {
                 Undo::Deleted(ids) => (ids, true),
                 Undo::Ignored { hidden, .. } => (hidden, false),
+                Undo::Pinned(_) => return true,
             };
             ids.retain(|i| *i != id);
             !(ends && ids.is_empty())
         });
+        // The notice is about the last thing done, and how many clips it was.
+        let last = undo.last().map(Undo::said);
         drop(undo);
-        if last {
-            self.with_panel(Panel::end_undo);
-        }
+        self.with_panel(|p| p.correct_notice(last));
         if self.ivars().to_erase.borrow().is_empty() {
             self.set_trouble(Trouble::Erasing, false);
         }
@@ -2202,21 +2232,44 @@ impl App {
 
     /// Pins the clips, or unpins them if they all are.
     pub fn toggle_pin(&self, ids: &[i64]) {
+        let v = self.ivars();
         let pinned = self.sum(ids).all_pinned();
-        let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
+        let hidden = self.any_hidden(ids);
+        let listed = |ids: &[i64]| {
+            let of = |p: &Panel| ids.iter().copied().filter(|id| p.lists(*id)).collect::<Vec<_>>();
+            self.with_panel(of).unwrap_or_default()
+        };
+        let mut gone = listed(ids);
+        let done = check("cannot pin a clip", v.store.borrow().pin_all(ids, !pinned));
         self.with_panel(|p| p.change(Change::Done));
-        if done.is_none() && self.any_hidden(ids) {
+        if done.is_none() {
             // It would go away while the user believes that it stays.
-            self.not_kept();
+            return self.not_done(if hidden { tr().text_not_saved } else { tr().change_not_saved });
         }
-        if done.is_some() {
-            voice::say(|| {
-                let what = several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len());
-                // Pinned clips may be folded, and then another one is selected.
-                let next = self.with_panel(|p| p.next_if_gone(ids)).flatten();
-                [Some(what), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
-            });
+        // What was done to them before does not count any more.
+        v.undo.borrow_mut().retain_mut(|u| {
+            let Undo::Pinned(before) = u else { return true };
+            before.retain(|id| !ids.contains(id));
+            !before.is_empty()
+        });
+        let still = listed(&gone);
+        gone.retain(|id| !still.contains(id));
+        let what = several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len());
+        // Under the folded title a clip seems to be lost, and another one is selected. A key
+        // that was hidden is on the disk by now, and to unpin it would not take that back.
+        let undoes = !gone.is_empty() && !hidden;
+        if undoes {
+            v.undo.borrow_mut().push(Undo::Pinned(gone));
+            self.with_panel(Panel::settle_text);
+            self.show_undo();
+        } else if !gone.is_empty() {
+            self.with_panel(|p| p.show_passing(&what));
         }
+        voice::say(|| {
+            let hint = undoes.then(|| tr().undo_hint.into());
+            let next = self.with_panel(|p| p.next_if_gone(ids)).flatten();
+            [Some(what), hint, next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+        });
     }
 
     /// Makes an ordinary clip of a hidden one.
@@ -2229,25 +2282,35 @@ impl App {
         if kept {
             voice::say(|| tr().did_keep.into());
         } else {
-            self.not_kept();
+            self.not_done(tr().text_not_saved);
         }
     }
 
-    fn not_kept(&self) {
+    /// The disk refused what was asked.
+    fn not_done(&self, what: &'static str) {
         self.beep();
-        self.with_panel(|p| p.show_passing(tr().text_not_saved));
-        voice::say(|| tr().text_not_saved.into());
+        self.with_panel(|p| p.show_passing(what));
+        voice::say(|| what.into());
     }
 
-    /// Shows a name in place of the title of a clip. An empty one gives the title back.
-    pub fn rename(&self, id: i64, name: &str) {
-        check("cannot name a clip", self.ivars().store.borrow().set_name(id, name));
+    /// Shows a name in place of the title of a clip. An empty one gives the title back. False
+    /// if it was not saved.
+    pub fn rename(&self, id: i64, name: &str) -> bool {
+        let done = check("cannot name a clip", self.ivars().store.borrow().set_name(id, name)).is_some();
+        if !done {
+            self.not_done(tr().change_not_saved);
+        }
+        done
     }
 
-    /// Puts a pinned clip in the place of another one.
-    pub fn move_pinned(&self, id: i64, to: i64) {
-        check("cannot move a clip", self.ivars().store.borrow().move_pinned(id, to));
+    /// Puts a pinned clip in the place of another one. False if that was not saved.
+    pub fn move_pinned(&self, id: i64, to: i64) -> bool {
+        let done = check("cannot move a clip", self.ivars().store.borrow().move_pinned(id, to)).is_some();
         self.with_panel(|p| p.change(Change::Done));
+        if !done {
+            self.not_done(tr().change_not_saved);
+        }
+        done
     }
 
     pub fn ignore_app(&self, id: &str) {
@@ -2270,9 +2333,8 @@ impl App {
         if gone {
             self.with_panel(|p| p.change(Change::Done));
         }
-        let done = (tr().did_ignore)(name);
-        self.with_panel(|p| p.show_notice(&done, (tr().undo, sel!(undoLast:))));
-        voice::say(|| format!("{done}. {}", tr().undo_hint));
+        self.show_undo();
+        voice::say(|| format!("{}. {}", (tr().did_ignore)(name), tr().undo_hint));
     }
 
     pub fn ignores(&self, id: &str) -> bool {
@@ -3033,7 +3095,7 @@ fn pause_text(until: i64) -> Option<String> {
 }
 
 /// "Deleted", or "Deleted, 3 clips".
-fn several_clips(done: &str, count: usize) -> String {
+pub fn several_clips(done: &str, count: usize) -> String {
     if count == 1 { done.into() } else { format!("{done}, {}", (tr().found)(count as u64)) }
 }
 

@@ -44,7 +44,8 @@ pub const STRINGS: Strings = Strings {
     nothing_yet: "Copy something to get started",
     // Under it, with the real keys in place of ⇧⌘C. One line.
     then_press: |shortcut| format!("Then press {shortcut} to find it here"),
-    // At the bottom of the panel, next to their keys: ↩ copy ⇧↩ plain text ⌘P pin.
+    // At the bottom of the panel, next to their keys: ↩ copy ⇧↩ plain text ⌘P pin, or
+    // ↩ copy ⌘P pin ⌘⌫ delete.
     key_copy: "copy",
     key_paste: "paste",
     key_plain: "plain text",
@@ -62,7 +63,7 @@ pub const STRINGS: Strings = Strings {
     key_cancel: "cancel",
     // With no clips, for those who have Maccy: ↩ import.
     key_import: "import",
-    // The button after "Deleted" or "No longer saved: Safari", which take the place of the
+    // The button after "Deleted", "Pinned" or "No longer saved: Safari", which take the place of the
     // keys. The word of the Edit menu.
     undo: "Undo",
     paused: "Paused: copies are not saved",
@@ -414,6 +415,8 @@ pub const STRINGS: Strings = Strings {
     // also over that of "New Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",
+    // At the bottom of the panel: a pin, a name or a new place that the disk refused.
+    change_not_saved: "The change was not saved",
     // A window, when Copylatch opens or later. Under the first there is one of the next two:
     // `clips` is a number of them, "3 clips", and `day` a date. The second has the buttons
     // "Show Folder" and "Delete Now", which is about the damaged file. The last text goes

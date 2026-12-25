@@ -317,6 +317,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared_detail: "部分项目仍在磁盘上。请确认磁盘未满，然后重试。",
     copy_refused: "macOS 未接受此拷贝",
     text_not_saved: "文本未能存储",
+    change_not_saved: "更改未能存储",
     history_damaged: "历史记录已损坏",
     history_recovered: |clips| format!("Copylatch 已全部恢复：{clips}。"),
     history_partly: |clips, day| {

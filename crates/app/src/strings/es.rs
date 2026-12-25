@@ -321,6 +321,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared_detail: "Algunos elementos siguen en el disco. Comprueba que no esté lleno e inténtalo de nuevo.",
     copy_refused: "macOS no ha aceptado esta copia",
     text_not_saved: "No se ha guardado el texto",
+    change_not_saved: "No se ha guardado el cambio",
     history_damaged: "El historial estaba dañado",
     history_recovered: |clips| format!("Copylatch lo ha recuperado todo: {clips}."),
     history_partly: |clips, day| {

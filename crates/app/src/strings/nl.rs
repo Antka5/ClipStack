@@ -321,6 +321,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared_detail: "Sommige onderdelen staan nog op de schijf. Controleer of die niet vol is en probeer het opnieuw.",
     copy_refused: "macOS heeft deze kopie niet geaccepteerd",
     text_not_saved: "De tekst is niet bewaard",
+    change_not_saved: "De wijziging is niet bewaard",
     history_damaged: "De geschiedenis was beschadigd",
     history_recovered: |clips| format!("Copylatch heeft alles hersteld: {clips}."),
     history_partly: |clips, day| {

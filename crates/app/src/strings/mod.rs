@@ -320,6 +320,7 @@ pub struct Strings {
     pub not_cleared_detail: &'static str,
     pub copy_refused: &'static str,
     pub text_not_saved: &'static str,
+    pub change_not_saved: &'static str,
     pub history_damaged: &'static str,
     pub history_recovered: fn(&str) -> String,
     pub history_partly: fn(&str, &str) -> String,

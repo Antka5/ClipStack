@@ -319,6 +319,7 @@ pub const STRINGS: Strings = Strings {
     not_cleared_detail: "一部の項目がまだディスクにあります。空き領域があることを確認してから、やり直してください。",
     copy_refused: "macOSがこのコピーを受け付けませんでした",
     text_not_saved: "テキストを保存できませんでした",
+    change_not_saved: "変更を保存できませんでした",
     history_damaged: "履歴が破損していました",
     history_recovered: |clips| format!("Copylatchはすべてを復元しました：{clips}。"),
     history_partly: |clips, day| {
