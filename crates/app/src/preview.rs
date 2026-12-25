@@ -173,9 +173,8 @@ impl Preview {
         &self.window
     }
 
-    /// It comes by itself, while one is reading the list: not all at once.
+    /// Lets the window be seen, a little at a time.
     pub fn appear(&self, seconds: f64) {
-        self.window.setAlphaValue(0.0);
         views::animate(seconds, || {
             // SAFETY: the animator answers for the window, which has this method.
             unsafe {

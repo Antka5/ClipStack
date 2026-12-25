@@ -5189,9 +5189,8 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     down();
     delete();
     let ways = moving();
-    check!("the clips below a deleted one move up", !ways.is_empty() && all_right() && is_selected("nota 2"));
+    check!("the clips below a deleted one move up", glides() && all_right() && is_selected("nota 2"));
     check!("in 0.16 seconds, fast at first", ways.iter().all(|w| *w == (0.16, [0.215, 0.61, 0.355, 1.0])));
-    ways.first().iter().for_each(|w| println!("     {w:?}"));
     delete();
     check!("a second key in the meantime deletes the next one", {
         all_right() && is_selected("nota 3") && titles("").len() == 6
@@ -5285,7 +5284,10 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Changing their order.
     now(125, "\u{F701}", nudge, false);
-    check!("two pinned clips that change places cross", moving().len() == 2 && all_right() && is_selected("nota 4"));
+    check!(
+        "two pinned clips that change places cross",
+        row_views().iter().filter(|r| on_its_way(r)).count() == 2 && all_right() && is_selected("nota 4")
+    );
     now(126, "\u{F700}", nudge, false);
     check!("also halfway back", all_right() && titles("")[0] == "nota 4" && ends());
     now(125, "\u{F701}", nudge, true);

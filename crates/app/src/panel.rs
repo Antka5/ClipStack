@@ -122,7 +122,7 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
 
 /// What turns a list into another. The rows are as the table wants them: those that go in
 /// the old list, the one that moves among those that stay, and those that come in the new.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Steps {
     gone: Vec<usize>,
     moved: Option<(usize, usize)>,
@@ -1222,8 +1222,7 @@ impl Panel {
     /// Has the table put its rows in their places, if it has not yet, before they change. It
     /// does so only when it draws them, and what has no place yet does not move from there.
     fn catch_up(&self) {
-        let t = &self.ivars().table;
-        t.layoutSubtreeIfNeeded();
+        self.ivars().table.layoutSubtreeIfNeeded();
     }
 
     fn height_of(&self, entry: Entry, first: bool) -> f64 {
@@ -2629,9 +2628,13 @@ impl Panel {
         let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();
-        let first = open.is_none();
+        // The first one comes by itself, while one is reading the list.
+        let fades = if open.is_none() { self.takes(views::APPEAR) } else { 0.0 };
         let preview = open.unwrap_or_else(|| {
             let p = Rc::new(Preview::new(self));
+            if fades > 0.0 {
+                p.window().setAlphaValue(0.0);
+            }
             // SAFETY: a plain child window, detached before either one goes away.
             unsafe { v.window.addChildWindow_ordered(p.window(), NSWindowOrderingMode::Above) };
             v.preview.replace(Some(p.clone()));
@@ -2641,9 +2644,8 @@ impl Panel {
         if preview.show(&subject, self, &v.window, v.preview_left.get(), large) {
             self.soon(sel!(growPreview:), GROWN_AFTER);
         }
-        let seconds = self.takes(views::APPEAR);
-        if first && seconds > 0.0 {
-            preview.appear(seconds);
+        if fades > 0.0 {
+            preview.appear(fades);
         }
     }
 
