@@ -43,6 +43,7 @@ pub struct Strings {
     pub older: &'static str,
     pub no_results: &'static str,
     pub nothing_yet: &'static str,
+    pub then_press: fn(&str) -> String,
     pub key_copy: &'static str,
     pub key_paste: &'static str,
     pub key_plain: &'static str,

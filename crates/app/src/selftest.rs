@@ -30,7 +30,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile};
+use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile, rect};
 use crate::voice::{self, heard};
 use block2::RcBlock;
 use copylatch_core::{
@@ -177,6 +177,7 @@ pub fn run(mtm: MainThreadMarker) {
         languages(mtm, &dir, shots.as_deref());
     } else {
         behaviour(mtm, &board, &dir);
+        welcoming(mtm, &board);
         confirming(mtm, &board);
         menu_bar(mtm, &board, shots.as_deref());
         odd_copies(mtm, &board);
@@ -791,6 +792,78 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     );
     check!("and a title gives nothing", dragged(0) == Some(0));
     app().close_panel();
+    spin(mtm, 0.05);
+}
+
+/// An empty history. Clearing it would keep the pinned clips.
+fn delete_all() {
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    app().delete(&rows.iter().map(|r| r.id).collect::<Vec<_>>());
+}
+
+/// The first launch, and what an empty panel says.
+fn welcoming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    delete_all();
+    let hotkey = Hotkey { key_code: 9, modifiers: modifier::CONTROL | modifier::OPTION };
+    app().apply(Settings { hotkey, ..Settings::default() });
+    let is_open = || app().with_panel(|_| ()).is_some();
+    app().welcome();
+    check!("the first launch opens the panel", wait(mtm, &is_open));
+    check!("and not the settings", app().prefs().is_none());
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
+    app().open_panel(false);
+
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    // What is in the middle of the list, from the top, and the room it takes.
+    let lines = || {
+        let on_page = |l: &NSTextField| l.convertRect_toView(l.bounds(), Some(&page));
+        let mut lines: Vec<_> = find::<NSTextField>(&page)
+            .into_iter()
+            .filter(|l| !l.isHiddenOrHasHiddenAncestor() && !l.stringValue().is_empty() && !l.isEditable())
+            .map(|l| (l.stringValue().to_string(), on_page(&l)))
+            .filter(|(_, at)| (at.mid().x - page.bounds().mid().x).abs() < 0.6)
+            .collect();
+        lines.sort_by(|a, b| b.1.origin.y.total_cmp(&a.1.origin.y));
+        lines
+    };
+    let said = || lines().into_iter().map(|l| l.0).collect::<Vec<_>>();
+    // The search and the filters are over the list, the footer under it.
+    let middle = || {
+        let list = find::<NSScrollView>(&page)[0].frame();
+        let all = lines().into_iter().map(|l| l.1).reduce(|a, b| {
+            let bottom = a.origin.y.min(b.origin.y);
+            NSRect::new(NSPoint::new(a.origin.x, bottom), NSSize::new(a.size.width, a.max().y.max(b.max().y) - bottom))
+        });
+        all.is_some_and(|all| (all.mid().y - list.mid().y).abs() < 1.1)
+    };
+    let t = tr();
+    let start = [t.nothing_yet.to_string(), (t.then_press)("⌃⌥V")];
+    check!("an empty panel says what to do, with the real shortcut", said() == start && middle());
+    let gap = lines().windows(2).map(|l| l[0].1.origin.y - l[1].1.max().y).next();
+    check!(format!("one line under the other ({gap:?})"), gap == Some(6.0));
+    let window = app().with_panel(|p| p.windows().0).expect("the panel");
+    let usual = window.frame();
+    window.setFrame_display(
+        rect(usual.origin.x, usual.origin.y, usual.size.width + 60.0, usual.size.height + 90.0),
+        true,
+    );
+    let gap = lines().windows(2).map(|l| l[0].1.origin.y - l[1].1.max().y).next();
+    check!(format!("also in a larger panel ({gap:?})"), gap == Some(6.0) && said() == start);
+    window.setFrame_display(usual, true);
+    app().with_panel(|p| p.type_text("zzz"));
+    check!("a search with no results says only that", said() == [t.no_results] && middle());
+    app().with_panel(|p| p.type_text(""));
+    check!("without a search it helps again", said() == start && middle());
+    pause(true);
+    check!("while paused it does not ask for a copy", said() == [t.paused] && middle());
+    pause(false);
+    check!("until the pause ends", said() == start && middle());
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"prima")]]);
+    check!("with a clip there is nothing more to say", said().is_empty());
+    app().close_panel();
+    app().apply(Settings::default());
     spin(mtm, 0.05);
 }
 
@@ -7350,6 +7423,17 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         }
         press(mtm, 6, "z", NSEventModifierFlags::Command);
         app().queue().stop();
+        // Nothing left, with the longest shortcut there can be.
+        let every = modifier::CONTROL | modifier::OPTION | modifier::SHIFT | modifier::COMMAND;
+        app().apply(Settings { hotkey: Hotkey { key_code: 111, modifiers: every }, ..app().settings() });
+        app().delete(&all);
+        spin(mtm, 0.05);
+        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+            let page = main.contentView().expect("contents");
+            check!(format!("{} says how to begin", l.name()), says(&page, &(tr().then_press)("⌃⌥⇧⌘F12")));
+            look(&[main], "empty");
+        }
+        app().undo();
         // The window of a text is never narrower than its buttons, and may be asking.
         app().apply(Settings { paste_directly: true, ..Settings::default() });
         app().with_panel(|p| p.select_first());
@@ -7708,6 +7792,28 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     }
     color_shots(mtm, board, dir);
     row_shots(mtm, board, dir);
+    empty_shots(mtm, dir);
+}
+
+/// The panel of the first launch, and the same one while Copylatch is paused.
+fn empty_shots(mtm: MainThreadMarker, dir: &Path) {
+    delete_all();
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    for (name, look) in [("light", "NSAppearanceNameAqua"), ("dark", "NSAppearanceNameDarkAqua")] {
+        let look = NSAppearance::appearanceNamed(&NSString::from_str(look));
+        NSApplication::sharedApplication(mtm).setAppearance(look.as_deref());
+        app().open_panel(false);
+        for (paused, state) in [(false, "empty"), (true, "empty-paused")] {
+            pause(paused);
+            spin(mtm, 0.4);
+            let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+            let path = dir.join(format!("panel-{state}-{name}.png"));
+            check!(format!("screenshot: {state}, {name}"), shoot(&[window], &path));
+        }
+        pause(false);
+        app().close_panel();
+        spin(mtm, 0.2);
+    }
 }
 
 /// The buttons in the footer, all three of them, in every state.

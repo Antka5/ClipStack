@@ -50,6 +50,8 @@ const BUTTONS: f64 = 119.0;
 /// Where the footer begins, and how much there is between a notice and its button.
 const FOOTER_LEFT: f64 = MARGIN + 10.0;
 const NOTICE_GAP: f64 = 6.0;
+/// Between what an empty list says and what comes under it.
+const EMPTY_GAP: f64 = 6.0;
 pub const RADIUS: f64 = 14.0;
 
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
@@ -361,7 +363,11 @@ pub struct Ivars {
     window: Retained<KeyPanel>,
     table: Retained<HoverTable>,
     search: Retained<SearchField>,
+    /// What there is in the middle of an empty list, one thing under the other.
+    column: Retained<NSView>,
     empty: Retained<NSTextField>,
+    /// How to come back here.
+    then: Retained<NSTextField>,
     hint: Retained<NSTextField>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
@@ -748,7 +754,9 @@ impl Panel {
             window,
             table: HoverTable::new(mtm),
             search: SearchField::new(mtm, &sizes),
+            column: NSView::new(mtm),
             empty: views::label(mtm, "", 13.0, &soft),
+            then: views::label(mtm, "", 11.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
             notice: RefCell::default(),
             notice_button: OnceCell::new(),
@@ -905,10 +913,14 @@ impl Panel {
         // Scroll bars that always show, as with a mouse, take some of the width.
         t.sizeLastColumnToFit();
 
-        v.empty.setAlignment(NSTextAlignment::Center);
-        v.empty.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 10.0, WIDTH - 40.0, 20.0));
-        v.empty.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
-        page.addSubview(&v.empty);
+        for line in [&v.empty, &v.then] {
+            line.setAlignment(NSTextAlignment::Center);
+            line.setAutoresizingMask(Follow::ViewWidthSizable);
+            v.column.addSubview(line);
+        }
+        v.column.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 20.0, WIDTH - 40.0, 40.0));
+        v.column.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
+        page.addSubview(&v.column);
 
         v.hint.setFrame(rect(FOOTER_LEFT, 11.0, WIDTH - BUTTONS, 15.0));
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
@@ -1181,17 +1193,38 @@ impl Panel {
         }
     }
 
-    fn update_empty(&self) {
+    pub fn update_empty(&self) {
         let v = self.ivars();
         let none = v.entries.borrow().is_empty();
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
+        let paused = app().paused_text();
         let text = match (none, searching) {
             (false, _) => "",
             (true, true) => tr().no_results,
-            (true, false) => tr().nothing_yet,
+            // A copy would not get here.
+            (true, false) => paused.as_deref().unwrap_or(tr().nothing_yet),
         };
         v.empty.setStringValue(&NSString::from_str(text));
-        v.empty.setHidden(!none);
+        v.column.setHidden(!none);
+        let keys = system::describe(app().settings().hotkey);
+        v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
+        v.then.setHidden(text != tr().nothing_yet);
+        self.lay_empty();
+    }
+
+    /// Puts what is shown of the column in the middle of it.
+    fn lay_empty(&self) {
+        let column = &self.ivars().column;
+        let room = column.bounds().size;
+        let shown: Vec<_> = column.subviews().iter().filter(|line| !line.isHidden()).collect();
+        let high = |line: &NSView| line.intrinsicContentSize().height;
+        let all = shown.iter().map(|line| high(line) + EMPTY_GAP).sum::<f64>() - EMPTY_GAP;
+        let mut top = ((room.height + all) / 2.0).round();
+        for line in shown {
+            top -= high(&line);
+            line.setFrame(rect(0.0, top, room.width, high(&line)));
+            top -= EMPTY_GAP;
+        }
     }
 
     /// Gives the width that a notice would like.

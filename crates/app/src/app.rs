@@ -27,13 +27,13 @@ use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
     NSApplicationWillTerminateNotification, NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSSound,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSScreen,
+    NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
-    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSNumber, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -193,6 +193,23 @@ define_class!(
             if menu { self.show_menu() } else { self.toggle_panel(true) }
         }
 
+        /// macOS gives the icon its place a moment after the app has begun.
+        #[unsafe(method(welcomeUnderIcon:))]
+        fn welcome_under_icon(&self, tries: Option<&NSNumber>) {
+            let tries = tries.map_or(0, |n| n.as_isize());
+            let on_top = |icon: NSRect| {
+                NSScreen::screens(self.mtm()).iter().any(|s| is_on_top(icon, s.frame()))
+            };
+            // Where the menu bar has no room for the icon, the panel opens all the same.
+            if tries < 20 && self.icon_frame().is_some_and(|icon| !on_top(icon)) {
+                let tries = NSNumber::new_isize(tries + 1);
+                // SAFETY: this very selector, with the argument it takes.
+                unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), Some(&tries), 0.1) };
+                return;
+            }
+            self.open_panel(true);
+        }
+
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
 
@@ -278,6 +295,13 @@ extern "C" fn pictures_ready(_: *mut c_void) {
     app().store_prepared();
 }
 
+/// Whether the icon is in the menu bar of this screen. Before that, macOS keeps it at the
+/// bottom.
+fn is_on_top(icon: NSRect, screen: NSRect) -> bool {
+    let (icon, middle) = (icon.mid(), screen.mid().y);
+    (screen.origin.x..=screen.max().x).contains(&icon.x) && (middle..=screen.max().y).contains(&icon.y)
+}
+
 /// How long a pause can be, in the order of the menus: its name, and when it ends.
 fn pauses(now: i64) -> [(&'static str, i64); 5] {
     [
@@ -334,7 +358,7 @@ pub fn run(mtm: MainThreadMarker) {
     app.go_live();
     login::keep_up();
     if first_run {
-        app.open_settings();
+        app.welcome();
     }
     ns.run();
 }
@@ -626,6 +650,12 @@ impl App {
         if self.ivars().panel.borrow().is_some() { self.close_panel() } else { self.open_panel(from_icon) }
     }
 
+    /// Where the icon is on the screen, once it is in the menu bar.
+    fn icon_frame(&self) -> Option<NSRect> {
+        let status = self.ivars().status.borrow();
+        status.as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window()).map(|w| w.frame())
+    }
+
     pub fn open_panel(&self, from_icon: bool) {
         if self.ivars().panel.borrow().is_some() {
             return;
@@ -637,10 +667,15 @@ impl App {
         }
         let front = self.ivars().front.borrow().clone();
         self.check_pasteboard(front);
-        let icon = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window());
-        let panel = Panel::new(self.mtm(), icon.map(|w| w.frame()), from_icon);
+        let panel = Panel::new(self.mtm(), self.icon_frame(), from_icon);
         *self.ivars().panel.borrow_mut() = Some(panel.clone());
         panel.show();
+    }
+
+    /// The first time ever, the panel shows where Copylatch lives and what to do.
+    pub fn welcome(&self) {
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), None, 0.0) };
     }
 
     pub fn close_panel(&self) {
@@ -1424,6 +1459,7 @@ impl App {
         self.ivars().seen.set(self.ivars().board.changeCount());
         self.draw_icon();
         self.with_panel(Panel::update_footer);
+        self.with_panel(Panel::update_empty);
     }
 
     pub fn resume_if_due(&self) {
@@ -1758,5 +1794,15 @@ mod tests {
     fn the_limits_do_not_wait_for_a_clock_moved_back() {
         assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
         assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
+
+    #[test]
+    fn the_icon_is_in_the_menu_bar_of_one_of_the_screens() {
+        let icon = |x, y| views::rect(x, y, 30.0, 24.0);
+        let (main, left) = (views::rect(0.0, 0.0, 1470.0, 956.0), views::rect(-1920.0, -200.0, 1920.0, 1080.0));
+        assert!(is_on_top(icon(1200.0, 932.0), main) && !is_on_top(icon(1200.0, 932.0), left));
+        assert!(is_on_top(icon(-400.0, 856.0), left) && !is_on_top(icon(-400.0, 856.0), main));
+        // Not there yet, or left out.
+        assert!([icon(0.0, 0.0), icon(0.0, -24.0), icon(1200.0, 980.0)].iter().all(|i| !is_on_top(*i, main)));
     }
 }

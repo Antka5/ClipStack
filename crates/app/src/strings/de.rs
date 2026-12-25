@@ -24,6 +24,7 @@ pub const STRINGS: Strings = Strings {
     older: "Älter",
     no_results: "Keine Ergebnisse",
     nothing_yet: "Kopiere etwas, um loszulegen",
+    then_press: |shortcut| format!("Drücke dann {shortcut}, um es hier zu finden"),
     key_copy: "kopieren",
     key_paste: "einsetzen",
     key_plain: "ohne Format",
