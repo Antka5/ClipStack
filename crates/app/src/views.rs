@@ -735,15 +735,15 @@ define_class!(
         }
 
         /// As wide with a text as without: the clear button would push it while one types.
+        /// Asking macOS for its height would not end: it asks the field, which asks here.
         #[unsafe(method(searchTextRectForBounds:))]
         fn text(&self, bounds: NSRect) -> NSRect {
-            // SAFETY: same signature as the overridden method.
-            let usual: NSRect = unsafe { msg_send![super(self), searchTextRectForBounds: bounds] };
+            const HEIGHT: f64 = 16.0;
             // SAFETY: asked and used at once, while the field is there.
             let field = unsafe { self.controlView() }.and_then(|v| v.downcast::<SearchField>().ok());
-            let Some(x) = field.map(|f| f.ivars().text) else { return usual };
+            let x = field.map_or(Sizes::LEFT, |f| f.ivars().text);
             let room = (bounds.size.width - x - CLEAR - CALENDAR).max(0.0);
-            rect(bounds.origin.x + x, usual.origin.y, room, usual.size.height)
+            rect(bounds.origin.x + x, bounds.mid().y - HEIGHT / 2.0, room, HEIGHT)
         }
 
         #[unsafe(method(cancelButtonRectForBounds:))]
@@ -770,10 +770,27 @@ define_class!(
     impl SearchField {
         #[unsafe(method(cellClass))]
         fn cell_class() -> Option<&'static AnyClass> { Some(SearchCell::class()) }
+
+        // macOS 15 asks these and not the cell, to draw the magnifying glass and whenever it
+        // lays out the field again. The text would go back to its usual place, over the
+        // clear button.
+        #[unsafe(method(searchButtonBounds))]
+        fn glass(&self) -> NSRect { self.part(|cell, all| cell.searchButtonRectForBounds(all)) }
+
+        #[unsafe(method(searchTextBounds))]
+        fn text(&self) -> NSRect { self.part(|cell, all| cell.searchTextRectForBounds(all)) }
+
+        #[unsafe(method(cancelButtonBounds))]
+        fn clear(&self) -> NSRect { self.part(|cell, all| cell.cancelButtonRectForBounds(all)) }
     }
 );
 
 impl SearchField {
+    fn part(&self, place: impl Fn(&NSSearchFieldCell, NSRect) -> NSRect) -> NSRect {
+        let cell = self.cell().and_then(|c| c.downcast::<NSSearchFieldCell>().ok());
+        cell.map_or(NSRect::ZERO, |c| place(&c, self.bounds()))
+    }
+
     pub fn new(mtm: MainThreadMarker, sizes: &Sizes) -> Retained<SearchField> {
         let this = Self::alloc(mtm).set_ivars(SearchIvars { text: sizes.text() });
         // SAFETY: NSView's designated initializer.
