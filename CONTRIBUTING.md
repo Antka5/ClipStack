@@ -52,7 +52,7 @@ target/release/copylatch --self-test --keys        # real key presses, needs Acc
 target/release/copylatch --self-test --share-menu  # the real share menu, chooses nothing
 ```
 
-The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
+The self-tests use a private pasteboard and a temporary history, so they never touch your own. Built without `--features self-test`, the app refuses `--self-test` instead of opening on your history. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.

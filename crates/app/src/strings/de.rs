@@ -162,7 +162,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Einstellungen",
     export: "Exportieren\u{a0}…",
     import: "Importieren\u{a0}…",
-    import_note: "Die Einstellungen aus der Datei ersetzen die aktuellen. Neue Limits für den Verlauf gelten nach einigen Minuten.",
+    import_note: "Die Einstellungen aus der Datei ersetzen die aktuellen, und Apps, aus denen nie gesichert wird, kommen zu deinen hinzu. Neue Limits für den Verlauf gelten nach einigen Minuten.",
+    import_question: "Alles aus dieser Datei importieren?",
+    turns_off: |name| format!("Die Datei schaltet „{name}“ aus."),
+    turns_on: |name| format!("Die Datei schaltet „{name}“ ein."),
+    import_rest: "Rest importieren",
+    import_all: "Alles importieren",
     not_settings: "Diese Datei enthält keine Einstellungen von Copylatch",
     settings_not_exported: "Die Einstellungen wurden nicht exportiert",
     sounds: SoundNames {

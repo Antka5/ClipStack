@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "設定",
     export: "書き出す…",
     import: "読み込む…",
-    import_note: "ファイルの設定が現在の設定に置き換わります。履歴の新しい上限は数分後に適用されます。",
+    import_note: "ファイルの設定が現在の設定に置き換わり、保存しないアプリは現在のリストに追加されます。履歴の新しい上限は数分後に適用されます。",
+    import_question: "このファイルの設定をすべて読み込みますか?",
+    turns_off: |name| format!("このファイルは“{name}”をオフにします。"),
+    turns_on: |name| format!("このファイルは“{name}”をオンにします。"),
+    import_rest: "残りを読み込む",
+    import_all: "すべて読み込む",
     not_settings: "このファイルにはCopylatchの設定が含まれていません",
     settings_not_exported: "設定を書き出せませんでした",
     sounds: SoundNames {
