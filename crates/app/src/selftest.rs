@@ -2385,6 +2385,31 @@ fn crossing(root: &Path) {
             );
         }
     }
+
+    // One takes the place of the app right before the swap, and another right before the way back.
+    let _ = std::fs::remove_dir_all(&installed);
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let (bundle, aside) = (installed.clone(), root.join("aside"));
+    std::fs::create_dir_all(&aside).expect("a folder");
+    let install = move |version: &str| {
+        std::fs::rename(&bundle, aside.join(version)).expect("out of the way");
+        make_app(&bundle, "test.copylatch", version);
+    };
+    MEANWHILE.set(Some(Box::new(move || {
+        install("3.0.0");
+        MEANWHILE.set(Some(Box::new(move || install("4.0.0"))));
+    })));
+    let work = update::work_dir(&installed).expect("work folder");
+    let done = update::replace(&zips[0].1, &work, Version::parse("2.0.0").expect("a version"), &place, &|| true);
+    update::clean_up(&work);
+    let kept = std::fs::read_to_string(work.join("old.app/Contents/Info.plist")).unwrap_or_default();
+    check!("with two others at once, one is in place", done.is_err() && has("3.0.0"));
+    check!("and the other is kept, and said where", {
+        let said = done.is_err_and(|why| why.contains(&*work.to_string_lossy()));
+        said && kept.contains("<string>4.0.0</string>")
+    });
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// What an update writes to the disk for good, and what happens if it cannot.

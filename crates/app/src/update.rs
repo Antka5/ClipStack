@@ -659,18 +659,26 @@ fn put_in_place(
     if !same(installed) {
         return Err(changed());
     }
+    let ours = identity(new);
     #[cfg(feature = "self-test")]
     crate::selftest::meanwhile();
     match swap(new, installed) {
         Ok(()) if same(new) => Ok(()),
-        Ok(()) => match swap(new, installed) {
-            Ok(()) => Err(changed()),
-            Err(e) => {
-                // There is a whole app in place, but the other one must not be deleted.
-                let _ = std::fs::rename(new, work.join(OLD));
-                Err(not_back(&e, work))
+        Ok(()) => {
+            // Under this name nobody deletes the one that came out, whatever comes next.
+            let kept = work.join(OLD);
+            let out = if std::fs::rename(new, &kept).is_ok() { kept.as_path() } else { new };
+            #[cfg(feature = "self-test")]
+            crate::selftest::meanwhile();
+            swap(out, installed).map_err(|e| not_back(&e, work))?;
+            if identity(out) != ours {
+                // One more was installed just now, and it is no more to be deleted than the other.
+                return Err(not_back(&std::io::Error::other("the app keeps changing"), work));
             }
-        },
+            // This is the download, and it goes away with its folder.
+            let _ = std::fs::rename(out, new);
+            Err(changed())
+        }
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) => {
             // For a moment there is no app in its place.
             let old = work.join(OLD);
@@ -687,7 +695,7 @@ fn put_in_place(
     }
 }
 
-/// The app that was installed is still in the folder of the download.
+/// An app that was installed is still in the folder of the download.
 fn not_back(e: &std::io::Error, work: &Path) -> String {
     // The app may be quitting, with no window left to say it.
     eprintln!("copylatch: cannot put the old version back: {e}. It is in {}", work.display());
