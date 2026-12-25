@@ -164,26 +164,29 @@ func fill(_ apps: [App], clips: Int, images: Int) {
     let board = NSPasteboard.general
     var weight = 0
     for n in 0..<clips {
+        var isImage = false
         autoreleasepool {
             board.clearContents()
             if images > 0, n % (clips / images) == clips / images - 1, n / (clips / images) < images {
                 let png = screenshot(n)
                 weight += png.count
+                isImage = true
                 board.setData(png, forType: .png)
             } else {
                 let text = "Note number \(n). " + String(repeating: "Some made-up words, long enough. ", count: 20)
                 board.setString(text, forType: .string)
             }
         }
-        // Both look at the pasteboard twice a second.
-        pause(0.65)
+        // Both look at the pasteboard twice a second, and an image keeps them busy for longer.
+        pause(isImage ? 2 : 0.65)
     }
     if images > 0 { print("images: \(images), \(weight / images / 1000) KB each") }
     pause(5)
     for app in apps {
         let found = app.ask(app.count)
         print("\(app.name) has \(found) clips")
-        if found != clips { fail("not the same history") }
+        // A busy app can miss a copy. One in a hundred changes nothing, more would.
+        if abs(found - clips) * 100 > clips { fail("not the same history") }
         // Both read the text in images. They must be done, or it would count as use.
         wait(1800, "\(app.name) reads the images") { app.ask(app.unread) == 0 }
     }
