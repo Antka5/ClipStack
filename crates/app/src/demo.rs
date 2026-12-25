@@ -1,4 +1,5 @@
-//! Films the animation in the README: the real panel, on a made-up desktop.
+//! Films the animation in the README: the real panel, on a made-up desktop. `listing`
+//! takes the pictures for the directories of apps instead, with the real menu bar.
 //!
 //! The pictures are taken from the screen, the only way to get the real glass
 //! of the panel. The terminal needs the Screen Recording permission. Nothing of
@@ -110,6 +111,32 @@ fn editor(p: &Panel) -> Retained<NSTextView> {
     editor.and_then(|e| e.downcast().ok()).expect("editor")
 }
 
+/// Takes a picture of a part of the screen, with the keyboard in the panel if it is open.
+fn photograph(mtm: MainThreadMarker, area: &str, path: &Path) {
+    if let Some((main, _)) = app().with_panel(|p| p.windows()) {
+        let ready = (0..40).any(|_| {
+            main.makeKeyWindow();
+            spin(mtm, 0.03);
+            main.isKeyWindow()
+        });
+        assert!(ready, "the panel has the keyboard");
+    }
+    spin(mtm, 0.08);
+    let done =
+        Command::new("/usr/sbin/screencapture").args(["-x", "-R", area]).arg(path).status().is_ok_and(|s| s.success());
+    assert!(done, "the screen can be recorded");
+}
+
+/// Copies the ticket, and waits until its text has been read.
+fn copy_ticket(mtm: MainThreadMarker, board: &NSPasteboard) {
+    // The app reads the ticket by itself, as it does with any picture.
+    app().reader().hold(false);
+    copy(mtm, board, "Mail", &[&[(uti::PNG, &ticket())]]);
+    // The first time ever, macOS takes half a minute to get ready.
+    let found = || app().store().rows(&Query::parse("platform"), None).is_ok_and(|r| r.len() == 1);
+    assert!((0..40).any(|_| wait(mtm, &found)), "the ticket is found by its text");
+}
+
 struct Set<'a> {
     mtm: MainThreadMarker,
     dir: &'a Path,
@@ -152,23 +179,9 @@ impl Set<'_> {
     fn shoot(&mut self, seconds: f64) {
         // Someone may be using the Mac: put everything back just before.
         self.page.setFrame_display(self.page_frame, true);
-        if let Some((main, _)) = app().with_panel(|p| p.windows()) {
-            let ready = (0..40).any(|_| {
-                main.makeKeyWindow();
-                spin(self.mtm, 0.03);
-                main.isKeyWindow()
-            });
-            assert!(ready, "the panel has the keyboard");
-        }
-        spin(self.mtm, 0.08);
         let name = format!("{:03}.png", self.count);
         self.count += 1;
-        let done = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-R", &self.area])
-            .arg(self.dir.join(&name))
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(done, "the screen can be recorded");
+        photograph(self.mtm, &self.area, &self.dir.join(&name));
         self.list.push_str(&format!("file '{name}'\nduration {seconds}\n"));
     }
 
@@ -335,13 +348,8 @@ pub fn record(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     ] {
         copy(mtm, board, from, &[&[(uti::TEXT, text.as_bytes())]]);
     }
-    // The app reads the ticket by itself, as it does with any picture.
-    app().reader().hold(false);
-    copy(mtm, board, "Mail", &[&[(uti::PNG, &ticket())]]);
+    copy_ticket(mtm, board);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"Visits are up 18% on last week.")]]);
-    // The first time ever, macOS takes half a minute to get ready.
-    let found = || app().store().rows(&Query::parse("platform"), None).is_ok_and(|r| r.len() == 1);
-    assert!((0..40).any(|_| wait(mtm, &found)), "the ticket is found by its text");
 
     // The sharpest screen, so the pictures look good on any other.
     let screens = NSScreen::screens(mtm);
@@ -447,4 +455,54 @@ pub fn record(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     // ffmpeg ignores the duration of the last entry.
     set.list.push_str(&format!("file '{:03}.png'\n", set.count - 1));
     std::fs::write(dir.join("frames.txt"), &set.list).expect("list");
+}
+
+/// Three pictures for the directories of apps: the panel under its icon in the real menu
+/// bar. They show what else is in the bar, so take them on a Mac nobody uses.
+pub fn listing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    const AREA: NSSize = NSSize::new(860.0, 500.0);
+    app().apply(Settings { position: PanelPosition::MenuBar, ..Settings::default() });
+    app().go_live();
+    let text = |from: &str, s: &str| copy(mtm, board, from, &[&[(uti::TEXT, s.as_bytes())]]);
+    text("Notes", "Best regards,\nAnna Rossi");
+    let pin = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    app().toggle_pin(&[pin]);
+    text("Notes", "Milk, bread, two lemons");
+    text("Mail", "Lunch on Thursday at 12:30, usual place?");
+    copy_ticket(mtm, board);
+    // Made up, and in two parts, or GitHub would take it for a real one.
+    text("Terminal", &format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"));
+    text("Notes", "#0F766E");
+    text("Safari", "https://example.com/articles/clipboard");
+    // The icon takes its place in the bar, and stops saying that something was copied.
+    spin(mtm, 2.0);
+
+    let screen = NSScreen::screens(mtm).firstObject().expect("a screen").frame().size;
+    let area = format!("{},0,{},{}", screen.width - AREA.width, AREA.width, AREA.height);
+    let ns = NSApplication::sharedApplication(mtm);
+    let shoot = |name: &str, look: &NSString, prepare: &dyn Fn(&Panel)| {
+        ns.setAppearance(NSAppearance::appearanceNamed(look).as_deref());
+        app().open_panel(true);
+        spin(mtm, 0.4);
+        app().with_panel(prepare);
+        spin(mtm, 0.6);
+        photograph(mtm, &area, &dir.join(name));
+        app().close_panel();
+        // For a few seconds macOS shows a dot in the bar, because the screen was recorded.
+        spin(mtm, 8.0);
+    };
+    let (light, dark) = (ns_string!("NSAppearanceNameAqua"), ns_string!("NSAppearanceNameDarkAqua"));
+    shoot("listing-a-list.png", light, &|_| ());
+    shoot("listing-b-search.png", light, &|p| {
+        p.type_text("platform");
+        editor(p).setSelectedRange(NSRange::new("platform".len(), 0));
+        p.update_preview();
+    });
+    // The link, the color and the text under the ticket.
+    shoot("listing-c-several.png", dark, &|p| {
+        for row in [3, 4, 7] {
+            p.click(row, NSEventModifierFlags::Command);
+        }
+        p.update_preview();
+    });
 }

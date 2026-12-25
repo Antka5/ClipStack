@@ -69,7 +69,7 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 
 Two more things need a screen of their own, so they have a workflow each. Start them from the Actions tab, or by pushing a branch:
 
-- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. Run it when the panel changes, look at what it made and put it in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
+- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. The three `listing-` pictures, with the panel under its icon in the real menu bar, are for the directories of apps. Run it when the panel changes, look at what it made and put the ones of the README in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
 - **Compare memory**, `compare/anything`: measures Copylatch and Maccy side by side with `scripts/compare-memory.swift`, for [docs/comparison.md](docs/comparison.md). It takes about half an hour.
 
 ## Languages
