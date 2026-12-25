@@ -4,7 +4,7 @@
 //! macOS, each in its own short process. The networking frameworks would stay in
 //! our memory for good, for something that happens once a day.
 
-use crate::app::{app, come_forward};
+use crate::app::{add_answers, app, come_forward};
 use crate::strings::tr;
 use crate::system;
 use crate::update_window::UpdateWindow;
@@ -248,8 +248,7 @@ impl Updates {
     /// An error, with the way to get the new version by hand.
     fn failed(&self, title: &str, why: &str) {
         let Some(alert) = self.alert(title, why) else { return };
-        alert.addButtonWithTitle(&NSString::from_str(tr().download_page));
-        alert.addButtonWithTitle(&NSString::from_str(tr().close));
+        add_answers(&alert, tr().download_page, tr().close, false);
         if alert.runModal() == NSAlertFirstButtonReturn {
             open_page();
         }

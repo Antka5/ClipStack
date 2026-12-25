@@ -33,7 +33,7 @@ pub const STRINGS: Strings = Strings {
     nothing_yet: "Skopiuj coś, aby zacząć",
     key_copy: "kopiuj",
     key_paste: "wklej",
-    key_plain: "bez formatu",
+    key_plain: "bez formatowania",
     key_pin: "przypnij",
     undo: "Cofnij",
     paused: "Wstrzymano: kopie nie są zachowywane",
@@ -68,7 +68,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Przypnij",
     unpin: "Odepnij",
     save: "Zachowaj…",
-    plain_text: "Bez formatu",
     open_page: "Otwórz stronę",
 
     selected: |n| format!("Zaznaczono {n} {}", plural(n, "element", "elementy", "elementów")),

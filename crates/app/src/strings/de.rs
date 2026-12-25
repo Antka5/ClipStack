@@ -60,7 +60,6 @@ pub const STRINGS: Strings = Strings {
     pin: "Fixieren",
     unpin: "Lösen",
     save: "Sichern\u{a0}…",
-    plain_text: "Ohne Format",
     open_page: "Seite öffnen",
 
     selected: |n| format!("{n} Elemente ausgewählt"),
