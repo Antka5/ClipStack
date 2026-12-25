@@ -51,11 +51,18 @@ pub fn spin(mtm: MainThreadMarker, seconds: f64) {
             // SAFETY: standard manual event loop.
             let mode = unsafe { NSDefaultRunLoopMode };
             match ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
+                // Those of the tests go straight to their window, without waiting here.
+                Some(e) if super::is_hidden() && is_of_a_key(&e) => super::give_up("a real key came here"),
                 Some(e) => ns.sendEvent(&e),
                 None => turns -= 1,
             }
         });
     }
+}
+
+/// Without looking at which one.
+fn is_of_a_key(e: &NSEvent) -> bool {
+    matches!(e.r#type(), NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged)
 }
 
 /// Waits for something to happen, and not for a fixed time that a busy computer may

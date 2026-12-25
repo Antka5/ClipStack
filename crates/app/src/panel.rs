@@ -463,7 +463,13 @@ define_class!(
     impl KeyPanel {
         /// Borderless windows refuse the keyboard unless told otherwise.
         #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool { true }
+        fn can_become_key(&self) -> bool {
+            #[cfg(feature = "self-test")]
+            let can = !crate::selftest::is_hidden();
+            #[cfg(not(feature = "self-test"))]
+            let can = true;
+            can
+        }
 
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
@@ -3903,8 +3909,8 @@ impl Panel {
             )
             .expect("an event")
         };
-        // As when it is open for somebody. Without the keyboard, which a hidden one never gets
-        // by itself, the first click may do nothing else than give it.
+        // As when it is open for somebody. Without the keyboard, the first click may do nothing
+        // else than give it. A hidden one refuses it, and then every click counts.
         window.makeKeyWindow();
         // Queued first: from the press on, the list waits for the button to come up.
         window.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
