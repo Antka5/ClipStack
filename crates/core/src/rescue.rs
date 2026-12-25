@@ -4,7 +4,7 @@
 //! still in another. The fingerprint of a clip tells whether its contents are the ones
 //! that were copied: SQLite itself does not notice when only those have changed.
 
-use crate::{Capture, Kind, Representation, erasing::cleared, store::STEPS, text};
+use crate::{Capture, Kind, Representation, erasing::cleared, hidden::is_hidden, store::STEPS, text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -127,8 +127,10 @@ fn clip(
              width, height FROM clips NOT INDEXED WHERE id = ?1",
         )
         .and_then(|mut st| st.query_row([id], Facts::read));
-    // Nor is anything missing without the one that was being overwritten.
-    if cleared && !facts.as_ref().is_ok_and(|f| f.pin.is_some()) || facts.as_ref().is_ok_and(|f| f.print.is_empty()) {
+    // Nor is anything missing without the one that was being overwritten, or the hidden ones,
+    // whose contents were never there.
+    let empty = |f: &Facts| f.print.is_empty() || is_hidden(&f.print);
+    if cleared && !facts.as_ref().is_ok_and(|f| f.pin.is_some()) || facts.as_ref().is_ok_and(empty) {
         return Ok((None, true));
     }
     let mut parts: Vec<(i64, Representation)> = Vec::new();

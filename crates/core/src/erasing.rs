@@ -201,6 +201,7 @@ impl Store {
     /// clips, and `clear_some` erases them. Damaged histories go too.
     pub fn start_clearing(&self) -> Result<()> {
         // First, and whatever happens to the rest: it works also with a full disk.
+        let hidden = self.let_go_all();
         let unfinished = self.path().map_or(Ok(()), remove_unfinished);
         let damaged = self.delete_damaged(i64::MAX);
         let started = self.with_reserve(|| {
@@ -208,7 +209,7 @@ impl Store {
             self.set_clearing(last)
         });
         self.noting(started)?;
-        unfinished.and(damaged)
+        hidden.and(unfinished).and(damaged)
     }
 
     /// One more step. False when there is nothing left to clear.
