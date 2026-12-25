@@ -8,18 +8,20 @@ use block2::{RcBlock, StackBlock};
 use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
-use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send, sel,
+};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
     NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSClipView, NSColor, NSColorSpace,
-    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageInterpolation,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
-    NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell, NSTableCellView,
-    NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
+    NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage,
+    NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode,
+    NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell,
+    NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -471,6 +473,53 @@ pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
     )
 }
 
+/// Menus have icons since macOS 26. Before, they would look out of place. Choices of the
+/// same kind have none.
+pub fn set_symbol(item: &NSMenuItem, name: &str) {
+    if !name.is_empty() && available!(macos = 26.0) {
+        item.setImage(symbol(name, &item.title().to_string()).as_deref());
+    }
+}
+
+/// Shows at the right of an item the keys that do the same, written as in "⇧⌘C". They work
+/// also while its menu is open.
+pub fn set_keys(item: &NSMenuItem, keys: &str) {
+    let key = keys.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+    let flags = [
+        ('⌃', NSEventModifierFlags::Control),
+        ('⌥', NSEventModifierFlags::Option),
+        ('⇧', NSEventModifierFlags::Shift),
+        ('⌘', NSEventModifierFlags::Command),
+    ];
+    let flags: NSEventModifierFlags = flags.iter().filter(|(c, _)| keys.contains(*c)).map(|(_, f)| *f).collect();
+    let function = key.strip_prefix('F').and_then(|n| n.parse::<u32>().ok());
+    let key = match (key, function) {
+        // Only the sign. In an open menu macOS looks for the item of a key before the one
+        // that is highlighted, so with the real Return one could go to Delete, press it and
+        // paste instead.
+        ("↩", _) if flags.is_empty() => key.to_string(),
+        ("↩", _) => "\r".into(),
+        ("⇥", _) => "\t".into(),
+        ("␣", _) => " ".into(),
+        ("⌫", _) => "\u{8}".into(),
+        ("⌦", _) => "\u{7f}".into(),
+        ("⎋", _) => "\u{1b}".into(),
+        ("↑", _) => "\u{F700}".into(),
+        ("↓", _) => "\u{F701}".into(),
+        ("←", _) => "\u{F702}".into(),
+        ("→", _) => "\u{F703}".into(),
+        (_, Some(n)) => char::from_u32(0xF703 + n).into_iter().collect(),
+        _ => key.to_lowercase(),
+    };
+    // A key with no name is written with its number, which is no key.
+    if key.chars().count() == 1 {
+        // They already are the ones of this keyboard.
+        item.setAllowsAutomaticKeyEquivalentLocalization(false);
+        item.setKeyEquivalent(&NSString::from_str(&key));
+        item.setKeyEquivalentModifierMask(flags);
+    }
+}
+
 /// A symbol in the middle of a square, about half as large.
 fn small_symbol(name: &str, side: f64, color: &NSColor) -> Option<Retained<NSImage>> {
     // SAFETY: AppKit font weight constant.
@@ -494,8 +543,8 @@ pub fn soft_text() -> Retained<NSColor> {
     ink_or(0.65, 0.65, 0.85)
 }
 
-/// The small texts of the list and of the preview: the titles of the sections, the second
-/// line of a clip and its keys. The least that can be read on the glass, so that the titles
+/// The small texts of the panel and of the preview: the titles of the sections, the second
+/// line of a clip and the keys. The least that can be read on the glass, so that the titles
 /// come first.
 pub fn small_text() -> Retained<NSColor> {
     ink_or(0.55, 0.55, 0.85)
@@ -1185,6 +1234,8 @@ pub struct CellIvars {
     id: Cell<i64>,
     /// Its place in the list, for the first nine.
     nth: Cell<Option<usize>>,
+    /// Return would use it, and says so in place of the number.
+    next: Cell<bool>,
     /// Its place among the chosen clips, which takes the room of the other one.
     order: Cell<Option<usize>>,
     /// Of an app or of a file. Without one there is the tile.
@@ -1297,6 +1348,7 @@ impl ClipCell {
             sizes,
             id: Cell::new(0),
             nth: Cell::new(None),
+            next: Cell::new(false),
             order: Cell::new(None),
             icon,
             tile: Tile::new(mtm, CORNERS * sizes.tile),
@@ -1347,6 +1399,7 @@ impl ClipCell {
         v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
         v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
         v.nth.set(nth);
+        v.next.set(false);
         v.order.set(None);
         self.write_key();
         self.setFrameSize(NSSize::new(width, v.sizes.row));
@@ -1397,10 +1450,18 @@ impl ClipCell {
         }
     }
 
+    /// Whether this is the clip that Return would use without being selected.
+    pub fn set_next(&self, next: bool) {
+        if self.ivars().next.replace(next) != next {
+            self.write_key();
+        }
+    }
+
     fn write_key(&self) {
         let v = self.ivars();
         let text = match (v.order.get(), v.nth.get()) {
             (Some(order), _) => order.to_string(),
+            (None, _) if v.next.get() => "↩".into(),
             (None, Some(nth)) => format!("⌘{nth}"),
             (None, None) => String::new(),
         };
