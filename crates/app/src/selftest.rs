@@ -808,6 +808,11 @@ fn welcoming(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings { hotkey, ..Settings::default() });
     let is_open = || app().with_panel(|_| ()).is_some();
     app().welcome();
+    app().open_panel(false);
+    app().close_panel();
+    spin(mtm, 0.2);
+    check!("who opens and closes the panel before the welcome does not see it again", !is_open());
+    app().welcome();
     check!("the first launch opens the panel", wait(mtm, &is_open));
     check!("and not the settings", app().prefs().is_none());
     if let Some(p) = app().prefs() {
@@ -839,7 +844,7 @@ fn welcoming(mtm: MainThreadMarker, board: &NSPasteboard) {
         all.is_some_and(|all| (all.mid().y - list.mid().y).abs() < 1.1)
     };
     let t = tr();
-    let start = [t.nothing_yet.to_string(), (t.then_press)("⌃⌥V")];
+    let start = [t.nothing_yet.to_string(), (t.then_press)(&system::describe(hotkey))];
     check!("an empty panel says what to do, with the real shortcut", said() == start && middle());
     let gap = lines().windows(2).map(|l| l[0].1.origin.y - l[1].1.max().y).next();
     check!(format!("one line under the other ({gap:?})"), gap == Some(6.0));

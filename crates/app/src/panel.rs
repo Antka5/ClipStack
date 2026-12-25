@@ -1196,19 +1196,21 @@ impl Panel {
     pub fn update_empty(&self) {
         let v = self.ivars();
         let none = v.entries.borrow().is_empty();
+        v.column.setHidden(!none);
+        if !none {
+            return;
+        }
         let searching = v.filter.get() != 0 || !v.search.stringValue().is_empty();
         let paused = app().paused_text();
-        let text = match (none, searching) {
-            (false, _) => "",
-            (true, true) => tr().no_results,
-            // A copy would not get here.
-            (true, false) => paused.as_deref().unwrap_or(tr().nothing_yet),
-        };
+        // While paused, a copy would not get here.
+        let text = if searching { tr().no_results } else { paused.as_deref().unwrap_or(tr().nothing_yet) };
         v.empty.setStringValue(&NSString::from_str(text));
-        v.column.setHidden(!none);
-        let keys = system::describe(app().settings().hotkey);
-        v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
-        v.then.setHidden(text != tr().nothing_yet);
+        let begins = text == tr().nothing_yet;
+        v.then.setHidden(!begins);
+        if begins {
+            let keys = system::describe(app().settings().hotkey);
+            v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
+        }
         self.lay_empty();
     }
 

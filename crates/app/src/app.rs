@@ -32,7 +32,7 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSNumber, NSObject, NSObjectNSDelayedPerforming,
+    NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
     NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
@@ -107,6 +107,8 @@ pub struct Ivars {
     copied: Cell<bool>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
     panel: RefCell<Option<Retained<Panel>>>,
+    /// How many times the panel of the first launch has looked for the icon, while it waits.
+    welcoming: Cell<Option<u32>>,
     /// Closed, but possibly still on the call stack: freed on the next turn.
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
@@ -195,17 +197,14 @@ define_class!(
 
         /// macOS gives the icon its place a moment after the app has begun.
         #[unsafe(method(welcomeUnderIcon:))]
-        fn welcome_under_icon(&self, tries: Option<&NSNumber>) {
-            let tries = tries.map_or(0, |n| n.as_isize());
+        fn welcome_under_icon(&self, _: Option<&AnyObject>) {
+            let Some(tries) = self.ivars().welcoming.get() else { return };
             let on_top = |icon: NSRect| {
                 NSScreen::screens(self.mtm()).iter().any(|s| is_on_top(icon, s.frame()))
             };
             // Where the menu bar has no room for the icon, the panel opens all the same.
             if tries < 20 && self.icon_frame().is_some_and(|icon| !on_top(icon)) {
-                let tries = NSNumber::new_isize(tries + 1);
-                // SAFETY: this very selector, with the argument it takes.
-                unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), Some(&tries), 0.1) };
-                return;
+                return self.welcome_after(tries + 1, 0.1);
             }
             self.open_panel(true);
         }
@@ -395,6 +394,7 @@ impl App {
             copied: Cell::new(false),
             hotkey: RefCell::default(),
             panel: RefCell::default(),
+            welcoming: Cell::default(),
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
@@ -657,6 +657,8 @@ impl App {
     }
 
     pub fn open_panel(&self, from_icon: bool) {
+        // Whoever has seen it does not need the welcome any more.
+        self.ivars().welcoming.set(None);
         if self.ivars().panel.borrow().is_some() {
             return;
         }
@@ -674,8 +676,13 @@ impl App {
 
     /// The first time ever, the panel shows where Copylatch lives and what to do.
     pub fn welcome(&self) {
+        self.welcome_after(0, 0.0);
+    }
+
+    fn welcome_after(&self, tries: u32, seconds: f64) {
+        self.ivars().welcoming.set(Some(tries));
         // SAFETY: the selector exists and takes one object argument.
-        unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), None, 0.0) };
+        unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), None, seconds) };
     }
 
     pub fn close_panel(&self) {
