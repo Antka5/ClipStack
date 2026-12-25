@@ -1928,13 +1928,22 @@ impl Panel {
 
     /// Gives the width that a notice would like.
     pub fn update_footer(&self) -> f64 {
+        if let Some(b) = self.ivars().pause.get() {
+            let paused = app().paused();
+            let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
+            b.setImage(views::symbol(name, tip).as_deref());
+            b.setToolTip(Some(&NSString::from_str(tip)));
+            // To resume, a press is enough.
+            says_it_has_a_menu(b, !paused);
+            b.set_active(paused);
+        }
         self.write_footer(self.about())
     }
 
+    /// Only its text, which may change at every step of a key held down.
     fn write_footer(&self, about: About) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
-        let paused = text.is_some();
         let brief = v.brief.borrow().clone();
         let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
         // What is broken comes before what is only going on.
@@ -1952,16 +1961,7 @@ impl Panel {
         // The keys are as gray as the others in the list. What happens stands out more.
         let color = if hint == keys { views::small_text() } else { views::soft_text() };
         v.hint.setTextColor(Some(&color));
-        let width = self.lay_notice();
-        if let Some(b) = v.pause.get() {
-            let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
-            b.setImage(views::symbol(name, tip).as_deref());
-            b.setToolTip(Some(&NSString::from_str(tip)));
-            // To resume, a press is enough.
-            says_it_has_a_menu(b, !paused);
-            b.set_active(paused);
-        }
-        width
+        self.lay_notice()
     }
 
     /// It asks the history about each selected clip: once is enough.
