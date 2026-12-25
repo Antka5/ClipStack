@@ -1233,9 +1233,14 @@ impl Panel {
         }
     }
 
-    /// Where a row of a list begins, from its top. After the last one, how high the list is.
-    fn top_of(&self, entries: &[Entry], row: usize) -> f64 {
-        entries[..row].iter().enumerate().map(|(row, e)| self.height_of(*e, row == 0)).sum()
+    /// Where each row of a list begins, from its top. After the last one, how high the list
+    /// is.
+    fn places(&self, entries: &[Entry]) -> Vec<f64> {
+        let mut places = vec![0.0];
+        for (row, e) in entries.iter().enumerate() {
+            places.push(places[row] + self.height_of(*e, row == 0));
+        }
+        places
     }
 
     /// Runs `f`. If `on`, what it does to the list is there at once.
@@ -1270,38 +1275,38 @@ impl Panel {
         let after = v.entries.borrow().clone();
         let row_in = |list: &[Entry], id: i64| list.iter().position(|e| e.clip() == Some(id));
         let (top, high) = (clip.bounds().origin.y, clip.bounds().size.height);
+        let (were, are) = (self.places(&before), self.places(&after));
         // The first clip comes with the title above it.
-        let in_sight = |list: &[Entry], row: usize| {
-            let begins = self.top_of(list, if row == 1 { 0 } else { row });
-            begins >= top - 0.5 && self.top_of(list, row + 1) <= top + high + 0.5
+        let in_sight = |places: &[f64], row: usize| {
+            places[if row == 1 { 0 } else { row }] >= top - 0.5 && places[row + 1] <= top + high + 0.5
         };
-        let most = (self.top_of(&after, after.len()) - high).max(0.0);
+        let most = (are[after.len()] - high).max(0.0);
 
         let (mut seconds, mut scroll_to, mut mover) = (self.takes(views::MOVE), None, selected);
         if let Change::Arrived(id) = why {
             mover = Some(id);
             let rows = |id: i64| row_in(&before, id).zip(row_in(&after, id));
-            let leaves = |id: i64| rows(id).is_some_and(|(b, a)| in_sight(&before, b) && !in_sight(&after, a));
+            let leaves = |id: i64| rows(id).is_some_and(|(b, a)| in_sight(&were, b) && !in_sight(&are, a));
             // Whoever is aiming at a clip, or reading further down, finds it where it was.
             let aiming = v.pointed.get().is_some() || v.in_hand.get().is_some();
             if aiming || top > 0.5 || selected.is_some_and(leaves) {
-                let first = before.iter().enumerate().filter(|(row, _)| in_sight(&before, *row));
+                let first = before.iter().enumerate().filter(|(row, _)| in_sight(&were, *row));
                 let others = first.filter_map(|(_, e)| e.clip());
                 let ids = v.pointed.get().into_iter().chain(selected).chain(others).filter(|i| *i != id);
-                let still = ids.filter_map(rows).find(|(b, _)| in_sight(&before, *b));
-                let to = still.map(|(b, a)| top + self.top_of(&after, a) - self.top_of(&before, b));
+                let still = ids.filter_map(rows).find(|(b, _)| in_sight(&were, *b));
+                let to = still.map(|(b, a)| top + are[a] - were[b]);
                 // With few clips there is nowhere to scroll, and all of them move.
                 scroll_to = to.filter(|to| top > 0.5 || *to <= most + 0.5).map(|to| to.clamp(0.0, most));
             }
-            if let Some(row) = row_in(&before, id).filter(|row| !in_sight(&before, *row)) {
+            if let Some(row) = row_in(&before, id).filter(|row| !in_sight(&were, *row)) {
                 // From out of sight it comes like a new one, and does not fly over the others.
                 before[row] = Entry::Clip { id: -id, nth: 0 };
             }
         }
         let steps = steps(&before, &after, mover);
         let from = steps.as_ref().and_then(|s| s.moved.and(mover)).and_then(|id| row_in(&before, id));
-        let out_of_sight = from.is_some_and(|row| !in_sight(&before, row))
-            || wanted.iter().any(|row| why == Change::Done && !in_sight(&after, *row as usize));
+        let out_of_sight = from.is_some_and(|row| !in_sight(&were, row))
+            || wanted.iter().any(|row| why == Change::Done && !in_sight(&are, *row as usize));
         if scroll_to.is_some() || top > most + 0.5 || out_of_sight {
             seconds = 0.0;
         }

@@ -5221,6 +5221,15 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     undo(true);
     check!("not even for a moment", !glides() && all_right());
 
+    delete();
+    app().with_panel(|p| p.click(3, none));
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    check!("a click in the middle uses the clip that will be there", {
+        wait(mtm, &|| app().with_panel(|_| ()).is_none()) && pasted().as_deref() == Some("nota 4")
+    });
+    start(8);
+    down();
+
     // Several, one under the other and apart.
     [1, 2, 5].iter().for_each(|r| _ = app().with_panel(|p| p.click(*r, command)));
     delete();
