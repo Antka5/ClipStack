@@ -7,8 +7,8 @@ use crate::voice;
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
-use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
@@ -673,10 +673,40 @@ impl IconButton {
     }
 }
 
+/// Seconds that a row takes to leave, to arrive or to move within sight, and that something
+/// nobody asked for takes to appear. All that a key does besides is there at once.
+pub const MOVE: f64 = 0.16;
+pub const APPEAR: f64 = 0.10;
+
+/// None with Reduce Motion.
+pub fn allowed(seconds: f64) -> f64 {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    if still { 0.0 } else { seconds }
+}
+
+/// Whatever AppKit animates in here takes this long, fast at first, like the picture that
+/// grows in the preview.
+pub fn animate(seconds: f64, change: impl FnOnce()) {
+    NSAnimationContext::beginGrouping();
+    let context = NSAnimationContext::currentContext();
+    context.setDuration(seconds);
+    // SAFETY: this method takes four floats and gives an object of its class, and the
+    // context takes one.
+    unsafe {
+        let curve: Option<&AnyObject> = MessageReceiver::send_message(
+            class!(CAMediaTimingFunction),
+            sel!(functionWithControlPoints::::),
+            (0.215_f32, 0.61_f32, 0.355_f32, 1.0_f32),
+        );
+        let _: () = msg_send![&*context, setTimingFunction: curve];
+    }
+    change();
+    NSAnimationContext::endGrouping();
+}
+
 /// Changes how a view looks, a little at a time. At once with Reduce Motion.
 fn fade(view: &NSView, seconds: f64, change: impl FnOnce()) {
-    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-    let seconds = if still { 0.0 } else { seconds };
+    let seconds = allowed(seconds);
     if let Some(layer) = view.layer().filter(|_| seconds == 0.0) {
         // SAFETY: stops the fades under way, or they would go on over the new look.
         let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
@@ -1112,6 +1142,13 @@ impl ClipCell {
         self.ivars().title.setStringValue(ns_string!(""));
         self.arrange();
         self.ivars().title.frame()
+    }
+
+    /// The clip has another place in the list, now that something else has changed there.
+    pub fn set_nth(&self, nth: Option<usize>) {
+        if self.ivars().nth.replace(nth) != nth {
+            self.write_key();
+        }
     }
 
     /// Shows the place of the clip among the chosen ones, if it is one of them.

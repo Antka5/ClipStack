@@ -9,7 +9,7 @@ use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole};
 use objc2_app_kit::{
@@ -171,6 +171,18 @@ impl Preview {
 
     pub fn window(&self) -> &NSWindow {
         &self.window
+    }
+
+    /// It comes by itself, while one is reading the list: not all at once.
+    pub fn appear(&self, seconds: f64) {
+        self.window.setAlphaValue(0.0);
+        views::animate(seconds, || {
+            // SAFETY: the animator answers for the window, which has this method.
+            unsafe {
+                let animator: Retained<AnyObject> = msg_send![&*self.window, animator];
+                let _: () = msg_send![&*animator, setAlphaValue: 1.0];
+            }
+        });
     }
 
     pub fn close(&self) {

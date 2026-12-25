@@ -30,7 +30,7 @@ use crate::strings::{self, Language, tr};
 use crate::system;
 use crate::uninstall::{self, Question};
 use crate::update::{self, Place, Release};
-use crate::views::{self, ClipCell, Flipped, HoverTable, IconButton, MenuIcon, Tile};
+use crate::views::{self, ClipCell, ClipRow, Flipped, HoverTable, IconButton, MenuIcon, Tile};
 use crate::voice::{self, heard};
 use block2::RcBlock;
 use copylatch_core::{
@@ -91,6 +91,8 @@ thread_local! {
     /// What the next processes that share something have to do.
     static REHEARSAL: Cell<(&'static str, f64)> = const { Cell::new(("--hidden", 0.0)) };
     static FAILED: Cell<u32> = const { Cell::new(0) };
+    /// Rows take a while to move, as in real life. Only for those who look at how they do.
+    static MOTION: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
@@ -125,6 +127,10 @@ pub fn hide(window: &NSWindow) -> bool {
         window.orderFrontRegardless();
     }
     hidden
+}
+
+pub fn wants_motion() -> bool {
+    MOTION.get()
 }
 
 /// More arguments for a process that shares something. Without them it would show the
@@ -206,6 +212,7 @@ pub fn run(mtm: MainThreadMarker) {
         looks(mtm, &board);
         aligning(mtm, &board);
         grouping(mtm, &board, &dir);
+        gliding(mtm, &board);
         moving(mtm, &dir);
         colors(mtm, &board);
         marking(mtm, &board);
@@ -5049,6 +5056,383 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
     app().close_panel();
     answer_reduce_motion(real);
+    app().apply(Settings::default());
+}
+
+/// How a view is getting to its place: for how long, and the curve. Nothing when it is
+/// there already.
+fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
+    let layer = view.layer()?;
+    // SAFETY: methods of CALayer, CAAnimation and CAMediaTimingFunction, with their types.
+    unsafe {
+        let keys: Option<Retained<NSArray<NSString>>> = msg_send![&*layer, animationKeys];
+        let of_place = keys?.iter().find(|k| k.to_string().starts_with("position"))?;
+        let animation: Option<Retained<AnyObject>> = msg_send![&*layer, animationForKey: &*of_place];
+        let animation = animation?;
+        let curve: Option<Retained<AnyObject>> = msg_send![&*animation, timingFunction];
+        let mut points = [0.0; 4];
+        for (i, two) in points.chunks_mut(2).enumerate() {
+            let _: () = msg_send![&*curve.clone()?, getControlPointAtIndex: i + 1, values: two.as_mut_ptr()];
+        }
+        Some((msg_send![&*animation, duration], points))
+    }
+}
+
+/// What moves in the list, and what does not. For the keys and the mouse, all of it is
+/// already where it goes.
+fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    let nudge = command | NSEventModifierFlags::Option;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let real = reduce_motion(false);
+    MOTION.set(true);
+
+    // The clips as the history has them, from the top, and the table that shows them.
+    let is_clip = |row: isize| app().with_panel(|p| p.is_clip(row)) == Some(true);
+    let row_views = || find::<ClipRow>(&list());
+    let scroll = || find::<NSScrollView>(&app().with_panel(|p| p.windows().0.contentView()).flatten().expect("page"));
+    let top = || scroll()[0].contentView().bounds().origin.y;
+    let scroll_to = |y: f64| {
+        let clip = scroll()[0].contentView();
+        clip.scrollToPoint(NSPoint::new(0.0, y));
+        scroll()[0].reflectScrolledClipView(&clip);
+    };
+    let moving = || row_views().iter().filter_map(|r| glide(r)).collect::<Vec<_>>();
+    let drawn = |row: &ClipRow| row.convertRect_toView(row.bounds(), Some(&list()));
+    // macOS may also move the views themselves, a little at a time.
+    let on_its_way = |r: &Retained<ClipRow>| {
+        let row = list().rowForView(r);
+        glide(r).is_some() || row >= 0 && (drawn(r).origin.y - list().rectOfRow(row).origin.y).abs() > 0.01
+    };
+    let glides = || row_views().iter().any(on_its_way);
+    // Whether every row on show is the right one and where it should be, whatever is still
+    // moving: for the mouse, for the keys and for what is drawn at the end.
+    let right = |titles_now: &[String], settled: bool| {
+        let (t, mut nth, mut wrong) = (list(), 0, Vec::new());
+        for row in 0..t.numberOfRows() {
+            let place = t.rectOfRow(row);
+            let high = if is_clip(row) {
+                38.0
+            } else if row == 0 {
+                22.0
+            } else {
+                28.0
+            };
+            if (place.size.height - high).abs() > 0.01 || t.rowAtPoint(place.mid()) != row {
+                wrong.push(format!("row {row} is at {place:?}"));
+            }
+            nth += usize::from(is_clip(row));
+            let Some(view) = t.rowViewAtRow_makeIfNecessary(row, false) else { continue };
+            let drawn = view.convertRect_toView(view.bounds(), Some(&t));
+            if settled && ((drawn.origin.y - place.origin.y).abs() > 0.01 || (drawn.size.height - high).abs() > 0.01) {
+                wrong.push(format!("row {row} is drawn at {drawn:?}, not {place:?}"));
+            }
+            let selected = |row: isize| row >= 0 && t.isRowSelected(row);
+            let knows = [view.isPreviousRowSelected(), view.isSelected(), view.isNextRowSelected()];
+            let is = [selected(row - 1), selected(row), selected(row + 1)];
+            if knows != is {
+                wrong.push(format!("around row {row} the selected ones are {is:?}, and it knows {knows:?}"));
+            }
+            if !is_clip(row) {
+                continue;
+            }
+            let says: Vec<String> = find::<NSTextField>(&view).iter().map(|f| f.stringValue().to_string()).collect();
+            let key = if nth <= 9 { format!("⌘{nth}") } else { String::new() };
+            if titles_now.get(nth - 1) != says.first() || says.last() != Some(&key) {
+                wrong.push(format!("row {row} says {says:?}, not {:?} and {key}", titles_now.get(nth - 1)));
+            }
+        }
+        if nth != titles_now.len() {
+            wrong.push(format!("{nth} clips, not {}", titles_now.len()));
+        }
+        wrong.iter().for_each(|w| println!("     {w}"));
+        wrong.is_empty()
+    };
+    let all_right = || right(&titles(""), false);
+    // At the end nothing else is left over the list.
+    let ends = || {
+        let done = wait(mtm, &|| !glides() && row_views().len() <= list().numberOfRows() as usize);
+        let shown = |r: &Retained<ClipRow>| list().rowForView(r) >= 0 && r.alphaValue() == 1.0 && !r.isHidden();
+        done && row_views().iter().all(shown) && right(&titles(""), true)
+    };
+    let selected = || {
+        let id = app().with_panel(|p| p.selected()).flatten();
+        id.map(|id| views::clip_title(&app().store().clip(id).expect("clip").expect("exists")))
+    };
+    let is_selected = |title: &str| selected().as_deref() == Some(title);
+    let down = || press(mtm, 125, "\u{F701}", none);
+    // Without giving the app time to do anything in between.
+    let now = |code: u16, chars: &str, flags, repeated| {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let s = NSString::from_str(chars);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, flags, 0.0, window.windowNumber(), None, &s, &s, repeated, code,
+        );
+        autoreleasepool(|_| window.sendEvent(&event.expect("an event")));
+    };
+    let delete = || now(51, "\u{7f}", command, false);
+    let undo = |repeated| now(6, "z", command, repeated);
+    let pin = || now(35, "p", command, false);
+    let start = |clips: usize| {
+        app().close_panel();
+        app().finish_deleting();
+        let all: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+        app().delete(&all);
+        (1..=clips).rev().for_each(|i| text(&format!("nota {i}")));
+        app().open_panel(false);
+        spin(mtm, 0.05);
+    };
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+
+    // Deleting. The second one comes while the rows still move.
+    start(8);
+    down();
+    delete();
+    let ways = moving();
+    check!("the clips below a deleted one move up", !ways.is_empty() && all_right() && is_selected("nota 2"));
+    check!("in 0.16 seconds, fast at first", ways.iter().all(|w| *w == (0.16, [0.215, 0.61, 0.355, 1.0])));
+    ways.first().iter().for_each(|w| println!("     {w:?}"));
+    delete();
+    check!("a second key in the meantime deletes the next one", {
+        all_right() && is_selected("nota 3") && titles("").len() == 6
+    });
+    spin(mtm, 0.05);
+    delete();
+    now(125, "\u{F701}", none, false);
+    check!("and a third, and an arrow", all_right() && is_selected("nota 5") && titles("").len() == 5);
+    check!("in the end all is in its place", ends() && is_selected("nota 5"));
+    undo(false);
+    check!(
+        "command-Z brings the last one back, and makes room for it",
+        glides() && all_right() && is_selected("nota 3")
+    );
+    undo(false);
+    undo(false);
+    check!("the others too, while it does", all_right() && is_selected("nota 1") && titles("").len() == 8);
+    check!("and they stay", ends() && is_selected("nota 1"));
+    delete();
+    undo(false);
+    check!("undone at once, it is as before", all_right() && is_selected("nota 1") && ends());
+    delete();
+    undo(true);
+    check!("a key that repeats moves nothing slowly", all_right() && is_selected("nota 1") && ends());
+    delete();
+    ends();
+    undo(true);
+    check!("not even for a moment", !glides() && all_right());
+
+    // Several, one under the other and apart.
+    [1, 2, 5].iter().for_each(|r| _ = app().with_panel(|p| p.click(*r, command)));
+    delete();
+    check!("several clips go together", glides() && all_right() && titles("").len() == 5 && selected().is_none());
+    undo(false);
+    check!("and come back together, still chosen", {
+        titles("").len() == 8 && app().with_panel(|p| p.chosen().len()) == Some(3)
+    });
+    press(mtm, 53, "\u{1b}", none);
+    check!("in their places", ends());
+
+    // What is done to the list as a whole does not wait either.
+    down();
+    delete();
+    app().with_panel(|p| p.type_text("nota 5"));
+    check!(
+        "a search in the middle shows its results",
+        !glides() && right(&titles("nota 5"), true) && is_selected("nota 5")
+    );
+    app().with_panel(|p| p.type_text(""));
+    check!("and the whole list comes back at once", !glides() && ends());
+    down();
+    delete();
+    app().close_panel();
+    spin(mtm, 0.3);
+    check!("closing in the middle is as good as at the end", titles("").len() == 6);
+
+    // Pinning, with a title that comes and goes.
+    start(8);
+    (0..4).for_each(|_| down());
+    spin(mtm, 0.3);
+    pin();
+    check!(
+        "a pinned clip moves to its place",
+        glides() && all_right() && is_selected("nota 4") && titles("")[0] == "nota 4"
+    );
+    pin();
+    check!(
+        "and turns back if it is unpinned on the way",
+        all_right() && is_selected("nota 4") && titles("")[3] == "nota 4"
+    );
+    pin();
+    check!("the first title takes less room than the others, also when it changes", ends());
+    let says = || {
+        let window = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        window.map_or(Vec::new(), |v| find::<NSButton>(&v)).iter().map(|b| b.title().to_string()).collect::<Vec<_>>()
+    };
+    check!("the preview says how to unpin it", wait(mtm, &|| says().contains(&tr().unpin.to_string())));
+    down();
+    pin();
+    press(mtm, 126, "\u{F700}", none);
+    ends();
+
+    // Changing their order.
+    now(125, "\u{F701}", nudge, false);
+    check!("two pinned clips that change places cross", moving().len() == 2 && all_right() && is_selected("nota 4"));
+    now(126, "\u{F700}", nudge, false);
+    check!("also halfway back", all_right() && titles("")[0] == "nota 4" && ends());
+    now(125, "\u{F701}", nudge, true);
+    check!("with a key that repeats they are there at once", !glides() && all_right() && titles("")[1] == "nota 4");
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    by_hand(|| {
+        let hand = pull_row(mtm, 1, 12.0).expect("a drag");
+        hand.over(down_row(2, 0.8));
+        check!("and so they are when the mouse has carried one", hand.release() && !glides() && all_right());
+    });
+    let after: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    check!("in the other order", after[..2] == [ids[1], ids[0]]);
+
+    // Far away.
+    start(30);
+    (0..25).for_each(|_| now(125, "\u{F701}", none, false));
+    pin();
+    check!(
+        "a clip that goes out of sight does not fly there",
+        !glides() && all_right() && is_selected("nota 25") && top() == 0.0
+    );
+    pin();
+    check!("nor does it come back flying", !glides() && all_right() && is_selected("nota 25") && top() > 0.0);
+    delete();
+    app().with_panel(|p| p.select_first());
+    undo(false);
+    check!(
+        "one that was deleted out there is only shown",
+        !glides() && all_right() && is_selected("nota 25") && top() > 0.0
+    );
+    now(125, "\u{F701}", command, false);
+    let bottom = top();
+    delete();
+    check!("at the end the list scrolls instead, at once", {
+        !glides() && all_right() && is_selected("nota 29") && top() < bottom && {
+            let there = top();
+            spin(mtm, 0.2);
+            top() == there
+        }
+    });
+
+    // A clip that arrives.
+    start(30);
+    text("arriva");
+    check!("with the list at the top, a new clip comes in from there", glides() && top() == 0.0 && all_right());
+    check!("and nothing is selected", ends() && selected().is_none());
+    let place = |title: &str| {
+        let row =
+            (0..list().numberOfRows()).filter(|r| is_clip(*r)).nth(titles("").iter().position(|t| t == title)?)?;
+        Some(list().rectOfRow(row).origin.y - top())
+    };
+    scroll_to(200.0);
+    let before = ["nota 7", "nota 10", "nota 13"].map(place);
+    text("arriva ancora");
+    check!(
+        "further down, nothing moves",
+        !glides() && ["nota 7", "nota 10", "nota 13"].map(place) == before && all_right()
+    );
+    check!("the new one is above", top() == 238.0 && titles("")[0] == "arriva ancora");
+    text("nota 25");
+    check!("copied again, one from below goes there too", {
+        ["nota 7", "nota 10", "nota 13"].map(place) == before && titles("")[0] == "nota 25" && all_right()
+    });
+    text("nota 2");
+    check!("and one from above moves nothing", ["nota 7", "nota 10", "nota 13"].map(place) == before && all_right());
+    app().with_panel(|p| p.select_first());
+    scroll_to(0.0);
+    app().with_panel(|p| p.point_at_row(4));
+    let (aimed, before) = (selected().expect("a clip"), top());
+    let was = place(&aimed);
+    text("sotto il mouse");
+    check!("the clip under the mouse stays under it", {
+        !glides() && place(&aimed) == was && is_selected(&aimed) && top() == before + 38.0 && all_right()
+    });
+    scroll_to(400.0);
+    let there = top();
+    text("lontano");
+    check!("the list never goes back to a selected clip out of sight", top() == there + 38.0 && is_selected(&aimed));
+    app().with_panel(|p| p.select_first());
+    let count = |from: f64| (0..30).take_while(|r| list().rectOfRow(*r).max().y <= from).count();
+    let last = count(scroll()[0].contentView().bounds().size.height);
+    (2..last).for_each(|_| now(125, "\u{F701}", none, false));
+    let (edge, was) = (selected().expect("a clip"), top());
+    let where_it_was = place(&edge);
+    text("in cima");
+    check!("the last clip on show is not pushed out while it is selected", {
+        was == 0.0 && place(&edge) == where_it_was && top() == 38.0 && is_selected(&edge)
+    });
+    app().with_panel(|p| p.select_first());
+    text("nota 20");
+    check!("one from out of sight comes like a new one", glides() && all_right() && top() == 0.0);
+    check!("with its row up to date", ends());
+
+    // Few clips: the list has nowhere to scroll.
+    start(3);
+    app().with_panel(|p| p.point_at_row(2));
+    text("quarto");
+    check!(
+        "with few clips all of them move, also under the mouse",
+        glides() && all_right() && is_selected("nota 2") && ends()
+    );
+    text("nota 3");
+    check!(
+        "a clip that is copied again goes to the top",
+        glides() && all_right() && titles("")[0] == "nota 3" && ends()
+    );
+
+    // The first preview.
+    let window = || app().with_panel(|p| p.windows().1).flatten();
+    let opacity = || window().map(|w| w.alphaValue());
+    let until_there = || {
+        (0..200).any(|_| {
+            window().is_some() || {
+                spin(mtm, 0.005);
+                false
+            }
+        })
+    };
+    app().with_panel(|p| p.select_first());
+    press(mtm, 53, "\u{1b}", none);
+    start(3);
+    now(125, "\u{F701}", none, false);
+    until_there();
+    let first = opacity();
+    check!("the first preview fades in", first.is_some_and(|o| o < 1.0) && wait(mtm, &|| opacity() == Some(1.0)));
+    now(125, "\u{F701}", none, false);
+    let changed = wait(mtm, &|| {
+        app().with_panel(|p| p.preview()).flatten().and_then(|p| p.clip())
+            == app().with_panel(|p| p.selected()).flatten()
+    });
+    check!("the next ones are there at once", changed && opacity() == Some(1.0));
+    app().close_panel();
+    app().open_panel(false);
+    now(125, "\u{F701}", none, false);
+    until_there();
+    app().close_panel();
+    spin(mtm, 0.2);
+    check!("closing in the middle of the fade leaves nothing", window().is_none());
+
+    // Reduce Motion.
+    reduce_motion(true);
+    start(5);
+    now(125, "\u{F701}", none, false);
+    until_there();
+    check!("with Reduce Motion the preview is there at once", opacity() == Some(1.0));
+    delete();
+    let still = !glides() && all_right();
+    undo(false);
+    let still = still && !glides() && all_right();
+    pin();
+    let still = still && !glides() && all_right();
+    text("sesto");
+    check!("and so are the rows", still && !glides() && all_right() && ends());
+    app().close_panel();
+    answer_reduce_motion(real);
+    MOTION.set(false);
     app().apply(Settings::default());
 }
 
