@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.1
+
+- An app that is slow or stuck no longer stops Copylatch when you copy from it.
+- If the history gets damaged, Copylatch brings back all that can still be read, and your settings.
+- Clearing a large history no longer blocks the panel, and works with a full disk too.
+- Direct pasting only presses ⌘V in the app where you chose the clip.
+
+### Details
+
+**Copying**
+
+- When an app takes more than three seconds to hand over what you copied, the panel says that the last copy was not saved. If it comes later, it is saved after all.
+- Copying a very large text or picture takes less memory, and nearly all of it is given back at once.
+- **Paste as Plain Text** also works with clips that have only a formatted text, and with several of them together.
+- **Skip the Next Copy** is no longer ended by a text that a program puts there for a moment.
+
+**The history**
+
+- What you clear is gone from the list at once, and from the disk in small steps, also after a restart.
+- A damaged history is kept for 30 days only if something could not be brought back, and you can delete it at once.
+- Two copies of Copylatch no longer work on the same history: the second one opens the panel of the first and quits.
+- Clips that are too old no longer count for the space limit, so they do not push out others.
+
+**Pasting, settings and updates**
+
+- If another app comes in front right after you choose a clip, the clip is only copied. Until ⌘V is pressed, no other clip can take its place.
+- Importing the settings never removes apps from **Never save from**, and asks before it turns off updates or turns on direct pasting.
+- An update replaces the app in one step, so a power cut no longer leaves your Mac without Copylatch. If another version has been installed in the meantime, that one stays.
+
 ## 0.6.0
 
 - Choose several clips with the mouse, and bring back deleted ones with ⌘Z.

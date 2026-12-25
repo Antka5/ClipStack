@@ -4250,10 +4250,8 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     // Mostly inside: beyond the edge there may be another screen, which would take it.
     let out = NSPoint::new(screen.max().x - away.size.width * 0.9, screen.origin.y - away.size.height * 0.2);
     let corner = drag(NSRect::new(out, away.size));
-    println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
     check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
     let seen = preview(mtm);
-    println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
     let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {
@@ -4871,8 +4869,8 @@ fn in_the_search(mtm: MainThreadMarker, board: &NSPasteboard) {
     type_uno();
     let found = typed().1 == Some(1);
     hold(mtm, clear().mid(), NSSize::ZERO);
-    spin(mtm, 0.1);
-    check!("and so does its button", found && typed() == (String::new(), Some(2)) && ready());
+    let empty = || typed() == (String::new(), Some(2)) && ready();
+    check!("and so does its button", found && wait(mtm, &empty));
 
     // What VoiceOver finds: the same as in any search field of the Mac.
     let native = NSSearchField::new(mtm);
@@ -11228,6 +11226,14 @@ fn says(view: &NSView, text: &str) -> bool {
         || view.subviews().iter().any(|v| says(&v, text))
 }
 
+/// Waits for the preview of the selected clip. Without it, says what there is.
+fn see_preview(mtm: MainThreadMarker) {
+    if preview(mtm).is_none() {
+        let seen = app().with_panel(|p| (p.selected(), p.preview().map(|x| (x.clip(), x.is_large()))));
+        panic!("no preview: {seen:?}");
+    }
+}
+
 /// Opens every window in every language. With `dir` it also saves them.
 fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     /// Noon in Greenwich.
@@ -11274,7 +11280,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         app().set_language(Some(l));
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
-        preview(mtm).expect("the preview is open");
+        see_preview(mtm);
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             pause(paused);
@@ -11288,7 +11294,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             }
         }
         app().with_panel(|p| p.step(1));
-        preview(mtm).expect("the preview is open");
+        see_preview(mtm);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             look(&[Some(main), preview].into_iter().flatten().collect::<Vec<_>>(), "image");
         }
