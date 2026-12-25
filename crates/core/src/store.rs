@@ -388,7 +388,7 @@ impl Store {
                 }
                 id
             }
-            None => add(&tx, c, kind, thumb, &print, bytes, now)?,
+            None => add(&tx, c, kind, &Words::of(c, kind), thumb, &print, bytes, now)?,
         };
         fill(&tx, id, c)?;
         hidden::drop_twin(&tx, &print)?;
@@ -418,7 +418,7 @@ impl Store {
         let id = match old {
             Some(id) => id,
             None => {
-                let id = add(&tx, c, kind, None, &print, bytes, now)?;
+                let id = add(&tx, c, kind, &Words::of(c, kind), None, &print, bytes, now)?;
                 fill(&tx, id, c)?;
                 id
             }
@@ -1007,11 +1007,25 @@ pub(crate) fn forget_cleared(db: &Connection, print: &[u8], last: i64) -> Result
     db.execute(sql, params![print, last]).map(drop)
 }
 
+/// What a clip says of itself in the list and to the search.
+pub(crate) struct Words {
+    title: String,
+    search: String,
+}
+
+impl Words {
+    pub(crate) fn of(c: &Capture, kind: Kind) -> Words {
+        Words { title: c.title(kind), search: c.search_text(kind) }
+    }
+}
+
 /// Adds a clip, without its contents, and returns it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add(
     db: &Connection,
     c: &Capture,
     kind: Kind,
+    words: &Words,
     thumb: Option<&Thumbnail>,
     print: &[u8],
     bytes: usize,
@@ -1022,7 +1036,7 @@ pub(crate) fn add(
          first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
         params![
             kind as i64,
-            c.title(kind),
+            words.title,
             print,
             c.app_id,
             c.app_name,
@@ -1035,7 +1049,7 @@ pub(crate) fn add(
         ],
     )?;
     let id = db.last_insert_rowid();
-    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
+    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, words.search])?;
     if let Some(t) = thumb {
         db.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
     }

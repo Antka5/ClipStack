@@ -1,15 +1,14 @@
 //! Imports the history of Maccy, when the user asks for it.
 //!
-//! A thread reads it and draws the thumbnails, and the main one stores a step at a time: at
-//! most 100 clips or 8 MB, with everything else in between. Of what was read only three
-//! steps are in memory at once.
+//! A thread reads it, draws the thumbnails and works out all it can, and the main one stores a
+//! step at a time: at most 100 clips or 2 MB, or one larger clip, with everything else in
+//! between. Only two steps are in memory at once, the one being stored and the next.
 
 use crate::app::{App, app, leave_out_pages, secret_in};
 use crate::incoming;
-use crate::pasteboard::MAX_BYTES;
 use crate::strings::tr;
 use crate::{images, system, voice};
-use copylatch_core::maccy::{Closed, Found, Left, Maccy};
+use copylatch_core::maccy::{Closed, Found, Left, Maccy, Next, Ready};
 use copylatch_core::{Kind, Retention, Settings, room};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, sel};
@@ -19,10 +18,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 const CLIPS: usize = 100;
-const BYTES: usize = 8_000_000;
+/// What a step writes goes to the disk before the main thread does anything else, and a busy
+/// disk takes its time.
+const BYTES: usize = 2_000_000;
+/// A larger clip stays in Maccy. One that was just copied may be three times as large, but that
+/// is one, and these may be many: two are in memory together, and SQLite makes copies of each.
+/// A picture as large as a 4K screen, not compressed, takes 33 MB.
+const LARGEST: usize = 34_000_000;
 /// Left to the user, besides the room for a second copy of that history.
 const SPARE: u64 = 100_000_000;
 
@@ -43,15 +48,29 @@ pub struct Outcome {
     pub end: End,
 }
 
+struct Item {
+    clip: Ready,
+    /// It has a key or a card number in it.
+    secret: bool,
+}
+
 enum Step {
-    Clips(Vec<Found>),
+    Clips(Vec<Item>),
     End(End, Left),
 }
 
 struct Running {
     steps: Receiver<Step>,
+    /// Each step, as soon as it is taken: only then the next one is prepared.
+    taken: Sender<()>,
     new: u64,
-    over: u64,
+    left: Left,
+}
+
+/// The other end, for the thread that reads.
+struct Line {
+    steps: Sender<Step>,
+    taken: Receiver<()>,
 }
 
 #[derive(Default)]
@@ -90,14 +109,15 @@ impl Import {
     /// Only after a click: here macOS may ask the user about the data of another app.
     pub fn start(&self, from_panel: bool) {
         let Some(file) = history().filter(|_| !self.is_running()) else { return };
-        let (send, steps) = sync_channel(1);
-        self.running.replace(Some(Running { steps, new: 0, over: 0 }));
+        let ((send, steps), (taken, was_taken)) = (channel(), channel());
+        self.running.replace(Some(Running { steps, taken, new: 0, left: Left::default() }));
         self.from_panel.set(from_panel);
         let (settings, ours) = (app().settings(), app().history_file());
         std::thread::spawn(move || {
-            let (end, left) = read(&file, &ours, &settings, &send);
+            let line = Line { steps: send, taken: was_taken };
+            let (end, left) = read(&file, &ours, &settings, &line);
             system::trim_memory();
-            give(&send, Step::End(end, left));
+            line.give(Step::End(end, left));
         });
         app().import_changed(false);
         voice::say(|| tr().importing.into());
@@ -112,17 +132,23 @@ impl Import {
 
     fn take_step(&self) {
         // It may be of one that was stopped.
-        let step = self.running.borrow().as_ref().and_then(|r| r.steps.try_recv().ok());
+        let step = self.running.borrow().as_ref().and_then(|r| {
+            let step = r.steps.try_recv().ok()?;
+            let _ = r.taken.send(());
+            Some(step)
+        });
         match step {
-            Some(Step::Clips(clips)) => {
-                let most = Retention::from(&app().settings()).max_bytes;
-                let stored = app().store_mut().import(&clips, most);
-                clips.into_iter().flat_map(|f| f.capture.reps).for_each(|r| incoming::free(r.data));
+            Some(Step::Clips(items)) => {
+                let settings = app().settings();
+                let (clips, left) = wanted(items, &settings);
+                let stored = app().store_mut().import(&clips, Retention::from(&settings).max_bytes);
+                clips.into_iter().for_each(free);
                 match stored {
                     Ok((new, over)) => {
                         if let Some(r) = self.running.borrow_mut().as_mut() {
                             r.new += new;
-                            r.over += over;
+                            r.left.private += left.private;
+                            r.left.unwanted += left.unwanted + over;
                         }
                         app().import_changed(false);
                     }
@@ -140,7 +166,8 @@ impl Import {
 
     fn finish(&self, end: End, mut left: Left) {
         let Some(r) = self.running.take() else { return };
-        left.unwanted += r.over;
+        left.private += r.left.private;
+        left.unwanted += r.left.unwanted;
         self.outcome.set(Some(Outcome { new: r.new, left, end }));
         app().store().release_memory();
         system::trim_memory();
@@ -153,11 +180,41 @@ impl Import {
     /// Tells how it went, in a window: when macOS asks its question the panel closes.
     pub fn say(&self, app: &App) {
         let Some(outcome) = self.outcome.take() else { return };
+        #[cfg(feature = "self-test")]
+        crate::selftest::imported(outcome);
         app.alert(&alert(app.main_thread(), &outcome));
         if self.from_panel.get() && outcome.new > 0 {
             app.open_panel(true);
         }
     }
+}
+
+/// What the settings of now let in, and how many stay out. The user may have changed them
+/// since the thread began: an app never to save from, or keys to be hidden.
+fn wanted(items: Vec<Item>, s: &Settings) -> (Vec<Ready>, Left) {
+    let (mut clips, mut left) = (Vec::with_capacity(items.len()), Left::default());
+    for Item { mut clip, secret } in items {
+        let found = clip.found();
+        let out = if found.capture.app_id.as_ref().is_some_and(|id| s.ignored_apps.contains(id)) {
+            &mut left.unwanted
+        } else if s.hide_secrets && secret && !found.pinned {
+            // Here an old one is of no use. But whoever pinned something wants it, whatever it is.
+            &mut left.private
+        } else {
+            if s.hide_secrets {
+                clip.leave_out(leave_out_pages);
+            }
+            clips.push(clip);
+            continue;
+        };
+        *out += 1;
+        free(clip);
+    }
+    (clips, left)
+}
+
+fn free(clip: Ready) {
+    clip.into_found().capture.reps.into_iter().for_each(|r| incoming::free(r.data));
 }
 
 pub fn alert(mtm: MainThreadMarker, o: &Outcome) -> Retained<NSAlert> {
@@ -192,18 +249,20 @@ pub fn alert(mtm: MainThreadMarker, o: &Outcome) -> Retained<NSAlert> {
 
 // MARK: Off the main thread
 
-/// False once nobody wants it any more.
-fn give(to: &SyncSender<Step>, step: Step) -> bool {
-    #[cfg(feature = "self-test")]
-    crate::selftest::hold_import();
-    let wanted = to.send(step).is_ok();
-    if wanted {
+impl Line {
+    /// Waits until it is taken. False once nobody wants it any more.
+    fn give(&self, step: Step) -> bool {
+        #[cfg(feature = "self-test")]
+        crate::selftest::hold_import();
+        if self.steps.send(step).is_err() {
+            return false;
+        }
         system::on_main(step_ready);
+        self.taken.recv().is_ok()
     }
-    wanted
 }
 
-fn read(file: &Path, ours: &Path, settings: &Settings, to: &SyncSender<Step>) -> (End, Left) {
+fn read(file: &Path, ours: &Path, settings: &Settings, to: &Line) -> (End, Left) {
     let maccy = match Maccy::open(file) {
         Ok(maccy) => maccy,
         Err(why) => return (End::Closed(why), Left::default()),
@@ -213,31 +272,27 @@ fn read(file: &Path, ours: &Path, settings: &Settings, to: &SyncSender<Step>) ->
     }
     let mut names = HashMap::new();
     let (mut step, mut bytes) = (Vec::new(), 0);
-    let mut keys = 0;
-    let left = maccy.read(settings, system::now(), MAX_BYTES, images::is_known, |mut found| {
-        if settings.hide_secrets {
-            // Here an old one is of no use. But whoever pinned something wants it, whatever it is.
-            if !found.pinned && autoreleasepool(|_| secret_in(&found.capture, found.kind).is_some()) {
-                keys += 1;
-                return true;
+    let left = maccy.read(settings, system::now(), LARGEST, images::is_known, |next| match next {
+        // Before reading it, or a large one would be in memory besides two steps.
+        Next::Soon(size) => {
+            let full = !step.is_empty() && (step.len() == CLIPS || bytes + size > BYTES);
+            if full {
+                bytes = 0;
             }
-            leave_out_pages(&mut found.capture, found.kind);
+            !full || to.give(Step::Clips(std::mem::take(&mut step)))
         }
-        let found = autoreleasepool(|_| prepare(found, &mut names));
-        let size = found.bytes();
-        let full = !step.is_empty() && (step.len() == CLIPS || bytes + size > BYTES);
-        if full && !give(to, Step::Clips(std::mem::take(&mut step))) {
-            return false;
+        Next::Clip(found) => {
+            let item = autoreleasepool(|_| prepare(*found, &mut names));
+            bytes += item.clip.found().bytes();
+            step.push(item);
+            true
         }
-        bytes = if full { size } else { bytes + size };
-        step.push(found);
-        true
     });
     if !step.is_empty() {
-        give(to, Step::Clips(step));
+        to.give(Step::Clips(step));
     }
     match left {
-        Ok(left) => (End::Whole, Left { private: left.private + keys, ..left }),
+        Ok(left) => (End::Whole, left),
         Err(e) => {
             eprintln!("copylatch: cannot read the history of Maccy: {e}");
             (End::Stopped, Left::default())
@@ -245,8 +300,9 @@ fn read(file: &Path, ours: &Path, settings: &Settings, to: &SyncSender<Step>) ->
     }
 }
 
-/// Adds what Maccy does not know: the name of the app, and the thumbnail.
-fn prepare(mut found: Found, names: &mut HashMap<String, Option<String>>) -> Found {
+/// Adds what Maccy does not know: the name of the app, and the thumbnail. And does here what
+/// would keep the main thread busy.
+fn prepare(mut found: Found, names: &mut HashMap<String, Option<String>>) -> Item {
     if let Some(id) = found.capture.app_id.clone() {
         found.capture.app_name = names.entry(id).or_insert_with_key(|id| app_name(id)).clone();
     }
@@ -254,7 +310,7 @@ fn prepare(mut found: Found, names: &mut HashMap<String, Option<String>>) -> Fou
         let copy = incoming::prepare(found.capture, Vec::new());
         (found.capture, found.thumb) = (copy.capture, copy.thumb);
     }
-    found
+    Item { secret: secret_in(&found.capture, found.kind).is_some(), clip: found.into() }
 }
 
 /// As macOS shows it. Nothing for an app that is no longer there.

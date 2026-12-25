@@ -1,9 +1,13 @@
 //! Histories of Maccy, made up here. Its real one is never opened.
 
-use copylatch_core::maccy::{Closed, Found, Left, Maccy};
+use copylatch_core::maccy::{Closed, Found, Left, Maccy, Next, Ready};
 use copylatch_core::{Kind, Query, Settings, Store, uti};
 use rusqlite::{Connection, params};
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_790_000_000_000;
@@ -68,18 +72,39 @@ impl Made {
     }
 
     fn read_with(&self, s: &Settings) -> (Vec<Found>, Left) {
-        let mut all = Vec::new();
-        let picture = |d: &[u8]| d.starts_with(b"img");
-        let left = Maccy::open(&self.file()).unwrap().read(s, NOW, MOST, picture, |f| {
-            all.push(f);
-            true
-        });
-        (all, left.unwrap())
+        read_file(&self.file(), s)
     }
 
     fn read(&self) -> (Vec<Found>, Left) {
         self.read_with(&Settings::default())
     }
+}
+
+fn read_file(file: &Path, s: &Settings) -> (Vec<Found>, Left) {
+    let mut all = Vec::new();
+    let picture = |d: &[u8]| d.starts_with(b"img");
+    let left = Maccy::open(file).unwrap().read(s, NOW, MOST, picture, |next| {
+        if let Next::Clip(f) = next {
+            all.push(*f);
+        }
+        true
+    });
+    (all, left.unwrap())
+}
+
+fn import(s: &mut Store, all: &[Found], most: Option<u64>) -> (u64, u64) {
+    s.import(&all.iter().cloned().map(Ready::from).collect::<Vec<_>>(), most).unwrap()
+}
+
+/// Names, sizes and dates of what is in a folder.
+fn listing(dir: &Path) -> Vec<(String, u64, SystemTime)> {
+    let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+    let mut all: Vec<_> = files
+        .map(|f| (f.file_name().into_string().unwrap(), f.metadata().unwrap()))
+        .map(|(name, m)| (name, m.len(), m.modified().unwrap()))
+        .collect();
+    all.sort();
+    all
 }
 
 fn titles(all: &[Found]) -> Vec<String> {
@@ -101,7 +126,7 @@ fn clips_keep_what_maccy_knew_of_them() {
     assert_eq!((all[0].first_at, all[0].last_at), (NOW, NOW));
 
     let mut s = Store::in_memory().unwrap();
-    assert_eq!(s.import(&all, None).unwrap(), (3, 0));
+    assert_eq!(import(&mut s, &all, None), (3, 0));
     let id = s.rows(&Query::parse("old"), None).unwrap()[0].id;
     let c = s.clip(id).unwrap().unwrap();
     assert_eq!((c.first_at, c.last_at, c.copies), (NOW - 5 * DAY - 60_000, NOW - 5 * DAY, 3));
@@ -132,7 +157,7 @@ fn pins_come_first_with_their_order_and_the_names_given_by_hand() {
     s.set_pinned(mine, true).unwrap();
     let c = &all[1];
     let iban = s.insert(&c.capture, c.kind, None, 2).unwrap().id;
-    assert_eq!(s.import(&all, None).unwrap(), (4, 0));
+    assert_eq!(import(&mut s, &all, None), (4, 0));
     assert_eq!(stored(&s)[..3], ["recent", "Hello there", "XX00 0000"]);
     let c = s.clip(iban).unwrap().unwrap();
     assert_eq!((c.pinned, c.name.as_deref(), c.last_at, c.copies), (true, Some("My IBAN"), 2, 1));
@@ -140,7 +165,7 @@ fn pins_come_first_with_their_order_and_the_names_given_by_hand() {
     // Twice is the same as once, also for what was changed meanwhile.
     s.set_name(iban, "Mine").unwrap();
     let before = (stored(&s), s.clip(iban).unwrap());
-    assert_eq!(s.import(&all, None).unwrap(), (0, 0));
+    assert_eq!(import(&mut s, &all, None), (0, 0));
     assert_eq!((stored(&s), s.clip(iban).unwrap()), before);
 }
 
@@ -199,7 +224,7 @@ fn clips_already_here_never_leave_their_place() {
     mine.reps[0].data = vec![b'm'; 300];
     let id = s.insert(&mine, c.kind, None, 1).unwrap().id;
     // The pin takes no room, two of the others fit, and then the small one.
-    assert_eq!(s.import(&all, Some(1000)).unwrap(), (4, 2));
+    assert_eq!(import(&mut s, &all, Some(1000)), (4, 2));
     let limits = copylatch_core::Retention { max_bytes: Some(1000), ..Default::default() };
     assert_eq!(s.enforce(&limits, NOW).unwrap(), 0);
     assert!(s.clip(id).unwrap().is_some());
@@ -211,9 +236,9 @@ fn a_cleared_clip_can_come_back() {
     m.text("again", 3);
     let (all, _) = m.read();
     let mut s = Store::in_memory().unwrap();
-    s.import(&all, None).unwrap();
+    import(&mut s, &all, None);
     s.start_clearing().unwrap();
-    assert_eq!(s.import(&all, None).unwrap(), (1, 0));
+    assert_eq!(import(&mut s, &all, None), (1, 0));
     while s.clear_some().unwrap() {}
     assert_eq!(stored(&s), ["again"]);
 }
@@ -223,8 +248,8 @@ fn it_stops_when_nobody_wants_more() {
     let m = Made::new("stop");
     (0..5).for_each(|i| _ = m.text(&format!("{i}"), i));
     let mut count = 0;
-    let more = |_| {
-        count += 1;
+    let more = |next| {
+        count += i32::from(matches!(next, Next::Clip(_)));
         count < 2
     };
     Maccy::open(&m.file()).unwrap().read(&Settings::default(), NOW, MOST, |_| true, more).unwrap();
@@ -247,16 +272,176 @@ fn a_history_in_use_is_read_and_left_as_it_is() {
     std::fs::create_dir(&alone).unwrap();
     let copy = alone.join("a b?#.sqlite");
     std::fs::copy(m.file(), &copy).unwrap();
-    let before = std::fs::read(&copy).unwrap();
+    let before = (std::fs::read(&copy).unwrap(), listing(&alone));
+    assert_eq!(titles(&read_file(&copy, &Settings::default()).0), ["in the log"]);
+    assert_eq!((std::fs::read(&copy).unwrap(), listing(&alone)), before);
+}
+
+#[test]
+fn nothing_is_written_in_the_folder_of_maccy() {
+    let m = Made::new("untouched");
+    m.text("in the file", 2);
+    m.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    m.text("in the log", 1);
+    // As Maccy leaves it when it stops at once: nobody has it open.
+    let copy = |name: &str, ends: &[&str]| {
+        let dir = m.dir.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        for end in ends {
+            let file = format!("Storage.sqlite{end}");
+            std::fs::copy(m.dir.join(&file), dir.join(&file)).unwrap();
+        }
+        dir
+    };
+    let file = |dir: &Path| dir.join("Storage.sqlite");
+    let dir = copy("stopped", &["", "-wal", "-shm"]);
+    let before = listing(&dir);
+    assert_eq!(titles(&read_file(&file(&dir), &Settings::default()).0), ["in the log", "in the file"]);
+    assert_eq!(listing(&dir), before);
+
+    // The last copies cannot be read without writing there, and nobody is told half of it.
+    let dir = copy("half", &["", "-wal"]);
+    let before = listing(&dir);
+    assert_eq!(Maccy::open(&file(&dir)).err(), Some(Closed::Refused));
+    assert_eq!(listing(&dir), before);
+    // With nothing in the log there is nothing to miss.
+    std::fs::write(dir.join("Storage.sqlite-wal"), "").unwrap();
+    let before = listing(&dir);
+    assert_eq!(titles(&read_file(&file(&dir), &Settings::default()).0), ["in the file"]);
+    assert_eq!(listing(&dir), before);
+}
+
+#[test]
+fn a_history_that_another_app_has_open_is_read_and_left_as_it_is() {
+    let m = Made::new("another");
+    m.text("first", 2);
+    let dir = m.dir.join("open");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("Storage.sqlite");
+    m.db.execute("VACUUM INTO ?1", [file.to_str().unwrap()]).unwrap();
+    let mut other =
+        Command::new("/usr/bin/sqlite3").arg(&file).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut to = other.stdin.take().unwrap();
+    // One more in the log, and then it stays open.
+    to.write_all(
+        b"PRAGMA journal_mode = WAL;
+        INSERT INTO ZHISTORYITEM SELECT 9, 1, 1, 1, ZFIRSTCOPIEDAT, ZLASTCOPIEDAT + 60, ZAPPLICATION, NULL, '' FROM ZHISTORYITEM;
+        INSERT INTO ZHISTORYITEMCONTENT VALUES(9, 2, 1, 9, 'public.utf8-plain-text', CAST('second' AS BLOB));
+        SELECT 'ready';\n",
+    )
+    .unwrap();
+    let mut lines = BufReader::new(other.stdout.take().unwrap()).lines();
+    assert!(lines.any(|l| l.unwrap() == "ready"));
+    let before = listing(&dir);
+    assert_eq!(before.len(), 3);
+    assert_eq!(titles(&read_file(&file, &Settings::default()).0), ["second", "first"]);
+    assert_eq!(listing(&dir), before);
+    drop(to);
+    assert!(other.wait().unwrap().success());
+}
+
+thread_local! {
+    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+#[test]
+fn a_clip_is_read_as_it_was_at_one_moment() {
+    let m = Made::new("moment");
+    let parts: [(&str, &[u8]); 2] = [(uti::PNG, b"img one"), (uti::PNG, b"img two")];
+    m.add(Item { pin: Some("b"), title: "Mine", parts: &parts, ..USUAL });
+    let other = Connection::open(m.file()).unwrap();
+    let change = "UPDATE ZHISTORYITEM SET ZPIN = NULL; UPDATE ZHISTORYITEMCONTENT SET ZVALUE = CAST('img key' AS BLOB)";
+    MEANWHILE.set(Some(Box::new(move || other.execute_batch(change).unwrap())));
+    // Called with a picture that has just been read, when there is more to read.
+    let picture = |d: &[u8]| {
+        if let Some(happens) = MEANWHILE.take() {
+            happens();
+        }
+        d.starts_with(b"img")
+    };
     let mut all = Vec::new();
-    let more = |f| {
-        all.push(f);
+    let give = |next| {
+        if let Next::Clip(f) = next {
+            // Whoever waits here does not keep Maccy from tidying up its file.
+            let busy = |r: &rusqlite::Row| r.get::<_, i64>(0);
+            assert_eq!(m.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], busy).unwrap(), 0);
+            all.push(*f);
+        }
         true
     };
-    Maccy::open(&copy).unwrap().read(&Settings::default(), NOW, MOST, |_| true, more).unwrap();
-    assert_eq!(titles(&all), ["in the log"]);
-    assert_eq!(std::fs::read(&copy).unwrap(), before);
-    assert_eq!(std::fs::read_dir(&alone).unwrap().count(), 1);
+    Maccy::open(&m.file()).unwrap().read(&Settings::default(), NOW, MOST, picture, give).unwrap();
+    let data: Vec<_> = all[0].capture.reps.iter().map(|r| &r.data[..]).collect();
+    assert_eq!((all[0].pinned, data), (true, vec![&b"img one"[..], b"img two"]));
+}
+
+#[test]
+fn it_stops_if_maccy_opens_a_history_that_nobody_was_using() {
+    let m = Made::new("opened");
+    (0..3).for_each(|i| _ = m.text(&format!("{i}"), i));
+    let copy = m.dir.join("copy.sqlite");
+    m.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    std::fs::copy(m.file(), &copy).unwrap();
+    let mut other = None;
+    let mut count = 0;
+    let give = |next| {
+        if let Next::Clip(_) = next {
+            count += 1;
+            let db = Connection::open(&copy).unwrap();
+            db.execute_batch("DELETE FROM ZHISTORYITEM").unwrap();
+            other = Some(db);
+        }
+        true
+    };
+    let read = Maccy::open(&copy).unwrap().read(&Settings::default(), NOW, MOST, |_| true, give);
+    assert!(read.is_err() && count == 1);
+}
+
+#[test]
+fn a_page_that_cannot_be_read_may_be_of_a_password_manager() {
+    let m = Made::new("pages");
+    let with = |page: &[u8]| m.add(Item { parts: &[(uti::TEXT, b"x"), (uti::CHROMIUM_SOURCE, page)], ..USUAL });
+    with(b"https://example.com");
+    with(b"");
+    with(&vec![b'a'; uti::MAX_ADDRESS + 1]);
+    for odd in ["NULL", "7"] {
+        let id = with(b"-");
+        let sql =
+            format!("UPDATE ZHISTORYITEMCONTENT SET ZVALUE = {odd} WHERE ZITEM = {id} AND ZTYPE LIKE '%source-url'");
+        assert_eq!(m.db.execute(&sql, []).unwrap(), 1);
+    }
+    let (all, left) = m.read();
+    assert_eq!((all.len(), left), (1, Left { private: 4, unwanted: 0 }));
+    assert_eq!(all[0].capture.source_url.as_deref(), Some("https://example.com"));
+}
+
+#[test]
+fn a_large_clip_is_announced_before_it_is_read() {
+    let m = Made::new("sizes");
+    m.text(&"a".repeat(700), 1);
+    m.text("small", 2);
+    let mut told = Vec::new();
+    let give = |next| {
+        told.push(match next {
+            Next::Soon(bytes) => (false, bytes),
+            Next::Clip(f) => (true, f.bytes()),
+        });
+        true
+    };
+    Maccy::open(&m.file()).unwrap().read(&Settings::default(), NOW, MOST, |_| true, give).unwrap();
+    assert_eq!(told, [(false, 700), (true, 700), (false, 5), (true, 5)]);
+}
+
+#[test]
+fn a_page_left_out_is_not_found_by_searching() {
+    let m = Made::new("left-out");
+    let parts: [(&str, &[u8]); 2] = [(uti::PNG, b"img"), (uti::CHROMIUM_SOURCE, b"https://example.com/abc")];
+    m.add(Item { parts: &parts, ..USUAL });
+    let mut clip = Ready::from(m.read().0.remove(0));
+    clip.leave_out(|c, _| c.source_url = None);
+    let mut s = Store::in_memory().unwrap();
+    s.import(&[clip], None).unwrap();
+    assert_eq!(s.rows(&Query::default(), None).unwrap().len(), 1);
+    assert!(s.rows(&Query::parse("example"), None).unwrap().is_empty());
 }
 
 #[test]
@@ -290,5 +475,5 @@ fn odd_values_do_no_harm() {
     let (all, _) = m.read();
     assert!(titles(&all).contains(&"fine".into()) && titles(&all).contains(&"as a text".into()));
     assert!(all.iter().all(|f| (1..=NOW).contains(&f.last_at) && f.first_at <= f.last_at && f.copies >= 1));
-    Store::in_memory().unwrap().import(&all, None).unwrap();
+    import(&mut Store::in_memory().unwrap(), &all, None);
 }

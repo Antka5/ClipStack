@@ -82,8 +82,8 @@ use std::ffi::{OsStr, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
@@ -100,8 +100,12 @@ const MAX_LARGE_COPY_MB: f64 = 10.0;
 /// Reading in the app itself would take more than 100.
 const MAX_READING_MB: f64 = 10.0;
 
-/// Three steps of 8 MB, and a picture being drawn small.
+/// Two steps of 2 MB, and a picture being drawn small.
 const MAX_IMPORT_MB: f64 = 50.0;
+/// Two clips of 30 MB, with the copies that SQLite makes to read one and to write the other.
+const MAX_LARGE_IMPORT_MB: f64 = 200.0;
+/// The main thread. Longer than this one notices.
+const MAX_STOP_MS: f64 = 100.0;
 /// With nothing more in use: what malloc has not given back yet.
 const MAX_IMPORT_LEFT_MB: f64 = 5.0;
 
@@ -175,6 +179,8 @@ thread_local! {
     /// What another app does while a copy is being stored.
     static STORING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     /// Where the history of a made-up Maccy is. Without it, this Mac has no Maccy.
+    /// How the last import went.
+    static IMPORTED: Cell<Option<maccy::Outcome>> = const { Cell::new(None) };
     static MACCY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
@@ -237,7 +243,15 @@ pub fn hold_back(count: isize) {
 /// How many steps of an import may go on, or it would be over before anyone looks.
 static STEPS: AtomicU32 = AtomicU32::new(u32::MAX);
 
+/// How many were ready.
+static GIVEN: AtomicU32 = AtomicU32::new(0);
+
+pub fn imported(outcome: maccy::Outcome) {
+    IMPORTED.set(Some(outcome));
+}
+
 pub fn hold_import() {
+    GIVEN.fetch_add(1, Relaxed);
     while STEPS.load(Relaxed) == 0 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -1543,7 +1557,11 @@ fn make_maccy(dir: &Path, sql: &str) {
 /// One of its clips, so many minutes ago. The value is a text, or what SQLite reads from a file.
 fn in_maccy(id: usize, minutes: usize, app: &str, pin: &str, title: &str, uti: &str, value: &str) -> String {
     let at = system::now() / 1000 - 978_307_200 - minutes as i64 * 60;
-    let value = if value.starts_with("readfile(") { value.into() } else { format!("CAST('{value}' AS BLOB)") };
+    let value = if ["readfile(", "hex("].iter().any(|f| value.starts_with(f)) {
+        value.into()
+    } else {
+        format!("CAST('{value}' AS BLOB)")
+    };
     format!(
         "INSERT INTO ZHISTORYITEM VALUES({id}, 1, 1, 3, {at} - 60, {at}, '{app}', NULLIF('{pin}', ''), '{title}');
         INSERT INTO ZHISTORYITEMCONTENT VALUES({id}, 2, 1, {id}, '{uti}', {value});\n"
@@ -1704,6 +1722,51 @@ fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Opt
     app().clear();
     check!("clearing the history ends an import", some && stopped && titles("").is_empty());
     check!("without a word", ALERTS.take().is_empty());
+
+    // Only the next step is ready while one waits to be stored.
+    GIVEN.store(0, Relaxed);
+    app().imports().start(false);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ready = GIVEN.load(Relaxed);
+    check!(format!("a step waits for the one before ({ready})"), ready == 1 && over(&[&whole]));
+    unpin_all();
+    delete_all();
+    app().finish_deleting();
+
+    // Settings that change halfway count from there on. The first 100 are stored, and the next
+    // are ready already.
+    let left = |change: &dyn Fn()| {
+        STEPS.store(1, Relaxed);
+        app().imports().start(false);
+        let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+        let ready = wait(mtm, &|| STEPS.load(Relaxed) == 0) && app().imports().is_running();
+        change();
+        STEPS.store(u32::MAX, Relaxed);
+        let over = wait_long(mtm, &|| !app().imports().is_running() && ALERTS.with_borrow(|a| !a.is_empty()));
+        ALERTS.take();
+        IMPORTED.take().filter(|_| some && ready && over)
+    };
+    let ignored_apps = [app().settings().ignored_apps, vec![notes.into()]].concat();
+    let outcome = left(&|| app().apply(Settings { ignored_apps: ignored_apps.clone(), ..app().settings() }));
+    println!("     {outcome:?}");
+    check!(
+        "an app ignored during an import is left out from there on",
+        outcome.is_some_and(|o| o.new == 100 && o.left == Left { private: 0, unwanted: 150 })
+            && app().store().usage().is_ok_and(|u| u.0 == 100)
+    );
+    unpin_all();
+    app().clear();
+    let many = (1..=150).map(|i| in_maccy(i, i, notes, "", "", uti::TEXT, &key(i))).collect::<String>();
+    make_maccy(dir, &many);
+    app().apply(Settings { hide_secrets: false, ..Settings::default() });
+    let outcome = left(&|| app().apply(Settings { hide_secrets: true, ..app().settings() }));
+    println!("     {outcome:?}");
+    check!(
+        "and so are keys, if they are to be hidden",
+        outcome.is_some_and(|o| o.new == 100 && o.left == Left { private: 50, unwanted: 0 })
+    );
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    app().clear();
 
     // Keys, and one that was pinned.
     let mut keys = in_maccy(1, 5, notes, "", "", uti::TEXT, &key(1));
@@ -12273,11 +12336,25 @@ fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     make_maccy(dir, &sql);
     let megabytes = std::fs::metadata(maccy_history().expect("its place")).map_or(0, |m| m.len()) / 1_000_000;
     let (most, longest) = (Cell::new(0.0f64), Cell::new(0.0f64));
-    let import = || {
+    let import = |clips: u64| {
+        longest.set(0.0);
         app().store().clear().expect("cleared");
         app().store().release_memory();
         ALERTS.take();
         let start = std::time::Instant::now();
+        let going = Arc::new(AtomicBool::new(true));
+        // On a thread of its own, or what storing a step takes would not be seen.
+        let highest = std::thread::spawn({
+            let going = going.clone();
+            move || {
+                let mut highest = 0.0f64;
+                while going.load(Relaxed) {
+                    highest = highest.max(footprint());
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                highest
+            }
+        });
         app().imports().start(false);
         while app().imports().is_running() && start.elapsed().as_secs() < 120 {
             let turn = std::time::Instant::now();
@@ -12287,15 +12364,16 @@ fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
                 NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &until);
             });
             longest.set(longest.get().max(turn.elapsed().as_secs_f64() * 1000.0));
-            most.set(most.get().max(footprint()));
         }
         let took = start.elapsed().as_secs_f64();
+        going.store(false, Relaxed);
+        most.set(highest.join().expect("measured"));
         spin(mtm, 0.5);
         let said = ALERTS.take();
-        if said != [(tr().imported)(1000)] {
+        if said != [(tr().imported)(clips)] {
             println!("     told {said:?}");
         }
-        (said == [(tr().imported)(1000)], took)
+        (said == [(tr().imported)(clips)], took)
     };
     app().close_panel();
     // What macOS keeps for itself after the first pictures and the first alert is not of this.
@@ -12307,17 +12385,34 @@ fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
     }
     let quiet = settled(mtm);
-    let (first, took) = import();
+    let (first, took) = import(1000);
+    let (most_first, longest_first) = (most.get(), longest.get());
     let (held, after_one) = (in_use(), settled(mtm));
-    let (second, _) = import();
+    let (second, _) = import(1000);
+    let (most_mb, stop) = (most.get().max(most_first), longest.get().max(longest_first));
     let (growth, after) = (in_use() - held, settled(mtm));
-    println!("     before an import: {quiet:.1} MB, during it: {:.1} MB at most", most.get());
+    println!("     before an import: {quiet:.1} MB, during it: {most_mb:.1} MB at most");
     println!("     then: {after_one:.1} MB, and after another: {after:.1} MB, {growth:.2} MB more in use");
-    println!("     1000 clips, {megabytes} MB, in {took:.1} s, {:.0} ms at most at a time", longest.get());
+    println!("     1000 clips, {megabytes} MB, in {took:.1} s, {stop:.0} ms at most at a time");
     check!("a thousand clips are imported, twice", first && second);
-    check!(format!("an import adds no more than {MAX_IMPORT_MB} MB"), most.get() - quiet < MAX_IMPORT_MB);
+    check!(format!("an import adds no more than {MAX_IMPORT_MB} MB"), most_mb - quiet < MAX_IMPORT_MB);
     check!(format!("and leaves less than {MAX_IMPORT_LEFT_MB} MB"), after - quiet < MAX_IMPORT_LEFT_MB);
     check!(format!("nor does what is in use grow over {MAX_GROWTH_MB} MB"), growth < MAX_GROWTH_MB);
+    check!(format!("the main thread never stops for {MAX_STOP_MS} ms"), stop < MAX_STOP_MS);
+
+    // Four texts that are too large, and four that are nearly so.
+    let large = |i: usize| {
+        let half = if i <= 4 { 45_000_000 } else { 15_000_000 } + i;
+        in_maccy(i, i, "com.apple.Notes", "", "", uti::TEXT, &format!("hex(zeroblob({half}))"))
+    };
+    make_maccy(dir, &(1..=8).map(large).collect::<String>());
+    let (done, took) = import(4);
+    let left = IMPORTED.take().map(|o| o.left.unwanted);
+    let (most_mb, stop, after) = (most.get(), longest.get(), settled(mtm));
+    println!("     large texts: {most_mb:.1} MB at most, then {after:.1} MB, in {took:.1} s, {stop:.0} ms at a time");
+    check!("of eight large texts the four of 90 MB are left out", done && left == Some(4));
+    check!(format!("and they add no more than {MAX_LARGE_IMPORT_MB} MB"), most_mb - quiet < MAX_LARGE_IMPORT_MB);
+    check!(format!("nor leave more than {MAX_LARGE_COPY_MB} MB"), after - quiet < MAX_LARGE_COPY_MB);
     MACCY.set(None);
 }
 

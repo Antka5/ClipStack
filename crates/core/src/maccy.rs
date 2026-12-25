@@ -4,15 +4,18 @@
 //! granted. Its tables are those that Core Data makes for Maccy 2.
 
 use crate::hidden::drop_twin;
-use crate::store::{Thumbnail, add, call, disk_error, fill, forget_cleared, pin};
+use crate::store::{Thumbnail, Words, add, call, disk_error, fill, forget_cleared, pin};
 use crate::{
     Capture, Kind, Representation, Settings, Store,
     classify::{is_image, keeps_passwords},
     store::DAY_MS,
     text, uti,
 };
+use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, Error, ErrorCode, OpenFlags, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params,
+};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -28,7 +31,7 @@ const MOST_WORDS: usize = 100_000;
 pub enum Closed {
     /// There is no history.
     Missing,
-    /// macOS does not let us look.
+    /// macOS does not let us look, or it takes writing next to it.
     Refused,
     /// It is not made as we know it.
     Unknown,
@@ -55,6 +58,47 @@ impl Found {
     }
 }
 
+/// One that is ready to be stored, with what would take long on the main thread.
+pub struct Ready {
+    found: Found,
+    print: [u8; 32],
+    words: Words,
+}
+
+impl From<Found> for Ready {
+    fn from(found: Found) -> Ready {
+        let (c, kind) = (&found.capture, found.kind);
+        Ready { print: c.fingerprint(kind), words: Words::of(c, kind), found }
+    }
+}
+
+impl Ready {
+    pub fn found(&self) -> &Found {
+        &self.found
+    }
+
+    pub fn into_found(self) -> Found {
+        self.found
+    }
+
+    /// Takes something away that is not what the clip is. The search must not find it either.
+    pub fn leave_out(&mut self, what: impl FnOnce(&mut Capture, Kind)) {
+        let kind = self.found.kind;
+        what(&mut self.found.capture, kind);
+        // That of a text comes from the text alone.
+        if matches!(kind, Kind::Image | Kind::File) {
+            self.words = Words::of(&self.found.capture, kind);
+        }
+    }
+}
+
+/// What comes next in a reading.
+pub enum Next {
+    /// A clip of about this many bytes, not read yet: time to make room for it.
+    Soon(usize),
+    Clip(Box<Found>),
+}
+
 /// How many clips stay in Maccy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Left {
@@ -67,6 +111,8 @@ pub struct Left {
 pub struct Maccy {
     db: Connection,
     file: PathBuf,
+    /// Nobody was using it. SQLite does not look whether that changes.
+    still: bool,
 }
 
 impl Maccy {
@@ -76,11 +122,14 @@ impl Maccy {
         if let Err(e) = std::fs::File::open(file) {
             return Err(if e.kind() == ErrorKind::NotFound { Closed::Missing } else { Closed::Refused });
         }
-        let db = connect(file).map_err(|_| Closed::Unknown)?;
-        let maccy = Maccy { db, file: file.into() };
+        // Without its log a history cannot be opened just to be read, unless SQLite is told that
+        // nobody is changing it. With something in it, this would miss the last copies.
+        let still = !has_log(file) && !(with_end(file, "-wal").exists() && with_end(file, "-shm").exists());
+        let db = connect(file, still).map_err(|e| why(&e))?;
+        let maccy = Maccy { db, file: file.into(), still };
         // Everything that is needed is there, or nothing begins.
-        let known = [ORDER, ITEM, PARTS, VALUE].iter().try_for_each(|sql| maccy.db.prepare(sql).map(drop));
-        known.map_err(|_| Closed::Unknown)?;
+        let known = [ORDER, SIZE, ITEM, PARTS, VALUE].iter().try_for_each(|sql| maccy.db.prepare(sql).map(drop));
+        known.map_err(|e| why(&e))?;
         Ok(maccy)
     }
 
@@ -90,7 +139,7 @@ impl Maccy {
     }
 
     /// Hands over the clips that these settings would keep, the pinned ones first and then from
-    /// the most recent. Stops when `give` says no. `known` tells a picture from something else,
+    /// the most recent, each after its size. Stops when `give` says no. `known` tells a picture from something else,
     /// and a clip larger than `most` is left out.
     pub fn read(
         &self,
@@ -98,15 +147,29 @@ impl Maccy {
         now: i64,
         most: usize,
         known: fn(&[u8]) -> bool,
-        mut give: impl FnMut(Found) -> bool,
+        mut give: impl FnMut(Next) -> bool,
     ) -> Result<Left> {
         let mut left = Left::default();
         // Only their numbers: with a reading open for long, Maccy could not tidy up its file.
         let ids: Vec<i64> = self.db.prepare(ORDER)?.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
         for id in ids {
-            match self.clip(id, s, now, most, known)? {
+            let bytes: i64 = self.db.prepare_cached(SIZE)?.query_row([id], |r| r.get(0))?;
+            if !give(Next::Soon(usize::try_from(bytes).unwrap_or(0))) {
+                break;
+            }
+            // Read as it was at one moment, or a key could get the pin of what was there before.
+            // It ends here: whoever takes the clip may keep us waiting.
+            let verdict = {
+                let _moment = self.db.unchecked_transaction()?;
+                self.clip(id, s, now, most, known)?
+            };
+            if self.still && has_log(&self.file) {
+                // Maccy has opened, and what was read may be half of before and half of after.
+                return Err(disk_error(ErrorKind::ResourceBusy.into()));
+            }
+            match verdict {
                 Verdict::Keep(found) => {
-                    if !give(*found) {
+                    if !give(Next::Clip(found)) {
                         break;
                     }
                 }
@@ -163,6 +226,11 @@ impl Maccy {
             if is_image(uti) && (icon || !s.save_images || has_image()) {
                 continue;
             }
+            // As for a copy: a page that cannot be read may be of a password manager.
+            let page = uti == uti::CHROMIUM_SOURCE;
+            if page && !(1..=uti::MAX_ADDRESS).contains(&size) {
+                return Ok(Verdict::Private);
+            }
             if size > most - total {
                 return Ok(Verdict::Unwanted);
             }
@@ -172,10 +240,10 @@ impl Maccy {
                 .query_row([part], |r| Ok(bytes(r.get_ref(0)?).map(<[u8]>::to_vec)))
                 .optional()?
                 .flatten();
-            let Some(data) = data.filter(|d| !is_image(uti) || known(d)) else { continue };
-            if uti == uti::CHROMIUM_SOURCE && keeps_passwords(&data) {
+            if page && data.as_ref().is_none_or(|d| keeps_passwords(d)) {
                 return Ok(Verdict::Private);
             }
+            let Some(data) = data.filter(|d| !is_image(uti) || known(d)) else { continue };
             total += data.len();
             c.reps.push(Representation { item, uti: uti.into(), data });
         }
@@ -214,24 +282,37 @@ const ITEM: &str = "SELECT ZAPPLICATION, CAST(ZFIRSTCOPIEDAT AS REAL), CAST(ZLAS
 /// The length is known without reading what may be a hundred megabytes.
 const PARTS: &str = "SELECT Z_PK, ZTYPE, COALESCE(octet_length(ZVALUE), 0) FROM ZHISTORYITEMCONTENT
     WHERE ZITEM = ?1 ORDER BY Z_PK";
+const SIZE: &str = "SELECT COALESCE(SUM(octet_length(ZVALUE)), 0) FROM ZHISTORYITEMCONTENT WHERE ZITEM = ?1";
 const VALUE: &str = "SELECT ZVALUE FROM ZHISTORYITEMCONTENT WHERE Z_PK = ?1";
 
-fn connect(file: &Path) -> Result<Connection> {
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = if with_end(file, "-wal").exists() {
-        Connection::open_with_flags(file, flags)?
-    } else {
-        // Without its log a history cannot be opened just to be read, unless SQLite is told that
-        // nobody is changing it. With one, this would miss the last copies.
-        let path = file.as_os_str().as_bytes().iter().map(|b| match b {
-            b if b.is_ascii_alphanumeric() || b"/-_.".contains(b) => char::from(*b).to_string(),
-            b => format!("%{b:02X}"),
-        });
-        flags |= OpenFlags::SQLITE_OPEN_URI;
-        Connection::open_with_flags(format!("file:{}?immutable=1", path.collect::<String>()), flags)?
-    };
+/// Opens it only to read, and without writing anything next to it either.
+fn connect(file: &Path, still: bool) -> Result<Connection> {
+    let path = file.as_os_str().as_bytes().iter().map(|b| match b {
+        b if b.is_ascii_alphanumeric() || b"/-_.".contains(b) => char::from(*b).to_string(),
+        b => format!("%{b:02X}"),
+    });
+    // The index of the log is a file too, which SQLite makes or writes again when nobody has the
+    // history open. In this way it only reads it, or keeps its own in memory.
+    let how = if still { "immutable=1" } else { "readonly_shm=1" };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+    let db = Connection::open_with_flags(format!("file:{}?{how}", path.collect::<String>()), flags)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA cache_size = -1024;")?;
     Ok(db)
+}
+
+fn why(e: &Error) -> Closed {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly | ErrorCode::DatabaseBusy | ErrorCode::PermissionDenied) => {
+            Closed::Refused
+        }
+        _ => Closed::Unknown,
+    }
+}
+
+/// Whether some copies may be only in the log.
+fn has_log(file: &Path) -> bool {
+    std::fs::metadata(with_end(file, "-wal")).is_ok_and(|m| m.len() > 0)
 }
 
 fn with_end(file: &Path, end: &str) -> PathBuf {
@@ -278,12 +359,12 @@ impl Store {
     /// and gets the pin and the name if it had none. With `most` bytes of unpinned clips there is
     /// no room for more: those already here never leave it to these. Returns how many are new,
     /// and how many did not fit.
-    pub fn import(&mut self, clips: &[Found], most: Option<u64>) -> Result<(u64, u64)> {
+    pub fn import(&mut self, clips: &[Ready], most: Option<u64>) -> Result<(u64, u64)> {
         let r = self.try_import(clips, most);
         self.noting(r)
     }
 
-    fn try_import(&mut self, clips: &[Found], most: Option<u64>) -> Result<(u64, u64)> {
+    fn try_import(&mut self, clips: &[Ready], most: Option<u64>) -> Result<(u64, u64)> {
         // The space kept for erasing is not for this.
         if self.is_full() {
             return Err(disk_error(ErrorKind::StorageFull.into()));
@@ -294,9 +375,9 @@ impl Store {
         let sum = format!("SELECT COALESCE(SUM(bytes), 0) FROM clips WHERE pin IS NULL AND {there}");
         let mut used: i64 = tx.query_row(&sum, [], |r| r.get(0))?;
         let (mut new, mut over) = (0, 0);
-        for f in clips {
-            let print = f.capture.fingerprint(f.kind);
-            forget_cleared(&tx, &print, clearing)?;
+        for clip in clips {
+            let (f, print) = (&clip.found, &clip.print);
+            forget_cleared(&tx, print, clearing)?;
             let old = "SELECT id FROM clips WHERE fingerprint = ?1";
             let id = match tx.query_row(old, [&print[..]], |r| r.get(0)).optional()? {
                 Some(id) => id,
@@ -310,7 +391,7 @@ impl Store {
                         used += bytes as i64;
                     }
                     new += 1;
-                    add_found(&tx, f, &print, bytes)?
+                    add_found(&tx, clip, bytes)?
                 }
             };
             if f.pinned {
@@ -328,8 +409,9 @@ impl Store {
     }
 }
 
-fn add_found(tx: &Transaction, f: &Found, print: &[u8], bytes: usize) -> Result<i64> {
-    let id = add(tx, &f.capture, f.kind, f.thumb.as_ref(), print, bytes, f.last_at)?;
+fn add_found(tx: &Transaction, clip: &Ready, bytes: usize) -> Result<i64> {
+    let Ready { found: f, print, words } = clip;
+    let id = add(tx, &f.capture, f.kind, words, f.thumb.as_ref(), print, bytes, f.last_at)?;
     tx.execute("UPDATE clips SET first_at = ?2, copies = ?3 WHERE id = ?1", params![id, f.first_at, f.copies])?;
     fill(tx, id, &f.capture)?;
     drop_twin(tx, print)?;

@@ -5,7 +5,7 @@
 //! our memory for as long as it is on the pasteboard. So the contents are asked to the
 //! Pasteboard Manager, which is older and lies under it: what it gives is only ours.
 
-use crate::pasteboard::{MAX_ADDRESS, MAX_BYTES, Origin, marked};
+use crate::pasteboard::{MAX_BYTES, Origin, marked};
 use crate::{images, system};
 use copylatch_core::classify::{is_image, keeps_passwords};
 use copylatch_core::store::Thumbnail;
@@ -385,7 +385,7 @@ impl Board {
     fn page(&self, items: &[Item]) -> Option<Vec<u8>> {
         let mut first = Vec::new();
         for item in items.iter().filter(|i| i.offers(uti::CHROMIUM_SOURCE)) {
-            let Data::Bytes(page) = self.data(item, uti::CHROMIUM_SOURCE, MAX_ADDRESS) else { return None };
+            let Data::Bytes(page) = self.data(item, uti::CHROMIUM_SOURCE, uti::MAX_ADDRESS) else { return None };
             if keeps_passwords(&page) {
                 return None;
             }
