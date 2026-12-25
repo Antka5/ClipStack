@@ -8844,11 +8844,22 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     heard::take();
 
     // Searching.
-    ["n", "no", "not", "nota"].iter().for_each(|s| {
-        write(s);
-        spin(mtm, 0.1);
+    // A slow Mac may take longer than the pause from one letter to the next: then
+    // again, and at last with no time in between.
+    let typed = (0..4).any(|time| {
+        write("");
+        pause();
+        heard::take();
+        ["n", "no", "not", "nota"].iter().all(|s| {
+            let start = std::time::Instant::now();
+            write(s);
+            if time < 3 {
+                spin(mtm, 0.1);
+            }
+            start.elapsed().as_secs_f64() < voice::PAUSE
+        })
     });
-    check!("typing is not talked over", said(&[]));
+    check!("typing is not talked over", typed && said(&[]));
     pause();
     let second = format!("{}, Seconda nota, Notes, {}", t.text, t.now);
     check!("then one hears how many clips, and the first", said(&[&format!("{}. {second}", found(3))]));
