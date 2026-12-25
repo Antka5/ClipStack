@@ -1,0 +1,12 @@
+{
+  // The page of Copylatch: static files, no code. README.md says how to publish it.
+  "name": "copylatch",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "copylatch.antoniocogo.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}

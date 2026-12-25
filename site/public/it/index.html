@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copylatch, la cronologia degli appunti del Mac che sta sul disco, non in memoria</title>
+<meta name="description" content="Una cronologia degli appunti gratuita e open source per la barra dei menu del Mac. Mille copie restano leggere, e una schermata si trova dalle parole che contiene.">
+<link rel="canonical" href="https://copylatch.antoniocogo.com/it/">
+<link rel="alternate" hreflang="en" href="https://copylatch.antoniocogo.com/">
+<link rel="alternate" hreflang="it" href="https://copylatch.antoniocogo.com/it/">
+<link rel="alternate" hreflang="x-default" href="https://copylatch.antoniocogo.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Copylatch">
+<meta property="og:locale" content="it_IT">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:title" content="La cronologia degli appunti sta sul disco, non in memoria">
+<meta property="og:description" content="Una cronologia degli appunti gratuita e open source per la barra dei menu del Mac. Mille copie restano leggere, e una schermata si trova dalle parole che contiene.">
+<meta property="og:url" content="https://copylatch.antoniocogo.com/it/">
+<meta property="og:image" content="https://copylatch.antoniocogo.com/img/card-it.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Il pannello di Copylatch, con il nome e l’icona">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="/img/favicon.png">
+<link rel="apple-touch-icon" href="/img/touch.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <img src="/img/icon.webp" width="40" height="40" alt="">
+  <span>Copylatch</span>
+  <nav aria-label="Link">
+    <a href="https://github.com/Antka5/Copylatch">GitHub</a>
+    <a href="/" hreflang="en" lang="en">English</a>
+  </nav>
+</header>
+<main>
+<div class="lead">
+  <div>
+    <h1>La cronologia degli appunti sta sul disco, non in memoria</h1>
+    <p>Premi <kbd><span aria-hidden="true">⇧⌘C</span><span class="said">Maiuscole-Comando-C</span></kbd>, trova quello che hai copiato, incollalo. Mille copie restano leggere, e una schermata si trova dalle parole che contiene.</p>
+    <a class="button" href="https://github.com/Antka5/Copylatch/releases/latest">Scarica per Mac</a>
+    <p class="small">Gratuita e open source. Da macOS 14 in poi, con Apple Silicon o Intel.</p>
+    <p class="small first"><strong>La prima volta che la apri, macOS blocca Copylatch</strong>, perché non è autenticata da Apple. <a href="#open">Perché, e come aprirla</a></p>
+  </div>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="/img/panel-dark.webp">
+    <img src="/img/panel-light.webp" width="746" height="438" alt="Il pannello di Copylatch: la ricerca, i filtri, un testo fissato e le copie di oggi. È selezionata un’immagine, con l’anteprima accanto all’elenco">
+  </picture>
+</div>
+
+<section>
+  <h2>Trovi un’immagine da una parola, compili un modulo senza tornare indietro</h2>
+  <p>macOS legge il testo nelle tue immagini, sul tuo Mac, e la ricerca lo trova. E quando ti servono più elementi, sceglili e premi <kbd><span aria-hidden="true">⌥↩</span><span class="said">Opzione-Invio</span></kbd>: ogni <kbd><span aria-hidden="true">⌘V</span><span class="said">Comando-V</span></kbd> incolla il successivo.</p>
+  <details class="film">
+    <summary><span class="play">Guarda il filmato</span><span class="stop">Ferma il filmato</span><img class="play" src="/img/demo-still.webp" width="1200" height="775" loading="lazy" alt=""></summary>
+    <img src="/img/demo.webp" width="1200" height="775" loading="lazy" alt="Scrivendo «platform» Copylatch trova l’immagine di un biglietto del treno, che viene incollata in una nota. Poi tre elementi vengono scelti insieme e incollati uno alla volta in un modulo">
+  </details>
+  <p class="note">Dieci secondi, senza audio. La parola «platform» trova l’immagine di un biglietto del treno. Poi tre elementi compilano un modulo. Qui l’app è in inglese, ma parla anche italiano.</p>
+</section>
+
+<section>
+  <h2>Meno memoria di Maccy</h2>
+  <p><a href="https://github.com/p0deje/Maccy">Maccy</a> è un’app eccellente, ed è quella che ha ispirato questa. Tutte e due avevano gli stessi 999 elementi, 100 dei quali immagini, e sono state usate allo stesso modo.</p>
+  <div class="bars">
+    <div>
+      <h3>Richiusa, dopo 10 aperture</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb28">28 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb76">76 MB</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Finestra aperta</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb33">33 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb80">80 MB</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Avviata, mai aperta</h3>
+      <ul role="list">
+        <li class="ours"><span>Copylatch</span> <span class="bar mb11">11 MB</span></li>
+        <li><span>Maccy</span> <span class="bar mb65">65 MB</span></li>
+      </ul>
+    </div>
+  </div>
+  <p class="note">È la memoria che mostra Monitoraggio Attività. Copylatch 0.6.0 e Maccy 2.8.0, misurate il 25 dicembre 2026 su un Mac virtuale di GitHub, con un M1 e macOS 26.7.3: un Mac vero dà altri numeri. <a href="https://github.com/Antka5/Copylatch/blob/main/docs/comparison.md">Come sono state misurate</a>, in inglese.</p>
+</section>
+
+<section>
+  <h2>Che cos’altro fa</h2>
+  <div class="grid">
+    <div><h3>Cerca come ti ricordi</h3><p>Per app, per tipo o per giorno: <kbd>app:safari</kbd>, <kbd>tipo:immagini</kbd>, <kbd>data:ieri</kbd>.</p></div>
+    <div><h3>Corregge un testo prima di incollarlo</h3><p><kbd><span aria-hidden="true">⌘E</span><span class="said">Comando-E</span></kbd> lo apre in una piccola finestra. Lo sistemi, poi lo incolli o lo salvi.</p></div>
+    <div><h3>Tiene a portata di mano quello che serve</h3><p>Fissa un elemento, o dagli un nome come «IBAN». Per il resto scegli tu quanti giorni tenerlo.</p></div>
+    <div><h3>Riporta indietro quello che elimini</h3><p><kbd><span aria-hidden="true">⌘Z</span><span class="said">Comando-Z</span></kbd> annulla un’eliminazione dopo l’altra, finché il pannello è aperto.</p></div>
+    <div><h3>Non chiede permessi</h3><p>Scegli un elemento e lo incolli. Solo se vuoi che sia Copylatch a premere <kbd><span aria-hidden="true">⌘V</span><span class="said">Comando-V</span></kbd> al posto tuo, macOS ti chiede di consentirlo.</p></div>
+    <div><h3>È una vera app per Mac</h3><p>Rust e AppKit, nessuna pagina web al suo interno. Chiara e scura, dieci lingue, e VoiceOver.</p></div>
+  </div>
+  <p><a href="https://github.com/Antka5/Copylatch/blob/main/docs/features.it.md">Tutte le funzioni</a></p>
+</section>
+
+<section>
+  <h2>Che cosa tiene per sé, e che cosa non può</h2>
+  <ul class="plain">
+    <li><strong>Quello che copi resta sul tuo Mac</strong>, a meno che non sia tu a condividerlo. Non ci sono account né statistiche. Una volta al giorno Copylatch chiede a GitHub se c’è una nuova versione, e si può disattivare.</li>
+    <li><strong>Le password restano fuori quando si possono riconoscere.</strong> Quello che un’app segna come riservato, come fanno i gestori di password, non viene letto né salvato. Ma una password copiata da un’estensione in Safari o Firefox viene salvata come qualsiasi testo. <a href="https://github.com/Antka5/Copylatch/blob/main/README.it.md#privacy">Quali vengono riconosciute</a></li>
+    <li><strong>La cronologia non è cifrata.</strong> Sta in una cartella accessibile solo al tuo utente, e chi può usare il tuo account può leggerla.</li>
+  </ul>
+</section>
+
+<section class="open" id="open">
+  <h2>Perché macOS la blocca, e come aprirla</h2>
+  <p>Per l’autenticazione di Apple serve un abbonamento a pagamento, che questo progetto gratuito non ha. Quindi macOS dice che non può verificare Copylatch. L’avviso serve a proteggerti: vai avanti solo se ti fidi di chi ha fatto l’app.</p>
+  <ol>
+    <li>Scarica il <strong>.dmg</strong>, aprilo e trascina Copylatch su Applicazioni.</li>
+    <li>Apri Copylatch da Applicazioni. Quando macOS dice che non può verificarla, chiudi il messaggio, senza spostare l’app nel Cestino.</li>
+    <li>Vai in <strong>Impostazioni di Sistema → Privacy e sicurezza</strong>, scorri fino a Sicurezza e premi <strong>Apri comunque</strong> accanto a Copylatch. Serve la password di un amministratore, e si fa una volta sola.</li>
+  </ol>
+  <p>Puoi anche <a href="https://github.com/Antka5/Copylatch/blob/main/README.it.md#installazione">controllare che il file scaricato sia stato creato da GitHub a partire dal codice pubblico</a>, o <a href="https://github.com/Antka5/Copylatch#build">compilarla da te</a>, con istruzioni in inglese.</p>
+  <a class="button" href="https://github.com/Antka5/Copylatch/releases/latest">Scarica per Mac</a>
+</section>
+
+<section>
+  <h2>Quando scegliere altro</h2>
+  <ul class="plain">
+    <li><strong>Spotlight</strong>, se ti serve solo quello che hai copiato oggi o questa settimana. Da macOS 26 ha una cronologia degli appunti, e non c’è niente da installare.</li>
+    <li><strong>Maccy</strong>, se vuoi un’app che tante persone usano da anni, autenticata da Apple. Parla anche più lingue, cerca con le espressioni regolari e funziona con l’app Comandi Rapidi.</li>
+    <li><strong>Un’altra app</strong>, se vuoi la stessa cronologia su più Mac. Copylatch non lo fa, e non è in programma.</li>
+  </ul>
+  <p>Copylatch è nuova. La fanno due persone, con molto aiuto da Claude, l’intelligenza artificiale di Anthropic, e a ogni modifica partono test che usano l’app vera.</p>
+</section>
+</main>
+<footer>
+  <ul role="list">
+    <li><a href="mailto:copylatch@antoniocogo.com">copylatch@antoniocogo.com</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/issues">Segnala un problema</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/SECURITY.md">Sicurezza</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/docs/design.md">Com’è fatta</a></li>
+    <li><a href="https://github.com/Antka5/Copylatch/blob/main/LICENSE">Licenza MIT</a></li>
+  </ul>
+  <p>Questa pagina non ha cookie, statistiche né script, e non carica nulla da altri siti. La ospita Cloudflare, che come ogni servizio del genere vede l’indirizzo di chi la visita.</p>
+  <a class="badge" href="https://macnative.io"><img src="/img/macnative.svg" width="172" height="48" alt="MacNative, un elenco di app native per Mac"></a>
+</footer>
+</body>
+</html>
