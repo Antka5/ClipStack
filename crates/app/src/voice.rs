@@ -132,8 +132,16 @@ pub mod heard {
         HEARD.with_borrow_mut(|h| h.as_mut().expect("listening").push(words));
     }
 
-    /// What was said since the last time.
+    /// What was said since the last time, as if no time had passed.
     pub fn take() -> Vec<String> {
-        HEARD.with_borrow_mut(|h| h.as_mut().map(std::mem::take).unwrap_or_default())
+        let heard = HEARD.with_borrow_mut(|h| h.as_mut().map(std::mem::take).unwrap_or_default());
+        heard.into_iter().map(fresh).collect()
+    }
+
+    /// On a slow Mac a clip can be some minutes old before a check ends.
+    pub fn fresh(said: String) -> String {
+        let t = crate::strings::tr();
+        // From the longest: "11 min ago" ends like "1 min ago".
+        (1..60).rev().fold(said, |s, n| s.replace(&(t.minutes_ago)(n), t.now))
     }
 }

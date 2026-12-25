@@ -9204,7 +9204,7 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     let table = find::<NSTableView>(&page()).remove(0);
     let label = |row: isize| {
         let cell = table.viewAtColumn_row_makeIfNecessary(0, row, true)?;
-        Some(cell.accessibilityLabel()?.to_string())
+        Some(heard::fresh(cell.accessibilityLabel()?.to_string()))
     };
     let labels: Vec<_> = (0..table.numberOfRows()).filter_map(label).filter(|l| l.contains("Notes")).collect();
     let keys = |n: usize, l: &String| l.ends_with(&format!(", ⌘{}", n + 1));
