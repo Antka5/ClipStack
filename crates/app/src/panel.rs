@@ -552,7 +552,7 @@ define_class!(
         fn row_clicked(&self, _: Option<&AnyObject>) {
             if let Some(Entry::Clip { id, .. }) = self.entry(self.ivars().table.clickedRow()) {
                 let plain = self.not_held(NSEvent::modifierFlags_class()).contains(NSEventModifierFlags::Shift);
-                app().use_clip(id, plain, true);
+                self.use_one(id, plain);
             }
         }
 
@@ -623,12 +623,13 @@ define_class!(
         #[unsafe(method(copyClip:))]
         fn copy_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, false)) }
 
+        #[unsafe(method(copyPlain:))]
+        fn copy_plain(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, true, false)) }
+
         #[unsafe(method(copyImageText:))]
         fn copy_image_text(&self, _: Option<&AnyObject>) {
             self.act(|id| {
-                if !app().copy_image_text(id) {
-                    app().beep();
-                }
+                self.try_with(&[id], |_| app().copy_image_text(id));
             });
         }
 
@@ -1951,7 +1952,7 @@ impl Panel {
         held.set(None);
         let clip = self.selected().filter(|_| before.choosing);
         if let Some(id) = clip {
-            app().use_clip(id, false, true);
+            self.use_one(id, false);
         }
         clip.is_some()
     }
@@ -2108,7 +2109,7 @@ impl Panel {
                         _ => None,
                     });
                     if let Some(id) = found {
-                        app().use_clip(id, false, true);
+                        self.use_one(id, false);
                     }
                 }
                 _ => return false,
@@ -2134,7 +2135,19 @@ impl Panel {
         if chosen.is_empty() {
             chosen.extend(self.first());
         }
-        if !chosen.is_empty() && !f(&chosen) {
+        if !chosen.is_empty() {
+            self.try_with(&chosen, f);
+        }
+    }
+
+    /// The same as Return, for the other ways to choose a clip.
+    fn use_one(&self, id: i64, plain: bool) {
+        self.try_with(&[id], |ids| app().use_clips(ids, plain, true));
+    }
+
+    /// Nothing that was asked fails in silence. `f` returns whether it worked.
+    fn try_with(&self, ids: &[i64], f: impl FnOnce(&[i64]) -> bool) {
+        if !f(ids) {
             // It says why, but maybe it was not there yet.
             self.update_preview();
             app().beep();
@@ -2287,8 +2300,7 @@ impl Panel {
         } else {
             add(tr().copy, sel!(copyClip:));
             if formatted {
-                // Only copies while pasting is off.
-                add(tr().copy_plain, sel!(pastePlain:));
+                add(tr().copy_plain, sel!(copyPlain:));
             }
         }
         if app().can_edit(&clip) {

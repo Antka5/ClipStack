@@ -98,7 +98,8 @@ thread_local! {
     static ALERTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// As if the settings had the keyboard, which hidden windows never have.
     static IN_USE: Cell<bool> = const { Cell::new(false) };
-    static REFUSES: Cell<bool> = const { Cell::new(false) };
+    /// How many of the next things put on the pasteboard are refused.
+    static REFUSES: Cell<u32> = const { Cell::new(0) };
     static QUIT: Cell<bool> = const { Cell::new(false) };
     /// It quit with ⌘V still to be pressed.
     static TOO_SOON: Cell<bool> = const { Cell::new(false) };
@@ -139,7 +140,9 @@ pub fn hide(window: &NSWindow) -> bool {
 
 /// Makes macOS refuse what is put on the pasteboard, as it may do.
 pub fn refuses() -> bool {
-    REFUSES.get()
+    let times = REFUSES.get();
+    REFUSES.set(times.saturating_sub(1));
+    times > 0
 }
 
 pub fn passing() -> f64 {
@@ -4508,9 +4511,9 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         open();
         app().with_panel(|p| p.select_first());
         let (beeps, pasted) = (app().beeps(), app().times_pasted());
-        REFUSES.set(true);
+        REFUSES.set(1);
         keys();
-        REFUSES.set(false);
+        REFUSES.set(0);
         check!(format!("{what}, refused by macOS, leaves the panel open"), is_open() && footer() == tr().copy_refused);
         check!("with a beep and no paste", app().beeps() == beeps + 1 && app().times_pasted() == pasted);
         check!("and the clips stay where they were", titles("") == before && app().still_to_paste().is_none());
@@ -4528,6 +4531,17 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     refused("clips one by one", &|| {
         extend();
         press(mtm, 36, "\r", NSEventModifierFlags::Option);
+    });
+    refused("a clip with its number", &|| press(mtm, 18, "1", command));
+    refused("a clip with a click", &|| {
+        app().with_panel(|p| p.click(1, none));
+        spin(mtm, 0.05);
+    });
+    let Hotkey { key_code, modifiers } = app().settings().hotkey;
+    refused("a clip that was held", &|| {
+        app().with_panel(|p| p.hold(key_code as u16, system::from_carbon(modifiers)));
+        app().press_shortcut();
+        keyboard(mtm, NSEventType::FlagsChanged, 55, "", none, false);
     });
     press(mtm, 125, "\u{F701}", none);
     check!("the next key brings back what was there", footer() != tr().copy_refused);
@@ -4550,9 +4564,9 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     };
     let e = edit();
     let (beeps, pasted) = (app().beeps(), app().times_pasted());
-    REFUSES.set(true);
+    REFUSES.set(1);
     press_in(mtm, e.window(), 36, "\r", command);
-    REFUSES.set(false);
+    REFUSES.set(0);
     check!("a text that macOS refuses is still in its window, which says why", there(&e, tr().copy_refused));
     check!("and nothing is pasted", app().beeps() == beeps + 1 && app().times_pasted() == pasted);
     refuse("UPDATE ON clips");
@@ -4585,6 +4599,25 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("and the button of a text", button(tr().copy) && !button(tr().paste));
     e.window().close();
     drop(e);
+    let html: Item = &[(uti::TEXT, b"ricca"), (uti::HTML, b"<b>ricca</b>")];
+    copy(mtm, board, "Safari", &[html]);
+    open();
+    let actions = app().with_panel(|p| p.clip_menu(1)).expect("the panel is open");
+    let plain = items(&actions).iter().position(|i| i.0 == tr().copy_plain).expect("a plain copy");
+    actions.performActionForItemAtIndex(plain as isize);
+    spin(mtm, 0.1);
+    let kinds = crate::pasteboard::types(board);
+    check!("copying as plain text only copies, and explains nothing", {
+        !is_open()
+            && app().prefs().is_none()
+            && kinds.iter().any(|t| t == uti::TEXT)
+            && kinds.iter().all(|t| t != uti::HTML)
+    });
+    if let Some(p) = app().prefs() {
+        p.window().close();
+        spin(mtm, 0.1);
+    }
+    app().set_may_paste(false);
     let choose = || {
         open();
         press(mtm, 36, "\r", none);
@@ -5015,6 +5048,26 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     start(&["uno", "due", "tre"], none);
     app().use_clip(id("quattro"), false, true);
     check!("and so does another clip", left() == 0 && !temporary() && read(uti::TEXT) == b"quattro");
+
+    // macOS does not take one. It is not as if it was gone: what comes after it would be
+    // pasted in its place.
+    let stops = |what: &dyn Fn()| {
+        start(&["uno", "due", "tre"], none);
+        let beeps = app().beeps();
+        REFUSES.set(1);
+        what();
+        spin(mtm, 0.2);
+        let refused = REFUSES.replace(0) == 0;
+        refused && left() == 0 && app().beeps() == beeps + 1 && read(uti::TEXT).is_empty()
+    };
+    check!("the next one, refused by macOS, ends it with a beep", stops(&|| assert!(paste(uti::TEXT) == b"uno")));
+    let looks = || {
+        app().set_pressing(0);
+        read(uti::TEXT);
+    };
+    check!("and so does the same one after a look", stops(&looks));
+    check!("or after deleting the one whose turn it was", stops(&|| app().delete(&[id("uno")])));
+    text("uno");
 
     // Deleted while they wait.
     let again = || ["uno", "due", "tre"].into_iter().for_each(text);
@@ -7428,9 +7481,9 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             spin(mtm, 0.05);
             check!(format!("{} asks before closing a text", l.name()), e.asks());
             look(&[e.window()], "discard");
-            REFUSES.set(true);
+            REFUSES.set(1);
             press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
-            REFUSES.set(false);
+            REFUSES.set(0);
             look(&[e.window()], "refused");
             e.window().close();
         }
@@ -7664,9 +7717,9 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
                 format!("screenshot: question, {name}"),
                 shoot(&[e.window()], &dir.join(format!("edit-{name}-question.png")))
             );
-            REFUSES.set(true);
+            REFUSES.set(1);
             press_in(mtm, e.window(), 36, "\r", NSEventModifierFlags::Command);
-            REFUSES.set(false);
+            REFUSES.set(0);
             spin(mtm, 0.1);
             check!(
                 format!("screenshot: refused, {name}"),

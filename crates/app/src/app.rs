@@ -940,19 +940,25 @@ impl App {
             v.current.set(Some((v.seen.get(), *id)));
         }
         check("cannot update a clip", v.store.borrow().touch_all(ids, system::now()));
+        self.finish_choice(ids, paste);
+        true
+    }
+
+    /// These clips are on the pasteboard, or the first of them: says so, and pastes it if
+    /// asked to.
+    fn finish_choice(&self, ids: &[i64], paste: bool) {
         self.look_at_permission();
         let pasted = paste && self.pastes();
         // Before the panel closes, or there would be no window to say it from.
         self.say_used(pasted);
         self.close_panel();
-        // Once for several clips.
+        // Once for several clips, also when the others come later.
         if let Some(id) = ids.first() {
             self.signal(*id, pasted);
         }
         if paste {
             self.paste();
         }
-        true
     }
 
     /// Texts can be changed, unless they are as long as a book.
@@ -1534,24 +1540,24 @@ impl App {
         if let [id] = ids {
             return self.use_clip(*id, plain, paste);
         }
-        v.queue.start(ids, plain);
-        if v.queue.left() == 0 {
-            v.queue.end();
+        if !v.queue.start(ids, plain) {
             self.refused();
             return false;
         }
-        self.look_at_permission();
-        let pasted = paste && self.pastes();
-        self.say_used(pasted);
-        self.close_panel();
-        // Once, like several clips together: the others come when they are pasted.
-        if let Some(id) = ids.first() {
-            self.signal(*id, pasted);
+        if v.queue.left() == 0 {
+            // All of them are gone.
+            v.queue.end();
+            return false;
         }
-        if paste {
-            self.paste();
-        }
+        self.finish_choice(ids, paste);
         true
+    }
+
+    /// macOS did not take the clip whose turn it was, and the others do not wait any more.
+    pub fn turn_refused(&self) {
+        self.beep();
+        self.with_panel(|p| p.show_passing(tr().copy_refused));
+        voice::say(|| tr().copy_refused.into());
     }
 
     pub fn queue(&self) -> &Queue {
