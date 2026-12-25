@@ -14,7 +14,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Szukaj lub app:safari",
+    search: "Szukaj, np. app:safari",
+    search_by_day: "Szukaj według dnia",
     dates: ["data:dzisiaj", "data:wczoraj", "data:tydzień", "data:miesiąc"],
     all: "Wszystko",
     text: "Tekst",

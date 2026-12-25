@@ -16,8 +16,9 @@ use objc2_app_kit::{
     NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont,
     NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling,
     NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu,
-    NSMenuItem, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField,
-    NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSMenuItem, NSSearchField, NSSearchFieldCell, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment,
+    NSTextContainer, NSTextField, NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -53,7 +54,26 @@ pub struct Sizes {
     pub detail: f64,
 }
 
+/// The lines that the parts of the panel share, whatever the size of the text. From the
+/// left: the edge of what is selected, the pictures and, with `text`, the titles.
 impl Sizes {
+    /// From the sides of the panel to the list, the search and the first filter.
+    pub const MARGIN: f64 = 8.0;
+    /// From there to the tiles, the titles of the sections, the magnifying glass and the
+    /// word in the first filter.
+    pub const LEFT: f64 = 12.0;
+    /// From the right side of the panel to the buttons at the end of the search and of the
+    /// footer. So what is drawn in them ends where ⌘1 to ⌘9 do, 20 points from the side.
+    pub const CALENDAR: f64 = 40.0;
+    pub const GEAR: f64 = 41.0;
+
+    /// The search, the filters and the list, from the top of the panel.
+    pub const SEARCH: f64 = 8.0;
+    pub const FILTERS: f64 = 45.0;
+    pub const LIST: f64 = 74.0;
+    pub const SEARCH_HEIGHT: f64 = 28.0;
+    pub const FILTER_HEIGHT: f64 = 22.0;
+
     pub fn chosen() -> Sizes {
         let look = app().look();
         let scale = f64::from(look.text_size) / 100.0;
@@ -77,14 +97,17 @@ impl Sizes {
         redraw(image, all, rect((all - side) / 2.0, (all - side) / 2.0, side, side))
     }
 
+    /// From the side of a row to the labels of a clip, and of the search to what is written
+    /// there. Both keep two points free before the first letter.
+    pub fn text(&self) -> f64 {
+        Self::LEFT + self.tile + if self.lines == 1 { 6.0 } else { 8.0 }
+    }
+
     /// The room for what an icon has around its body, on each side.
     fn shadow(&self) -> f64 {
         (self.tile / 8.0).ceil()
     }
 }
-
-/// Where the tiles begin, and the titles of the sections above them.
-pub const LEFT: f64 = 12.0;
 
 /// The round corners of an app icon, compared with its side. All tiles have them.
 const CORNERS: f64 = 0.26;
@@ -608,6 +631,14 @@ impl IconButton {
         }
     }
 
+    /// Smaller and softer, for a button next to a text one writes.
+    pub fn set_quiet(&self) {
+        // SAFETY: AppKit font weight constant.
+        let weight = unsafe { NSFontWeightMedium };
+        self.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, weight)));
+        self.setContentTintColor(Some(&soft_text()));
+    }
+
     /// An open menu keeps the mouse for itself, so nobody tells that it has left.
     pub fn look_for_mouse(&self) {
         let at = self.window().map(|w| self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None));
@@ -680,6 +711,91 @@ pub fn icon_button(
     track(&b, &b);
     b.set_active(false);
     b
+}
+
+// MARK: Search field
+
+/// How much the calendar takes at the end of the search, and the clear button before it.
+const CALENDAR: f64 = 36.0;
+const CLEAR: f64 = 22.0;
+
+define_class!(
+    // SAFETY: NSSearchFieldCell may be subclassed and SearchCell has no Drop.
+    #[unsafe(super(NSSearchFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSearchCell"]
+    /// Puts the parts of a search field on the lines of the list. It keeps nothing of its
+    /// own: AppKit makes it, and copies it.
+    struct SearchCell;
+
+    impl SearchCell {
+        #[unsafe(method(searchButtonRectForBounds:))]
+        fn glass(&self, bounds: NSRect) -> NSRect {
+            rect(bounds.origin.x + Sizes::LEFT, bounds.origin.y, 14.0, bounds.size.height)
+        }
+
+        /// As wide with a text as without: the clear button would push it while one types.
+        /// Asking macOS for its height would not end: it asks the field, which asks here.
+        #[unsafe(method(searchTextRectForBounds:))]
+        fn text(&self, bounds: NSRect) -> NSRect {
+            const HEIGHT: f64 = 16.0;
+            // SAFETY: asked and used at once, while the field is there.
+            let field = unsafe { self.controlView() }.and_then(|v| v.downcast::<SearchField>().ok());
+            let x = field.map_or(Sizes::LEFT, |f| f.ivars().text);
+            let room = (bounds.size.width - x - CLEAR - CALENDAR).max(0.0);
+            rect(bounds.origin.x + x, bounds.mid().y - HEIGHT / 2.0, room, HEIGHT)
+        }
+
+        #[unsafe(method(cancelButtonRectForBounds:))]
+        fn clear(&self, bounds: NSRect) -> NSRect {
+            rect(bounds.max().x - CALENDAR - CLEAR, bounds.origin.y, CLEAR, bounds.size.height)
+        }
+    }
+);
+
+pub struct SearchIvars {
+    /// Where the text goes, from the left side.
+    text: f64,
+}
+
+define_class!(
+    // SAFETY: NSSearchField may be subclassed and SearchField has no Drop.
+    #[unsafe(super(NSSearchField))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchSearchField"]
+    #[ivars = SearchIvars]
+    /// The one of macOS, with its parts in line with the list and room for a button at the end.
+    pub struct SearchField;
+
+    impl SearchField {
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> Option<&'static AnyClass> { Some(SearchCell::class()) }
+
+        // macOS 15 asks these and not the cell, to draw the magnifying glass and whenever it
+        // lays out the field again. The text would go back to its usual place, over the
+        // clear button.
+        #[unsafe(method(searchButtonBounds))]
+        fn glass(&self) -> NSRect { self.part(|cell, all| cell.searchButtonRectForBounds(all)) }
+
+        #[unsafe(method(searchTextBounds))]
+        fn text(&self) -> NSRect { self.part(|cell, all| cell.searchTextRectForBounds(all)) }
+
+        #[unsafe(method(cancelButtonBounds))]
+        fn clear(&self) -> NSRect { self.part(|cell, all| cell.cancelButtonRectForBounds(all)) }
+    }
+);
+
+impl SearchField {
+    fn part(&self, place: impl Fn(&NSSearchFieldCell, NSRect) -> NSRect) -> NSRect {
+        let cell = self.cell().and_then(|c| c.downcast::<NSSearchFieldCell>().ok());
+        cell.map_or(NSRect::ZERO, |c| place(&c, self.bounds()))
+    }
+
+    pub fn new(mtm: MainThreadMarker, sizes: &Sizes) -> Retained<SearchField> {
+        let this = Self::alloc(mtm).set_ivars(SearchIvars { text: sizes.text() });
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
 }
 
 // MARK: Tiles
@@ -1087,7 +1203,7 @@ impl ClipCell {
         let v = self.ivars();
         let (s, width) = (&v.sizes, self.frame().size.width);
         let centered = |height: f64| ((s.row - height) / 2.0).floor();
-        let tile = rect(LEFT, centered(s.tile), s.tile, s.tile);
+        let tile = rect(Sizes::LEFT, centered(s.tile), s.tile, s.tile);
         v.tile.setFrame(tile);
         v.icon.setFrame(NSInsetRect(tile, -s.shadow(), -s.shadow()));
 
@@ -1097,8 +1213,7 @@ impl ClipCell {
         v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
         v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
 
-        // Labels keep two points free on each side.
-        let x = LEFT + s.tile + if s.lines == 1 { 6.0 } else { 8.0 };
+        let x = s.text();
         // In a very wide panel a text stops before the end of the row. macOS draws it
         // with some room around: 10 points in height, three times the font in width.
         let widest = MAX_DRAWN / (s.tallest + 10.0) - 3.0 * 13.0 * s.scale;

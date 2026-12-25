@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: "：",
 
-    search: "搜索，或输入 app:safari",
+    search: "搜索，例如 app:safari",
+    search_by_day: "按日期搜索",
     dates: ["日期:今天", "日期:昨天", "日期:周", "日期:月"],
     all: "全部",
     text: "文本",

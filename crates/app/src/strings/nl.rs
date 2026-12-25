@@ -5,7 +5,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Zoek, of app:safari",
+    search: "Zoek, of probeer app:safari",
+    search_by_day: "Zoek op dag",
     dates: ["datum:vandaag", "datum:gisteren", "datum:week", "datum:maand"],
     all: "Alles",
     text: "Tekst",

@@ -6,7 +6,7 @@ use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
-use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, Sizes, rect};
+use crate::views::{self, ClipCell, ClipRow, Front, HoverTable, IconButton, SearchField, Sizes, rect};
 use crate::voice;
 use block2::RcBlock;
 use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Tint, Together, uti};
@@ -41,15 +41,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 pub const WIDTH: f64 = 420.0;
-pub const MARGIN: f64 = 8.0;
+pub const MARGIN: f64 = Sizes::MARGIN;
 const MAX_LIST: f64 = 480.0;
 const MIN_LIST: f64 = 180.0;
-const TOP: f64 = 76.0;
 const FOOTER: f64 = 32.0;
 /// Between a filter and the next.
 const GAP: f64 = 6.0;
 /// At the right of the text in the footer.
-const BUTTONS: f64 = 112.0;
+const BUTTONS: f64 = 119.0;
 /// Where the footer begins, and how much there is between a notice and its button.
 const FOOTER_LEFT: f64 = MARGIN + 10.0;
 const NOTICE_GAP: f64 = 6.0;
@@ -445,7 +444,7 @@ pub struct Ivars {
     sizes: Sizes,
     window: Retained<KeyPanel>,
     table: Retained<HoverTable>,
-    search: Retained<NSSearchField>,
+    search: Retained<SearchField>,
     empty: Retained<NSTextField>,
     hint: Retained<NSTextField>,
     /// There until the user does something else. No timer: some need longer to read it.
@@ -736,6 +735,9 @@ define_class!(
         #[unsafe(method(openMenu:))]
         fn open_menu(&self, gear: &IconButton) { self.show_menu(gear, &app().gear_menu()) }
 
+        #[unsafe(method(openDays:))]
+        fn open_days(&self, calendar: &IconButton) { self.show_menu(calendar, &self.date_menu()) }
+
         #[unsafe(method(pasteClip:))]
         fn paste_clip(&self, _: Option<&AnyObject>) { self.choose(|ids| app().use_clips(ids, false, true)) }
 
@@ -852,11 +854,12 @@ impl Panel {
         // Never shown: VoiceOver says it when the panel opens.
         window.setTitle(ns_string!("Copylatch"));
         let soft = views::soft_text();
+        let sizes = Sizes::chosen();
         let this = Self::alloc(mtm).set_ivars(Ivars {
-            sizes: Sizes::chosen(),
+            sizes,
             window,
             table: HoverTable::new(mtm),
-            search: NSSearchField::new(mtm),
+            search: SearchField::new(mtm, &sizes),
             empty: views::label(mtm, "", 13.0, &soft),
             hint: views::label(mtm, "", 11.0, &soft),
             notice: RefCell::default(),
@@ -917,24 +920,30 @@ impl Panel {
             .map(|e| if matches!(e, Entry::Header(_)) { v.sizes.header } else { v.sizes.row })
             .sum();
         let list = content.clamp(MIN_LIST, MAX_LIST);
-        let size = NSSize::new(WIDTH, TOP + list + FOOTER + MARGIN);
+        let size = NSSize::new(WIDTH, Sizes::LIST + list + FOOTER + MARGIN);
         v.usual_size.set(size);
         // Before its contents, or they would take the change for a resize.
         v.window.setContentSize(size);
         let page = glass(mtm, &v.window, size);
 
-        v.search.setFrame(rect(MARGIN + 2.0, size.height - 38.0, WIDTH - 2.0 * MARGIN - 4.0, 28.0));
+        let from_top = |top: f64, height: f64| size.height - top - height;
+        let bottom = from_top(Sizes::SEARCH, Sizes::SEARCH_HEIGHT);
+        v.search.setFrame(rect(MARGIN, bottom, WIDTH - 2.0 * MARGIN, Sizes::SEARCH_HEIGHT));
         v.search.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin);
         v.search.setPlaceholderString(Some(&NSString::from_str(tr().search)));
         v.search.setFocusRingType(NSFocusRingType::None);
         v.search.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         // SAFETY: the delegate is this object, which outlives its views.
         unsafe { v.search.setDelegate(Some(ProtocolObject::from_ref(self))) };
-        v.search.setSearchMenuTemplate(Some(&self.date_menu()));
         page.addSubview(&v.search);
+        let calendar = views::icon_button(mtm, "calendar", tr().search_by_day, self, sel!(openDays:));
+        calendar.set_quiet();
+        calendar.setFrame(rect(WIDTH - Sizes::CALENDAR, bottom + 3.0, 26.0, 22.0));
+        calendar.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMinYMargin);
+        page.addSubview(&calendar);
 
         let names = [tr().all, tr().text, tr().images, tr().links, tr().files];
-        // Together in a view of their own, which stays in the middle of the panel.
+        // Together in a view of their own, which begins where the list does.
         let group = NSView::new(mtm);
         let mut wide = 0.0;
         for (i, name) in names.iter().enumerate() {
@@ -960,7 +969,7 @@ impl Panel {
             if i > 0 {
                 wide += GAP;
             }
-            b.setFrame(rect(wide, 0.0, w, 22.0));
+            b.setFrame(rect(wide, 0.0, w, Sizes::FILTER_HEIGHT));
             wide += w;
             group.addSubview(&b);
             v.chips.borrow_mut().push(b);
@@ -971,8 +980,9 @@ impl Panel {
         group.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioGroupRole }));
         group.setAccessibilityLabel(Some(&NSString::from_str(tr().filter)));
 
-        group.setFrame(rect((WIDTH - wide) / 2.0, size.height - 69.0, wide, 22.0));
-        group.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin | Follow::ViewMinYMargin);
+        let height = Sizes::FILTER_HEIGHT;
+        group.setFrame(rect(MARGIN, from_top(Sizes::FILTERS, height), wide, height));
+        group.setAutoresizingMask(Follow::ViewMaxXMargin | Follow::ViewMinYMargin);
         page.addSubview(&group);
 
         let area = rect(MARGIN, FOOTER + MARGIN, WIDTH - 2.0 * MARGIN, list);
@@ -1052,15 +1062,15 @@ impl Panel {
         let _ = v.notice_button.set(button);
         let gear = views::icon_button(mtm, "gearshape", tr().settings_and_more, self, sel!(openMenu:));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
-        for b in [&gear, &pause] {
+        for b in [&gear, &pause, &calendar] {
             // As every menu does, theirs open when the button goes down. Then one can
             // keep it down, reach an item and let it go there.
             b.sendActionOn(NSEventMask::LeftMouseDown);
             says_it_has_a_menu(b, true);
         }
         let reset = views::icon_button(mtm, "arrow.counterclockwise", tr().reset_panel, self, sel!(resetPanel:));
-        for (b, from_right) in [(&gear, 34.0), (&pause, 62.0), (&reset, 90.0)] {
-            b.setFrame(rect(WIDTH - from_right, 6.0, 26.0, 26.0));
+        for (b, further) in [(&gear, 0.0), (&pause, 28.0), (&reset, 56.0)] {
+            b.setFrame(rect(WIDTH - Sizes::GEAR - further, 6.0, 26.0, 26.0));
             b.setAutoresizingMask(Follow::ViewMinXMargin);
             page.addSubview(b);
         }
@@ -1078,10 +1088,10 @@ impl Panel {
         });
         let undo = self.show_notice(t.did_delete, Some((t.undo, sel!(undoLast:))));
         self.end_notice();
-        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * (MARGIN + 2.0), f64::max).ceil();
+        let least = footer.into_iter().chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.header + 2.0 * v.sizes.row;
-        v.window.setMinSize(NSSize::new(least, TOP + shortest + FOOTER + MARGIN));
+        v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
         self.update_footer();
         self.update_empty();
         self.arrange();
@@ -1433,7 +1443,7 @@ impl Panel {
                 let l = views::label(mtm, s.title(), 11.0 * scale, &NSColor::secondaryLabelColor());
                 // Short enough to never need all the width. Labels keep two points free on
                 // each side.
-                l.setFrame(rect(views::LEFT - 2.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
+                l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, width.min(WIDTH) - 20.0, v.sizes.detail));
                 cell.addSubview(&l);
                 Some(Retained::into_super(cell))
             }
@@ -2474,8 +2484,8 @@ impl Panel {
         menu
     }
 
-    /// The menu of the magnifying glass, with the days to choose from.
-    fn date_menu(&self) -> Retained<NSMenu> {
+    /// The menu of the calendar, with the days to choose from.
+    pub fn date_menu(&self) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(tr().copied), mtm));
@@ -2511,11 +2521,12 @@ impl Panel {
         };
         let typed = format!("{} ", Query::redated(&search.stringValue().to_string(), &date));
         search.setStringValue(&NSString::from_str(&typed));
+        // Before the selection: it brings the keyboard back from a name being written.
+        self.search();
         if let Some(e) = search.currentEditor() {
             let until = if selected > 0 { &date } else { &typed };
             e.setSelectedRange(NSRange::new(until.encode_utf16().count() - selected, selected));
         }
-        self.search();
     }
 
     /// What can be done with the clip in a row.
@@ -2809,8 +2820,19 @@ impl Panel {
     /// The buttons in the footer, from the right.
     #[cfg(feature = "self-test")]
     pub fn footer_buttons(&self) -> Vec<Retained<IconButton>> {
+        self.icon_buttons().filter(|b| b.action() != Some(sel!(openDays:))).collect()
+    }
+
+    /// The one at the end of the search.
+    #[cfg(feature = "self-test")]
+    pub fn calendar(&self) -> Option<Retained<IconButton>> {
+        self.icon_buttons().find(|b| b.action() == Some(sel!(openDays:)))
+    }
+
+    #[cfg(feature = "self-test")]
+    fn icon_buttons(&self) -> impl Iterator<Item = Retained<IconButton>> {
         let page = self.ivars().window.contentView().expect("contents");
-        page.subviews().iter().filter_map(|v| v.downcast::<IconButton>().ok()).collect()
+        page.subviews().to_vec().into_iter().filter_map(|v| v.downcast::<IconButton>().ok())
     }
 
     /// The field with the name being written.
