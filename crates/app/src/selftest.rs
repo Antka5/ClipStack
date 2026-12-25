@@ -7,14 +7,16 @@
 //! `--self-test --memory` measures memory with a thousand clips.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
+//! `--self-test --listing DIR` takes the pictures for the directories of apps, with the
+//! real menu bar: only on a Mac nobody uses.
 //! `--self-test --keys` presses real keys: the global shortcut, also held down,
 //! Return and the resulting Command-V. They go to a window of its own, and only while that
 //! window is in front. Needs the Accessibility permission.
 //! `--self-test --share-menu` opens the real share menu a few times, chooses
 //! nothing, and measures what it leaves in memory.
 //!
-//! Windows stay behind the desktop picture, except with `--keys`, `--share-menu`
-//! and `--demo`.
+//! Windows stay behind the desktop picture, except with `--keys`, `--share-menu`,
+//! `--demo` and `--listing`.
 //! Add `--visible` to see them.
 
 use crate::alone;
@@ -277,7 +279,7 @@ pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys, share) = (has("--memory"), has("--keys"), has("--share-menu"));
-    HIDDEN.with(|h| h.set(!keys && !share && !has("--demo") && !has("--visible")));
+    HIDDEN.with(|h| h.set(!keys && !share && !has("--demo") && !has("--listing") && !has("--visible")));
     let ns = NSApplication::sharedApplication(mtm);
     if has("--target") {
         return target(mtm);
@@ -314,6 +316,8 @@ pub fn run(mtm: MainThreadMarker) {
         measure_large(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
+    } else if has("--listing") {
+        crate::demo::listing(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
         real_keys(mtm, &board);
     } else if share {

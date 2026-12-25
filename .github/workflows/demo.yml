@@ -26,6 +26,12 @@ jobs:
           "$RUNNER_TEMP/retina-screen" target/release/copylatch --self-test --visible -AppleAccentColor 4 \
             --only screenshots pictures
           cp docs/images/demo.gif pictures
+      # The panel under its icon in the real menu bar, for the directories of apps.
+      - run: |
+          sips -s format png assets/demo-wallpaper.svg --out "$RUNNER_TEMP/wallpaper.png"
+          clang -fobjc-arc -framework AppKit scripts/set-wallpaper.m -o "$RUNNER_TEMP/set-wallpaper"
+          "$RUNNER_TEMP/retina-screen" sh -c '"$RUNNER_TEMP/set-wallpaper" "$RUNNER_TEMP/wallpaper.png" && sleep 3 &&
+            target/release/copylatch --self-test --listing -AppleAccentColor 4 pictures'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
