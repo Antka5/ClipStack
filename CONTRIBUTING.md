@@ -29,7 +29,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/app/src/strings/` | The texts, one file per language, and the choice of language |
 | `crates/app/src/images.rs` | Thumbnails and PNG conversion with ImageIO |
 | `crates/app/src/reader.rs` | Reads the text in images, in a process of its own |
-| `crates/app/src/selftest.rs` | Tests that drive the real app |
+| `crates/app/src/selftest/` | Tests that drive the real app. `mod.rs` starts them and has the list of the steps, `helpers.rs` what more than one file uses, and each of the others is about one subject |
 
 [docs/design.md](docs/design.md) explains why it is built this way.
 
@@ -59,7 +59,7 @@ target/release/copylatch --self-test --share-menu  # the real share menu, choose
 The self-tests use a private pasteboard and a temporary history, so they never touch your own. Built without `--features self-test`, the app refuses `--self-test` instead of opening on your history. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
-- `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.
+- `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest/mod.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.
 - `--memory --large` only measures large copies from another app.
 - `--memory --import` only measures an import from Maccy.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
@@ -69,7 +69,7 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 
 Two more things need a screen of their own, so they have a workflow each. Start them from the Actions tab, or by pushing a branch:
 
-- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. Run it when the panel changes, look at what it made and put it in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
+- **Pictures for the README**, `demo/anything`: films the animation of the README again with `./scripts/make-demo.sh` and takes the pictures of the panel, light and dark. The three `listing-` pictures, with the panel under its icon in the real menu bar, are for the directories of apps. Run it when the panel changes, look at what it made and put the ones of the README in `docs/images`. On your own Mac the script covers part of the screen for about ten seconds.
 - **Compare memory**, `compare/anything`: measures Copylatch and Maccy side by side with `scripts/compare-memory.swift`, for [docs/comparison.md](docs/comparison.md). It takes about half an hour.
 
 ## Languages

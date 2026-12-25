@@ -257,7 +257,9 @@ pub const STRINGS: Strings = Strings {
     maccy_refused: "macOS liet Copylatch de geschiedenis van Maccy niet lezen",
     maccy_refused_detail: "Stop Copylatch, open het opnieuw en probeer het nog eens.",
     maccy_unknown: "Deze versie van Maccy wordt niet ondersteund",
+    maccy_unknown_detail: "Werk Maccy of Copylatch bij en probeer het opnieuw.",
     import_stopped: "Het importeren is voortijdig gestopt",
+    import_again: "Je kunt opnieuw importeren: wat er al is, wordt niet dubbel toegevoegd.",
     disk_full: "Er is niet genoeg ruimte op de schijf.",
 
     ignored_apps: "Bewaar nooit uit",
@@ -291,6 +293,7 @@ pub const STRINGS: Strings = Strings {
     skip: "Sla deze versie over",
     download_page: "Open downloadpagina",
     installing: "Bezig met downloaden en installeren. Copylatch start vanzelf opnieuw.",
+    restart_waits: "Copylatch start opnieuw zodra je de tekst sluit waaraan je schrijft.",
     up_to_date: "Copylatch is up-to-date",
     latest_version: |version| format!("Versie {version} is de nieuwste."),
     close: "Sluit",
@@ -315,8 +318,10 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved: "De instellingen zijn niet bewaard",
     settings_not_saved_detail: "Ze werken tot je Copylatch stopt. Copylatch blijft proberen ze te bewaren. Controleer of de schijf niet vol is.",
     not_cleared: "Niet de hele geschiedenis is gewist",
+    not_cleared_detail: "Sommige onderdelen staan nog op de schijf. Controleer of die niet vol is en probeer het opnieuw.",
     copy_refused: "macOS heeft deze kopie niet geaccepteerd",
     text_not_saved: "De tekst is niet bewaard",
+    change_not_saved: "De wijziging is niet bewaard",
     history_damaged: "De geschiedenis was beschadigd",
     history_recovered: |clips| format!("Copylatch heeft alles hersteld: {clips}."),
     history_partly: |clips, day| {

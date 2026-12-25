@@ -257,7 +257,9 @@ pub const STRINGS: Strings = Strings {
     maccy_refused: "macOS non ha permesso a Copylatch di leggere la cronologia di Maccy",
     maccy_refused_detail: "Esci da Copylatch, riaprila e riprova.",
     maccy_unknown: "Questa versione di Maccy non è supportata",
+    maccy_unknown_detail: "Aggiorna Maccy o Copylatch, poi riprova.",
     import_stopped: "L’importazione si è fermata prima della fine",
+    import_again: "Puoi importare di nuovo: quello che c’è già non viene aggiunto due volte.",
     disk_full: "Non c’è abbastanza spazio sul disco.",
 
     ignored_apps: "Non salvare da",
@@ -291,6 +293,7 @@ pub const STRINGS: Strings = Strings {
     skip: "Salta questa versione",
     download_page: "Apri la pagina di download",
     installing: "Download e installazione in corso. Copylatch si riavvierà da sola.",
+    restart_waits: "Copylatch si riavvierà quando chiudi il testo che stai scrivendo.",
     up_to_date: "Copylatch è aggiornata",
     latest_version: |version| format!("La versione {version} è la più recente."),
     close: "Chiudi",
@@ -317,8 +320,10 @@ pub const STRINGS: Strings = Strings {
     settings_not_saved: "Le impostazioni non sono state salvate",
     settings_not_saved_detail: "Valgono finché non esci da Copylatch, che continuerà a provare a salvarle. Controlla che il disco non sia pieno.",
     not_cleared: "Non tutta la cronologia è stata cancellata",
+    not_cleared_detail: "Alcuni elementi sono ancora sul disco. Controlla che non sia pieno, poi riprova.",
     copy_refused: "macOS non ha accettato questa copia",
     text_not_saved: "Il testo non è stato salvato",
+    change_not_saved: "La modifica non è stata salvata",
     history_damaged: "La cronologia era danneggiata",
     history_recovered: |clips| format!("Copylatch ha recuperato tutto: {clips}."),
     history_partly: |clips, day| {

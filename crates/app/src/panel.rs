@@ -1,7 +1,7 @@
 //! The history panel: search field, filters and list. Built when it opens and
 //! thrown away when it closes, so it costs no memory while hidden.
 
-use crate::app::app;
+use crate::app::{app, several_clips};
 use crate::maccy;
 use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Preview, Subject};
@@ -555,6 +555,9 @@ pub struct Ivars {
     import: OnceCell<Retained<FilterButton>>,
     hint: Retained<NSTextField>,
     about: Cell<About>,
+    /// The last clip that was selected alone, until the list changes. Its traits are in the
+    /// history, which is asked once.
+    traits: Cell<Option<(i64, Traits)>>,
     /// There until the user does something else. No timer: some need longer to read it.
     notice: RefCell<Option<Notice>>,
     /// Something that could not be done, over the notice for a few seconds.
@@ -689,7 +692,7 @@ define_class!(
         ) -> bool {
             let landing = self.landing(row, how);
             if let Some((id, _, to)) = landing {
-                self.at_once(true, |p| p.move_pinned(id, to));
+                self.at_once(true, |p| _ = p.move_pinned(id, to));
             }
             landing.is_some()
         }
@@ -973,19 +976,31 @@ fn is_about_search(news: &NSNotification) -> bool {
     news.object().is_some_and(|o| o.downcast::<NSSearchField>().is_ok())
 }
 
+/// What there is to know of a clip to say what its keys do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Traits {
+    pinned: bool,
+    /// Pasted as plain text it would be different.
+    formatted: bool,
+    /// A pin would write it on the disk: the preview offers that in words.
+    hidden: bool,
+}
+
 /// What the keys are about now, and so which ones are worth knowing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum About {
     /// There are no clips, and nothing to teach.
     Nothing,
+    /// The same, and the middle of the list says that copies are not saved.
+    Paused,
     /// There are none, but Maccy has some.
     Import,
     /// None is selected yet.
     List,
     /// The title that hides the pinned clips.
     Title,
-    /// One, and whether it is pinned.
-    Clip(bool),
+    /// One.
+    Clip(Traits),
     /// Several that go together.
     Together,
     /// Several that do not, and whether all of them are pinned.
@@ -995,31 +1010,37 @@ enum About {
 }
 
 impl About {
-    const ALL: [About; 10] = [
-        About::Nothing,
+    const ALL: [About; 11] = [
         About::Import,
         About::List,
         About::Title,
-        About::Clip(false),
-        About::Clip(true),
+        About::Clip(Traits { pinned: false, formatted: false, hidden: false }),
+        About::Clip(Traits { pinned: false, formatted: true, hidden: false }),
+        About::Clip(Traits { pinned: true, formatted: false, hidden: false }),
+        About::Clip(Traits { pinned: true, formatted: true, hidden: false }),
         About::Together,
         About::Apart(false),
         About::Apart(true),
         About::Name,
     ];
 
-    /// The most useful keys and what they do.
+    /// The most useful keys that do something now, and what they do.
     fn keys(self) -> String {
         let t = tr();
         let choose = ("↩", if app().pastes() { t.key_paste } else { t.key_copy });
         let (in_turn, delete) = (("⌥↩", t.key_one_by_one), ("⌘⌫", t.key_delete));
         let pin = |pinned| ("⌘P", if pinned { t.key_unpin } else { t.key_pin });
         let keys = match self {
-            About::Nothing => vec![],
+            About::Nothing | About::Paused => vec![],
             About::Import => vec![("↩", t.key_import)],
             About::List => vec![choose, ("↑↓", t.key_choose)],
             About::Title => vec![("↩", t.key_open), ("↑↓", t.key_choose)],
-            About::Clip(pinned) => vec![choose, ("⇧↩", t.key_plain), pin(pinned)],
+            About::Clip(clip) => {
+                let plain = clip.formatted.then_some(("⇧↩", t.key_plain));
+                let pin = (!clip.hidden).then(|| pin(clip.pinned));
+                let delete = (!clip.formatted).then_some(delete);
+                [Some(choose), plain, pin, delete].into_iter().flatten().collect()
+            }
             About::Together => vec![choose, in_turn, delete],
             About::Apart(pinned) => vec![in_turn, pin(pinned), delete],
             About::Name => vec![("↩", t.key_save), ("⎋", t.key_cancel)],
@@ -1046,6 +1067,13 @@ pub fn keys_of(action: Sel) -> &'static str {
         (sel!(deleteClip:), "⌘⌫"),
     ];
     all.iter().find(|(a, _)| *a == action).map_or("", |(_, keys)| keys)
+}
+
+/// Whoever goes on writing would otherwise replace what is there.
+fn put_caret_at_end(field: &NSTextField) {
+    if let Some(e) = views::writer(field) {
+        e.setSelectedRange(NSRange::new(e.string().length(), 0));
+    }
 }
 
 /// These clips, for a menu item or a button to carry.
@@ -1120,6 +1148,7 @@ impl Panel {
             import: OnceCell::new(),
             hint: views::label(mtm, "", 11.0, &soft),
             about: Cell::new(About::Nothing),
+            traits: Cell::default(),
             notice: RefCell::default(),
             brief: RefCell::default(),
             notice_button: OnceCell::new(),
@@ -1344,12 +1373,13 @@ impl Panel {
         let texts = [t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
         let (troubles, keys) = (Trouble::ALL.map(Trouble::text), About::ALL.map(About::keys));
         let texts = texts.into_iter().chain(troubles.iter().chain(&keys).map(String::as_str));
-        let footer = texts.chain([t.copy_refused]).map(|s| {
+        let footer = texts.chain([t.copy_refused, t.text_not_saved, t.change_not_saved]).map(|s| {
             v.hint.setStringValue(&NSString::from_str(s));
             // Margins included, which `intrinsicContentSize` leaves out.
             v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
         });
-        let undo = self.show_notice(t.did_delete, (t.undo, sel!(undoLast:)));
+        let notices = [t.did_delete, t.did_pin].map(|done| several_clips(done, 100));
+        let undo = notices.map(|n| self.show_notice(&n, (t.undo, sel!(undoLast:)))).into_iter().fold(0.0, f64::max);
         self.end_notice();
         let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
         // The shortest one can make by hand has a title and two clips.
@@ -1562,6 +1592,7 @@ impl Panel {
         let deleted = app().deleted();
         rows.retain(|r| !deleted.contains(&r.id));
         *v.words.borrow_mut() = query.terms;
+        v.traits.set(None);
         v.can_fold.set(typed.is_empty() && v.filter.get() == 0);
         v.entries.replace(sections(&rows, system::now(), v.can_fold.get() && app().folds_pinned()))
     }
@@ -1862,12 +1893,16 @@ impl Panel {
         self.ivars().entries.borrow().is_empty()
     }
 
-    /// The history is empty, and there is one to begin with.
-    fn offers_import(&self) -> bool {
+    /// The history is empty, and nothing is coming.
+    fn has_nothing(&self) -> bool {
         let v = self.ivars();
         let begins = self.is_empty() && v.readable.get() && v.filter.get() == 0;
-        let free = v.search.stringValue().is_empty() && !app().paused() && !app().imports().is_running();
-        begins && free && maccy::is_there()
+        begins && v.search.stringValue().is_empty() && !app().imports().is_running()
+    }
+
+    /// The history is empty, and there is one to begin with.
+    fn offers_import(&self) -> bool {
+        self.has_nothing() && !app().paused() && maccy::is_there()
     }
 
     /// Puts what is shown of the column in the middle of it.
@@ -1893,20 +1928,31 @@ impl Panel {
 
     /// Gives the width that a notice would like.
     pub fn update_footer(&self) -> f64 {
+        if let Some(b) = self.ivars().pause.get() {
+            let paused = app().paused();
+            let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
+            b.setImage(views::symbol(name, tip).as_deref());
+            b.setToolTip(Some(&NSString::from_str(tip)));
+            // To resume, a press is enough.
+            says_it_has_a_menu(b, !paused);
+            b.set_active(paused);
+        }
         self.write_footer(self.about())
     }
 
+    /// Only its text, which may change at every step of a key held down.
     fn write_footer(&self, about: About) -> f64 {
         let v = self.ivars();
         let text = app().paused_text();
-        let paused = text.is_some();
         let brief = v.brief.borrow().clone();
         let notice = brief.or_else(|| v.notice.borrow().as_ref().map(|n| n.text.clone()));
         // What is broken comes before what is only going on.
         let fault = || app().troubles().fault().map(Trouble::text);
         v.about.set(about);
         let name = || (about == About::Name).then(|| about.keys());
-        let said = notice.or_else(name).or_else(fault).or_else(|| app().still_to_paste()).or(text);
+        let said = notice.or_else(name).or_else(fault).or_else(|| app().still_to_paste());
+        // Once is enough.
+        let said = said.or(text.filter(|_| about != About::Paused));
         let keys = about.keys();
         let hint = said.as_deref().unwrap_or(&keys);
         v.hint.setStringValue(&NSString::from_str(hint));
@@ -1915,19 +1961,10 @@ impl Panel {
         // The keys are as gray as the others in the list. What happens stands out more.
         let color = if hint == keys { views::small_text() } else { views::soft_text() };
         v.hint.setTextColor(Some(&color));
-        let width = self.lay_notice();
-        if let Some(b) = v.pause.get() {
-            let (name, tip) = if paused { ("play.circle.fill", tr().resume) } else { ("pause.circle", tr().pause) };
-            b.setImage(views::symbol(name, tip).as_deref());
-            b.setToolTip(Some(&NSString::from_str(tip)));
-            // To resume, a press is enough.
-            says_it_has_a_menu(b, !paused);
-            b.set_active(paused);
-        }
-        width
+        self.lay_notice()
     }
 
-    /// With several clips it asks the history about each of them: once is enough.
+    /// It asks the history about each selected clip: once is enough.
     fn about(&self) -> About {
         if self.ivars().naming.borrow().is_some() {
             return About::Name;
@@ -1935,12 +1972,10 @@ impl Panel {
         match self.chosen()[..] {
             [] if self.would_unfold() => About::Title,
             [] if self.offers_import() => About::Import,
+            [] if self.has_nothing() && app().paused() => About::Paused,
             [] if self.first().is_none() => About::Nothing,
             [] => About::List,
-            [id] => {
-                let row = self.row_of(id).map(|r| r as usize);
-                About::Clip(row.is_some_and(|r| pinned(&self.ivars().entries.borrow()).contains(&r)))
-            }
+            [id] => About::Clip(self.traits(id)),
             ref several => {
                 let sum = app().sum(several);
                 match sum.together(MAX_BYTES as u64) {
@@ -1949,6 +1984,23 @@ impl Panel {
                 }
             }
         }
+    }
+
+    fn traits(&self, id: i64) -> Traits {
+        let known = &self.ivars().traits;
+        if let Some((_, traits)) = known.get().filter(|(of, _)| *of == id) {
+            return traits;
+        }
+        #[cfg(feature = "self-test")]
+        crate::selftest::TRAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clip = app().store().clip(id).ok().flatten();
+        let traits = Traits {
+            pinned: clip.as_ref().is_some_and(|c| c.pinned),
+            formatted: clip.as_ref().is_some_and(|c| app().has_format(c)),
+            hidden: clip.is_some_and(|c| c.hidden.is_some()),
+        };
+        known.set(Some((id, traits)));
+        traits
     }
 
     /// After a change of the list or of the selection, writes the keys that do something now.
@@ -1995,11 +2047,12 @@ impl Panel {
         }
     }
 
-    /// There is nothing left to undo. What was not done has nothing to do with it.
-    pub fn end_undo(&self) {
-        if self.ivars().notice.take().is_some() {
-            self.update_footer();
-        }
+    /// What can be undone is not the same any more, or there is nothing left. If the notice
+    /// is still there it says so. What was not done has nothing to do with it.
+    pub fn correct_notice(&self, text: Option<String>) {
+        let Some(notice) = self.ivars().notice.take() else { return };
+        self.ivars().notice.replace(text.map(|text| Notice { text, ..notice }));
+        self.update_footer();
     }
 
     pub fn end_notice(&self) {
@@ -2075,6 +2128,28 @@ impl Panel {
     fn row_of(&self, id: i64) -> Option<NSInteger> {
         let entries = self.ivars().entries.borrow();
         entries.iter().position(|e| matches!(e, Entry::Clip { id: i, .. } if *i == id)).map(|r| r as NSInteger)
+    }
+
+    /// Whether a clip is in the list now, on show or further down.
+    pub fn lists(&self, id: i64) -> bool {
+        self.row_of(id).is_some()
+    }
+
+    /// Writes how long the hidden clips on show still have. Nothing else changes, so nothing
+    /// that one is doing with the list is disturbed.
+    pub fn count_down(&self) {
+        let write = RcBlock::new(|view: NonNull<NSTableRowView>, _: NSInteger| {
+            // SAFETY: AppKit passes a valid view.
+            let cell = unsafe { view.as_ref() }.viewAtColumn(0);
+            if let Some(cell) = cell.and_then(|c| c.downcast::<ClipCell>().ok()) {
+                cell.count_down();
+            }
+        });
+        self.ivars().table.enumerateAvailableRowViewsUsingBlock(&write);
+        let preview = self.ivars().preview.borrow().clone();
+        if let Some(p) = preview {
+            p.count_down();
+        }
     }
 
     /// The selected clip, when it is the only one.
@@ -2393,7 +2468,7 @@ impl Panel {
     // MARK: Undo
 
     /// What is typed from here on comes after what was just done, or undone.
-    fn settle_text(&self) {
+    pub fn settle_text(&self) {
         let v = self.ivars();
         v.typed.replace(v.search.stringValue().to_string());
         if let Some(e) = views::writer(&v.search) {
@@ -2556,8 +2631,9 @@ impl Panel {
             let row = (self.row_of(id)? + by) as usize;
             Some((id, place(&self.ivars().entries.borrow(), id, row, true)?.1))
         });
-        if let Some((id, to)) = to {
-            self.move_pinned(id, to);
+        if let Some((id, to)) = to
+            && self.move_pinned(id, to)
+        {
             // Its place, which is what has changed.
             voice::say(|| {
                 let place = self.row_of(id).unwrap_or_default();
@@ -2566,12 +2642,13 @@ impl Panel {
         }
     }
 
-    fn move_pinned(&self, id: i64, to: i64) {
+    fn move_pinned(&self, id: i64, to: i64) -> bool {
         self.ignore_mouse();
-        app().move_pinned(id, to);
+        let done = app().move_pinned(id, to);
         if let Some(row) = self.row_of(id) {
             self.show_row(row);
         }
+        done
     }
 
     // MARK: Selection
@@ -2904,6 +2981,11 @@ impl Panel {
 
     /// Puts a field over the title of a clip in the list, to write its name.
     fn start_naming(&self, id: i64) {
+        self.name(id, None);
+    }
+
+    /// The same. `written` is a name that could not be saved, to go on with.
+    fn name(&self, id: i64, written: Option<String>) {
         let v = self.ivars();
         let clip = app().store().clip(id).ok().flatten();
         // A name is written on the disk, and a hidden clip is not to leave anything there.
@@ -2917,34 +2999,40 @@ impl Panel {
         let (frame, field) = views::name_field(self.mtm(), title, &v.sizes);
         // What the clip is called without a name, which is what an empty field gives.
         field.setPlaceholderString(Some(&NSString::from_str(&views::own_title(&clip))));
-        field.setStringValue(&NSString::from_str(&clip.name.unwrap_or_default()));
+        let again = written.is_some();
+        field.setStringValue(&NSString::from_str(&written.or(clip.name).unwrap_or_default()));
         field.setAccessibilityLabel(Some(&NSString::from_str(tr().rename)));
         // SAFETY: the delegate is this object, which outlives its views.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
         line.addSubview(&frame);
         v.naming.replace(Some(Naming { clip: id, field: field.clone(), frame }));
         self.write_in(&field);
+        if again {
+            put_caret_at_end(&field);
+        }
         self.show_keys();
     }
 
     /// Goes back to the list, with or without the name just written. False when
     /// nobody was writing one.
     pub fn stop_naming(&self, save: bool) -> bool {
+        self.leave_name(save).is_some()
+    }
+
+    /// The same. Gives the clip, and the name if the disk refused it.
+    fn leave_name(&self, save: bool) -> Option<(i64, Option<String>)> {
         let v = self.ivars();
-        let Some(Naming { clip, field, frame }) = v.naming.take() else { return false };
+        let Naming { clip, field, frame } = v.naming.take()?;
         // SAFETY: nobody has to hear about a field that goes away.
         unsafe { field.setDelegate(None) };
         if v.search.currentEditor().is_none() {
             self.write_in(&v.search);
             // It would select what was searched, and the next key would replace it.
-            if let Some(e) = views::writer(&v.search) {
-                e.setSelectedRange(NSRange::new(e.string().length(), 0));
-            }
+            put_caret_at_end(&v.search);
         }
         // Read only now: by leaving the field, a word still being composed is final.
-        if save {
-            app().rename(clip, &field.stringValue().to_string());
-        }
+        let name = field.stringValue().to_string();
+        let refused = (save && !app().rename(clip, &name)).then_some(name);
         frame.removeFromSuperview();
         self.ignore_mouse();
         self.reload();
@@ -2952,20 +3040,22 @@ impl Panel {
         if let Some(row) = self.selected().and_then(|id| self.row_of(id)) {
             self.ivars().table.scrollRowToVisible(row);
         }
-        true
+        Some((clip, refused))
     }
 
     /// Keeps the name, and says the clip with it, also if a search does not find it any more.
+    /// If the disk refuses it, it stays there to try again, or to copy it.
     pub fn finish_naming(&self) -> bool {
-        let named = self.ivars().naming.borrow().as_ref().map(|n| n.clip);
-        let done = self.stop_naming(true);
-        if let Some(id) = named {
-            voice::say(|| {
-                self.forget_results();
-                voice::describe(id).unwrap_or_else(|| self.results())
-            });
+        let Some((id, refused)) = self.leave_name(true) else { return false };
+        if refused.is_some() {
+            self.name(id, refused);
+            return true;
         }
-        done
+        voice::say(|| {
+            self.forget_results();
+            voice::describe(id).unwrap_or_else(|| self.results())
+        });
+        true
     }
 
     /// Handles a key while a name is being written. All that is not here goes to the
@@ -3150,7 +3240,7 @@ impl Panel {
             36 | 76 if self.would_unfold() => self.unfold(),
             36 | 76 if self.offers_import() => app().imports().start(true),
             124 if sideways && self.would_unfold() => self.unfold(),
-            123 if sideways && self.about() == About::Clip(true) => self.fold(),
+            123 if sideways && matches!(self.about(), About::Clip(clip) if clip.pinned) => self.fold(),
             36 | 76 if option => self.choose(None, |ids| app().use_in_turn(ids, shift, !command)),
             36 | 76 => self.choose(None, |ids| app().use_clips(ids, shift, !command)),
             53 => {
@@ -3219,7 +3309,10 @@ impl Panel {
             }
             return true;
         }
+        let hidden = || self.selected().is_some_and(|id| self.traits(id).hidden);
         match key {
+            // They would write it elsewhere.
+            "r" | "s" | "o" | "e" if hidden() => app().beep(),
             "p" => self.pin(None),
             "r" => self.act(None, |id| self.start_naming(id)),
             "s" => self.act(None, |id| {

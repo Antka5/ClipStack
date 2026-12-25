@@ -1,6 +1,6 @@
 # Che cosa fa Copylatch
 
-[English](features.md) · [Scorciatoie](../README.md#shortcuts), in inglese · [Privacy](../README.it.md#privacy)
+[English](features.md) · [Scorciatoie](#scorciatoie) · [Privacy](../README.it.md#privacy)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/panel-dark.png">
@@ -32,7 +32,7 @@
 - **Vieni da Maccy?** Porta con te la sua cronologia, dal pannello vuoto o da **Impostazioni → Cronologia**: date, elementi fissati, i loro nomi e immagini. Quello che Copylatch non salverebbe resta fuori, e Maccy conserva tutto.
 - **Elementi fissati** sempre in cima, nell'ordine che preferisci: trascinali più su o più giù. Con un clic sul loro titolo si nascondono.
 - **Limiti di tempo e spazio.** Scegli per quanti giorni tenere testo, immagini e file, ognuno per conto suo, e uno spazio massimo unico per tutti. Gli elementi fissati non scadono.
-- **Eliminato per sbaglio?** ⌫ elimina gli elementi selezionati senza chiedere, e ⌘Z li riporta indietro, un'eliminazione dopo l'altra, finché il pannello è aperto.
+- **Eliminato per sbaglio?** ⌫ elimina gli elementi selezionati senza chiedere, e ⌘Z li riporta indietro, un'eliminazione dopo l'altra, finché il pannello è aperto. Annulla anche quando fissi un elemento e lo perdi di vista.
 - **Pausa** solo per la prossima copia, per 15 minuti, per un'ora, fino a domani mattina o finché non riprendi tu. Tranne nell'ultimo caso, ricomincia a salvare da sola.
 - **Escludere un'app.** Fai clic destro su un elemento e scegli **Non salvare più da** con il nome della sua app. L'elenco è nelle impostazioni.
 
@@ -45,3 +45,36 @@
 - **VoiceOver.** Le frecce leggono ogni elemento, una ricerca dice quanti ce ne sono e ogni riga offre quello che ci puoi fare.
 - **Impostazioni da portare con te.** Le esporti in un file e le importi di nuovo, su questo Mac o su un altro.
 - **Aggiornamenti.** Una volta al giorno cerca una nuova versione e te la propone: la installi, la salti o decidi più tardi. Puoi anche cercarla a mano o disattivare la ricerca automatica.
+
+## Scorciatoie
+
+| Tasti | Che cosa fanno |
+| --- | --- |
+| ⇧⌘C | Apre o chiude Copylatch. Si cambia nelle impostazioni |
+| ⇧⌘C, C, C… | Come ⌘Tab: tieni premuti ⇧⌘, premi ancora C per tornare indietro di una copia alla volta e rilascia per scegliere. ⎋ chiude senza scegliere |
+| ↑ ↓ | Spostarsi |
+| ↩ | Copia, o incolla se lo hai attivato. Se non c'è nulla di selezionato, usa il primo elemento |
+| ⇧↩ | Lo stesso, come testo semplice |
+| ⌘-clic | Sceglie un elemento in più, o lo toglie |
+| ⇧-clic | Se ne hai già scelti, aggiunge tutti quelli fino a lì. Altrimenti fa come ⇧↩ |
+| ⇧↑ ⇧↓ | Sceglie un elemento in più sopra o sotto, o torna indietro |
+| ⌥↩ | Incolla uno alla volta gli elementi scelti: ogni ⌘V incolla il successivo. Anche con ⇧, come testo semplice |
+| ⌘C | Copia senza incollare |
+| ⌘1 … ⌘9 | Sceglie uno dei primi nove elementi |
+| ⇥ | Filtro successivo |
+| ⌘E | Modifica un testo o un link. Nella sua finestra ⌘↩ lo incolla e ⌘S lo salva |
+| ⌘N | Scrive un nuovo testo. Nella sua finestra ⌘↩ o ⌘S lo salva e lo fissa |
+| ⌘P | Fissa o non fissa più, anche più elementi |
+| ⌘R | Rinomina. ↩ conserva il nome, ⎋ no, e un nome vuoto fa tornare il titolo |
+| ⌥⌘↑ ⌥⌘↓ | Sposta su o giù un elemento fissato |
+| ← | Su un elemento fissato, nasconde quelli fissati sotto il loro titolo. Lì → o ↩ li mostra di nuovo |
+| ⌘S | Salva l'immagine |
+| ⌘O | Apre il link o la pagina di provenienza |
+| ⌫ o ⌘⌫ | Elimina gli elementi selezionati. Se nella ricerca c'è del testo, ⌫ cancella sempre quello, e così fa ⌘⌫ mentre scrivi |
+| ⌘Z | Annulla l'ultima eliminazione, anche più volte, finché il pannello è aperto |
+| ⌃↩ | Apre il menu dell'elemento, come il clic destro |
+| ⌘, | Impostazioni |
+
+In fondo al pannello ci sono i più utili in ogni momento, e il menu che si apre con il clic destro su un elemento mostra i tasti delle sue azioni.
+
+L'ingranaggio nel pannello apre un menu per scrivere un nuovo testo, cercare aggiornamenti, cambiare le impostazioni, uscire da Copylatch o smettere di incollare uno alla volta. Con un clic destro sull'icona nella barra dei menu fai le stesse cose, metti in pausa Copylatch o cancelli la cronologia.

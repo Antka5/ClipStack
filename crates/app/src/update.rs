@@ -4,7 +4,7 @@
 //! macOS, each in its own short process. The networking frameworks would stay in
 //! our memory for good, for something that happens once a day.
 
-use crate::app::{Leaving, add_answers, app, come_forward};
+use crate::app::{self, Leaving, add_answers, app, come_forward};
 use crate::strings::tr;
 use crate::system;
 use crate::update_window::UpdateWindow;
@@ -453,15 +453,11 @@ impl Updates {
         self.told.replace(format!("{title}\n{detail}"));
         let mtm: MainThreadMarker = app().main_thread();
         app().live().then(|| {
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str(title));
-            alert.setInformativeText(&NSString::from_str(detail));
             come_forward(mtm);
-            alert
+            app::alert(mtm, title, detail, None)
         })
     }
 
-    #[cfg(feature = "self-test")]
     pub fn window(&self) -> Option<Retained<UpdateWindow>> {
         self.window.borrow().clone()
     }

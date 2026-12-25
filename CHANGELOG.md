@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1
+
+- The bottom of the panel says what has just happened, what ⌘Z can still undo, and only the keys that do something.
+- When a pinned clip goes under the folded title, the panel says so, and ⌘Z brings it back.
+- When something cannot be saved, cleared or imported, Copylatch says so, and what to do.
+
+### Details
+
+- After a deletion the panel says how many clips it was.
+- A pin, a name or a new order that the disk refuses is no longer lost in silence.
+- The minutes left of a hidden key are right also while the panel stays open.
+- An update that waits for a text you are writing says so.
+
 ## 0.8.0
 
 - Coming from Maccy? Import its history, with dates, pinned clips, names and images.
