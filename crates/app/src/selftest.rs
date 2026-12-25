@@ -1246,7 +1246,7 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         felt(down_row(TODAY + 1, 0.5)) == 0 && felt(down_row(4, 0.4)) == 0 && felt(down_row(5, 0.4)) == 1
     });
     list().draggingExited(Some(ProtocolObject::from_ref(&*hand)));
-    check!("nor coming back over the list", felt(down_row(3, 0.8)) == 0 && felt(own) == 0);
+    check!("nor coming back over the list", felt(down_row(3, 0.8)) == 0 && felt(down_row(2, 0.4)) == 0);
     let before = app().taps();
     hand.release();
     check!("letting it go is not felt", app().taps() == before && is([4, 5, 2, 0, 3, 1]));
