@@ -181,10 +181,6 @@ impl Maccy {
 
         let Some((capture, kind)) = c.normalize() else { return Ok(Verdict::Unwanted) };
         let pinned = pin.is_some_and(|p| !p.is_empty());
-        // Whoever pinned something wants it, whatever it is.
-        if !pinned && is_secret(&capture, s) {
-            return Ok(Verdict::Private);
-        }
         let last_at = last.or(first).unwrap_or(now).min(now);
         let days = match kind {
             Kind::Image => s.image_days,
@@ -274,10 +270,6 @@ fn is_name(title: &str, c: &Capture, kind: Kind) -> bool {
         Kind::Text | Kind::Link => c.text().map(String::from).or_else(|| c.markup_text()).unwrap_or_default(),
     };
     !bare(&whole).starts_with(&bare(begins))
-}
-
-fn is_secret(_: &Capture, _: &Settings) -> bool {
-    false
 }
 
 impl Store {

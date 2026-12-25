@@ -270,7 +270,7 @@ fn a_file_that_is_something_else_is_refused_at_once() {
     m.db.execute_batch("ALTER TABLE ZHISTORYITEM RENAME COLUMN ZPIN TO ZPINNED").unwrap();
     assert_eq!(open(&m.file()), Some(Closed::Unknown));
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(open(&other), Some(Closed::Refused));
 }
 

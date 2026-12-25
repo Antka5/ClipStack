@@ -102,6 +102,8 @@ const MAX_READING_MB: f64 = 10.0;
 
 /// Three steps of 8 MB, and a picture being drawn small.
 const MAX_IMPORT_MB: f64 = 50.0;
+/// With nothing more in use: what malloc has not given back yet.
+const MAX_IMPORT_LEFT_MB: f64 = 5.0;
 
 /// The last process started to share something.
 pub static HELPER: AtomicU32 = AtomicU32::new(0);
@@ -11850,7 +11852,9 @@ fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         (said == [(tr().imported)(1000)], took)
     };
     app().close_panel();
-    // What macOS keeps for itself after the first pictures is there with any copy.
+    // What macOS keeps for itself after the first pictures and the first alert is not of this.
+    let outcome = maccy::Outcome { new: 1, left: Left::default(), end: End::Whole };
+    autoreleasepool(|_| drop(maccy::alert(mtm, &outcome)));
     for i in 0..5u32 {
         let mut png = painting(2560, 1440, i, NSBitmapImageFileType::PNG);
         png.extend(i.to_le_bytes());
@@ -11866,9 +11870,7 @@ fn measure_import(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     println!("     1000 clips, {megabytes} MB, in {took:.1} s, {:.0} ms at most at a time", longest.get());
     check!("a thousand clips are imported, twice", first && second);
     check!(format!("an import adds no more than {MAX_IMPORT_MB} MB"), most.get() - quiet < MAX_IMPORT_MB);
-    // The first one also leaves what macOS keeps for itself, once.
-    check!(format!("then the app is under {MAX_USED_MB} MB"), after_one < MAX_USED_MB && after < MAX_USED_MB);
-    check!(format!("the second leaves less than {MAX_LEFT_MB} MB"), after - after_one < MAX_LEFT_MB);
+    check!(format!("and leaves less than {MAX_IMPORT_LEFT_MB} MB"), after - quiet < MAX_IMPORT_LEFT_MB);
     check!(format!("nor does what is in use grow over {MAX_GROWTH_MB} MB"), growth < MAX_GROWTH_MB);
     MACCY.set(None);
 }
