@@ -6,6 +6,7 @@ A film of 53 seconds, in English and Italian. It is not a recording: a web page 
 - `parts.js`, `style.css`: the panel, the preview, the tags, the keys and the windows.
 - `film.js`: the seven scenes, and when things happen. A beat is half a second.
 - `music.py`: the music, and a sound for each `cue` of `film.js`.
+- `pictures.js`: the pictures of the web page, made with the same parts. `node pictures.mjs` draws them.
 - `assets.swift`: takes the icons of the apps and the symbols from macOS. Its pictures are already in `assets`.
 
 ## Make it again
