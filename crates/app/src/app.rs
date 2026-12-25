@@ -240,11 +240,13 @@ define_class!(
         #[unsafe(method(stopPasting:))]
         fn stop_pasting(&self, _: Option<&AnyObject>) { self.ivars().queue.stop() }
 
-        /// Nobody will be there to keep a promise, or to erase what was deleted.
+        /// Nobody will be there to keep a promise, to erase what was deleted, or to
+        /// finish an update.
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
+            self.ivars().updates.leave();
         }
 
         #[unsafe(method(reap:))]

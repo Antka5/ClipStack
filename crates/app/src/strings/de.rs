@@ -7,7 +7,8 @@ pub const STRINGS: Strings = Strings {
     byte: 'B',
     colon: ":",
 
-    search: "Suchen oder app:safari",
+    search: "Suchen, z. B. app:safari",
+    search_by_day: "Nach Tag suchen",
     dates: ["datum:heute", "datum:gestern", "datum:woche", "datum:monat"],
     all: "Alle",
     text: "Text",
@@ -251,7 +252,13 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "Was du kopiert hast, wurde bewegt, umbenannt oder gelöscht.",
     update_not_installed: "Das Update wurde nicht installiert",
     cannot_look: "Copylatch konnte nicht nach Updates suchen",
+    check_connection: "Prüfe deine Internetverbindung und versuche es erneut.",
     bad_answer: "Die Antwort von GitHub ist ungültig.",
     not_genuine: "Die geladene Datei ist kein echtes Copylatch-Update und wurde deshalb gelöscht.",
     cannot_replace: "macOS hat Copylatch nicht erlaubt, sich selbst zu ersetzen.",
+    old_version_kept: |folder| {
+        format!(
+            "Copylatch konnte nicht an seinen Platz zurückgelegt werden. Deine bisherige Version liegt in diesem Ordner:\n{folder}"
+        )
+    },
 };

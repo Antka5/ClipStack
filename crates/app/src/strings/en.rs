@@ -13,10 +13,11 @@ pub const STRINGS: Strings = Strings {
     colon: ":",
 
     // The panel. The five filters share one line. `app:` works in every language.
-    search: "Search, or app:safari",
-    // What the menu of the magnifying glass types for today, yesterday, the last 7 and
-    // the last 30 days. `query.rs` knows these words. "Another day" types today's date,
-    // to be changed.
+    search: "Search, or try app:safari",
+    // The name of the calendar at the end of the search, which opens a menu.
+    search_by_day: "Search by day",
+    // What that menu types for today, yesterday, the last 7 and the last 30 days.
+    // `query.rs` knows these words. "Another day" types today's date, to be changed.
     dates: ["date:today", "date:yesterday", "date:week", "date:month"],
     all: "All",
     text: "Text",
@@ -302,7 +303,11 @@ pub const STRINGS: Strings = Strings {
     nothing_to_share_detail: "What you copied was moved, renamed or deleted.",
     update_not_installed: "The update was not installed",
     cannot_look: "Copylatch could not look for updates",
+    check_connection: "Check your internet connection and try again.",
     bad_answer: "The answer from GitHub is not valid.",
     not_genuine: "The downloaded file is not a genuine Copylatch update, so it was thrown away.",
     cannot_replace: "macOS did not let Copylatch replace itself.",
+    old_version_kept: |folder| {
+        format!("Copylatch could not be put back in its place. The version you had is in this folder:\n{folder}")
+    },
 };

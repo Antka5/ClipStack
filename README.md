@@ -38,7 +38,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 
 - **Where it came from.** App, date, number of copies and, when the browser provides it, the website.
 - **Quick filters.** Text, images, links and files, or type `app:safari` and `type:image` in the search.
-- **Search by day.** The magnifying glass has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
+- **Search by day.** The calendar at the end of the search has a menu with today, yesterday, the last 7 and the last 30 days. You can also type a date, such as `date:24/12`, and add words to it.
 - **Search** that ignores case and accents, and marks the words it finds.
 - **Names.** Call a clip "IBAN" or "Office address" with ⌘R, and the list shows that in place of its first words. The search finds both, and what you paste stays the same.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
