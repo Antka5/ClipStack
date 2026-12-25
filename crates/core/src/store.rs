@@ -247,15 +247,23 @@ impl Store {
     /// is empty. If it is there already, that clip gets the pin and the name, and nothing
     /// else changes. All of it is done, or nothing is.
     pub fn insert_pinned(&mut self, c: &Capture, kind: Kind, name: &str, now: i64) -> Result<Inserted> {
-        let print = c.fingerprint(kind);
+        let written = c.text().unwrap_or_default();
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old: Option<i64> =
-            tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
+        let find = |print: &[u8]| -> Result<Option<i64>> {
+            tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [print], |r| r.get(0)).optional()
+        };
+        let [usual, other] = [c.fingerprint(kind), c.written_fingerprint()];
+        let twin = find(&usual)?;
+        let old = match twin {
+            Some(id) if plain_text(&tx, id)? == written.as_bytes() => Some(id),
+            _ => find(&other)?,
+        };
         let id = match old {
             Some(id) => id,
             None => {
-                let id = add(&tx, c, kind, None, &print, bytes, now)?;
+                let print = if twin.is_some() { &other } else { &usual };
+                let id = add(&tx, c, kind, None, print, bytes, now)?;
                 fill(&tx, id, c)?;
                 id
             }
@@ -800,6 +808,14 @@ fn call(db: &Connection, id: i64, name: &str) -> Result<()> {
     let name = Some(text::title(name)).filter(|n| !n.is_empty());
     let folded = name.as_deref().map(text::fold);
     db.execute("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1", params![id, name, folded]).map(drop)
+}
+
+/// All the plain text of a clip, as it was copied. Empty when there is none.
+fn plain_text(db: &Connection, id: i64) -> Result<Vec<u8>> {
+    let mut texts =
+        db.prepare_cached("SELECT data FROM reps WHERE clip = ?1 AND uti = 'public.utf8-plain-text' ORDER BY item")?;
+    let texts: Vec<Vec<u8>> = texts.query_map([id], |r| r.get(0))?.collect::<Result<_>>()?;
+    Ok(texts.join(&b'\n'))
 }
 
 /// Writes the contents of a clip.

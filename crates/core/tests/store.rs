@@ -1027,3 +1027,21 @@ fn a_written_text_is_pinned_once() {
     assert_eq!(s.clip(old).unwrap().unwrap().name.as_deref(), Some("Mio"));
     assert_eq!(ids(&s, ""), [first, new.id, old]);
 }
+
+#[test]
+fn a_written_text_is_not_the_code_of_a_format() {
+    let mut s = Store::in_memory().unwrap();
+    let code = "<b>uno</b>";
+    let html = add(&mut s, uti::HTML, code.as_bytes(), "Safari", 1);
+    let (c, k) = clip(uti::TEXT, code.as_bytes(), "Notes");
+    let new = s.insert_pinned(&c, k, "Mio", 2).unwrap();
+    assert!(new.new && new.id != html);
+    assert_eq!(s.text(new.id, 100).unwrap().as_deref(), Some(code));
+    let other = s.clip(html).unwrap().unwrap();
+    assert_eq!((other.pinned, other.name, s.is_formatted(html).unwrap()), (false, None, true));
+    // Found again, also once the other one has gone.
+    assert_eq!(s.insert_pinned(&c, k, "", 3).unwrap().id, new.id);
+    s.delete(html).unwrap();
+    assert_eq!(s.insert_pinned(&c, k, "", 4).unwrap().id, new.id);
+    assert_eq!(ids(&s, ""), [new.id]);
+}

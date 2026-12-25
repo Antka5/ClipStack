@@ -4321,6 +4321,13 @@ fn writing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     write(&e, " \n ");
     check!("nor are blanks", !ready(&e));
     key(&e, 0, "a", command);
+    write(&e, &" ".repeat(1000));
+    let blank = !ready(&e);
+    key(&e, 1, "s", command);
+    check!("however many", blank && !ready(&e) && e.window().isVisible() && clips().len() == 2);
+    write(&e, "🎂");
+    check!("a letter after them is enough", ready(&e));
+    key(&e, 0, "a", command);
     write(&e, "Buongiorno,");
     check!("words are", ready(&e));
     key(&e, 48, "\u{19}", shift);
@@ -4393,6 +4400,21 @@ fn writing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     });
     check!("and keeps its formatting", app().store().is_formatted(one.id).expect("an answer"));
 
+    // One that has the same letters only in its code.
+    copy(mtm, board, "Safari", &[&[(uti::HTML, b"<b>tre</b>")]]);
+    let html = clips().iter().find(|c| !c.pinned).expect("the copy").id;
+    let e = open();
+    key(&e, 48, "\t", none);
+    write(&e, "<b>tre</b>");
+    key(&e, 1, "s", command);
+    let all = clips();
+    let kept = all.iter().find(|c| c.title == "<b>tre</b>").expect("what was written");
+    check!("what was written is not taken for a clip with only a format", {
+        let text = app().store().text(kept.id, 100).expect("a text");
+        !e.window().isVisible() && kept.pinned && kept.id != html && text.as_deref() == Some("<b>tre</b>")
+    });
+    check!("which stays as it was", all.iter().any(|c| c.id == html && !c.pinned && c.title == "tre"));
+
     // One just deleted, which would go when the panel closes.
     app().open_panel(false);
     app().delete(&[one.id]);
@@ -4417,9 +4439,9 @@ fn writing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     write(&e, "e un testo");
     e.window().performClose(None);
     check!("nor one with a text", asks(&e));
-    QUIT.set(false);
-    app().settle_texts(crate::app::Leaving::Updating);
-    check!("which is not lost by leaving", asks(&e));
+    key(&e, 53, "\u{1b}", none);
+    let waits = !e.asks() && !app().settle_texts(crate::app::Leaving::Updating);
+    check!("which is not lost by leaving: it asks again", waits && asks(&e));
     key(&e, 53, "\u{1b}", none);
 
     // When the disk refuses it.

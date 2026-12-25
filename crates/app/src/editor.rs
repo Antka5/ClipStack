@@ -408,9 +408,10 @@ impl Editor {
     }
 
     fn is_blank(&self) -> bool {
-        // Blanks alone are not a clip. Nobody writes that many of them.
+        // Blanks alone are not a clip. A long text is not read any further than its first letter.
         let now = self.now();
-        now.length() < 1000 && now.to_string().trim().is_empty()
+        let blank = |i| char::from_u32(now.characterAtIndex(i).into()).is_some_and(char::is_whitespace);
+        (0..now.length()).all(blank)
     }
 
     fn update_buttons(&self) {
