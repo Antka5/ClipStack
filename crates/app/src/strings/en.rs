@@ -33,6 +33,8 @@ pub const STRINGS: Strings = Strings {
     older: "Older",
     no_results: "No results",
     nothing_yet: "Copy something to get started",
+    // Under it, with the real keys in place of ⇧⌘C. One line.
+    then_press: |shortcut| format!("Then press {shortcut} to find it here"),
     // At the bottom of the panel, next to their keys: ↩ copy ⇧↩ plain text ⌘P pin.
     key_copy: "copy",
     key_paste: "paste",

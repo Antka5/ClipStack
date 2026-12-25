@@ -22,6 +22,7 @@ pub const STRINGS: Strings = Strings {
     older: "それ以前",
     no_results: "見つかりません",
     nothing_yet: "何かをコピーすると、ここに表示されます",
+    then_press: |shortcut| format!("{shortcut}を押すと、いつでもここを開けます"),
     key_copy: "コピー",
     key_paste: "ペースト",
     key_plain: "書式なし",

@@ -30,12 +30,12 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep, NSCellImagePosition, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard,
-    NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow,
-    NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSRunningApplication, NSSavePanel, NSScreen, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
-    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
+    NSObjectProtocol, NSRect, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
@@ -119,6 +119,8 @@ pub struct Ivars {
     copied: Cell<bool>,
     hotkey: RefCell<Option<RegisteredHotkey>>,
     panel: RefCell<Option<Retained<Panel>>>,
+    /// How many times the panel of the first launch has looked for the icon, while it waits.
+    welcoming: Cell<Option<u32>>,
     /// Closed, but possibly still on the call stack: freed on the next turn.
     closing: RefCell<Option<Retained<Panel>>>,
     closing_prefs: RefCell<Option<Retained<Prefs>>>,
@@ -249,6 +251,20 @@ define_class!(
             if menu { self.show_menu() } else { self.toggle_panel(true) }
         }
 
+        /// macOS gives the icon its place a moment after the app has begun.
+        #[unsafe(method(welcomeUnderIcon:))]
+        fn welcome_under_icon(&self, _: Option<&AnyObject>) {
+            let Some(tries) = self.ivars().welcoming.get() else { return };
+            let on_top = |icon: NSRect| {
+                NSScreen::screens(self.mtm()).iter().any(|s| is_on_top(icon, s.frame()))
+            };
+            // Where the menu bar has no room for the icon, the panel opens all the same.
+            if tries < 20 && self.icon_frame().is_some_and(|icon| !on_top(icon)) {
+                return self.welcome_after(tries + 1, 0.1);
+            }
+            self.open_panel(true);
+        }
+
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
 
@@ -367,6 +383,13 @@ extern "C" fn pictures_ready(_: *mut c_void) {
     app().store_prepared();
 }
 
+/// Whether the icon is in the menu bar of this screen. Before that, macOS keeps it at the
+/// bottom.
+fn is_on_top(icon: NSRect, screen: NSRect) -> bool {
+    let (icon, middle) = (icon.mid(), screen.mid().y);
+    (screen.origin.x..=screen.max().x).contains(&icon.x) && (middle..=screen.max().y).contains(&icon.y)
+}
+
 /// How long a pause can be, in the order of the menus: its name, and when it ends.
 fn pauses(now: i64) -> [(&'static str, i64); 5] {
     [
@@ -426,18 +449,15 @@ pub fn run(mtm: MainThreadMarker) {
     login::keep_up();
     // At login somebody may already be working: then it waits for them to come here.
     let by_hand = !login::just_now();
-    if opens_settings(by_hand, first_run, app.shortcut_refused()) {
+    if by_hand && app.shortcut_refused() {
         app.open_settings();
+    } else if by_hand && first_run {
+        app.welcome();
     }
     if by_hand {
         app.explain_damage();
     }
     ns.run();
-}
-
-/// Whether the settings open by themselves with Copylatch.
-fn opens_settings(by_hand: bool, first_run: bool, refused: bool) -> bool {
-    by_hand && (first_run || refused)
 }
 
 impl App {
@@ -472,6 +492,7 @@ impl App {
             copied: Cell::new(false),
             hotkey: RefCell::default(),
             panel: RefCell::default(),
+            welcoming: Cell::default(),
             closing: RefCell::default(),
             closing_prefs: RefCell::default(),
             editors: RefCell::default(),
@@ -842,7 +863,15 @@ impl App {
         if self.ivars().panel.borrow().is_some() { self.close_panel() } else { self.open_panel(from_icon) }
     }
 
+    /// Where the icon is on the screen, once it is in the menu bar.
+    fn icon_frame(&self) -> Option<NSRect> {
+        let status = self.ivars().status.borrow();
+        status.as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window()).map(|w| w.frame())
+    }
+
     pub fn open_panel(&self, from_icon: bool) {
+        // Whoever has seen it does not need the welcome any more.
+        self.ivars().welcoming.set(None);
         if self.ivars().panel.borrow().is_some() {
             return;
         }
@@ -858,11 +887,21 @@ impl App {
         self.look_at_permission();
         let front = self.ivars().front.borrow().clone();
         self.check_pasteboard(front);
-        let icon = self.ivars().status.borrow().as_ref().and_then(|s| s.button(self.mtm())).and_then(|b| b.window());
-        let panel = Panel::new(self.mtm(), icon.map(|w| w.frame()), from_icon);
+        let panel = Panel::new(self.mtm(), self.icon_frame(), from_icon);
         *self.ivars().panel.borrow_mut() = Some(panel.clone());
         panel.show();
         self.say_too_large(&panel);
+    }
+
+    /// The first time ever, the panel shows where Copylatch lives and what to do.
+    pub fn welcome(&self) {
+        self.welcome_after(0, 0.0);
+    }
+
+    fn welcome_after(&self, tries: u32, seconds: f64) {
+        self.ivars().welcoming.set(Some(tries));
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe { self.performSelector_withObject_afterDelay(sel!(welcomeUnderIcon:), None, seconds) };
     }
 
     pub fn close_panel(&self) {
@@ -1832,6 +1871,7 @@ impl App {
         self.ivars().seen.set(self.ivars().board.changeCount());
         self.draw_icon();
         self.with_panel(Panel::update_footer);
+        self.with_panel(Panel::update_empty);
     }
 
     pub fn resume_if_due(&self) {
@@ -2226,15 +2266,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_window_opens_at_login() {
-        let all = [(false, false), (false, true), (true, false), (true, true)];
-        assert!(!all.iter().any(|(first, refused)| opens_settings(false, *first, *refused)));
-        assert!(all.iter().all(|(first, refused)| opens_settings(true, *first, *refused) == (*first || *refused)));
-    }
-
-    #[test]
     fn the_limits_do_not_wait_for_a_clock_moved_back() {
         assert!(!purge_due(0) && !purge_due(PURGE_EVERY_MS));
         assert!(purge_due(PURGE_EVERY_MS + 1) && purge_due(-1));
+    }
+
+    #[test]
+    fn the_icon_is_in_the_menu_bar_of_one_of_the_screens() {
+        let icon = |x, y| views::rect(x, y, 30.0, 24.0);
+        let (main, left) = (views::rect(0.0, 0.0, 1470.0, 956.0), views::rect(-1920.0, -200.0, 1920.0, 1080.0));
+        assert!(is_on_top(icon(1200.0, 932.0), main) && !is_on_top(icon(1200.0, 932.0), left));
+        assert!(is_on_top(icon(-400.0, 856.0), left) && !is_on_top(icon(-400.0, 856.0), main));
+        // Not there yet, or left out.
+        assert!([icon(0.0, 0.0), icon(0.0, -24.0), icon(1200.0, 980.0)].iter().all(|i| !is_on_top(*i, main)));
     }
 }

@@ -22,6 +22,7 @@ pub const STRINGS: Strings = Strings {
     older: "更早",
     no_results: "无结果",
     nothing_yet: "拷贝一些内容即可开始",
+    then_press: |shortcut| format!("然后按 {shortcut} 即可在这里找到"),
     key_copy: "拷贝",
     key_paste: "粘贴",
     key_plain: "纯文本",

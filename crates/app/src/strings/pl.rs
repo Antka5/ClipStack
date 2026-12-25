@@ -31,6 +31,7 @@ pub const STRINGS: Strings = Strings {
     older: "Starsze",
     no_results: "Brak wyników",
     nothing_yet: "Skopiuj coś, aby zacząć",
+    then_press: |shortcut| format!("Potem naciśnij {shortcut}, aby to tu znaleźć"),
     key_copy: "kopiuj",
     key_paste: "wklej",
     key_plain: "bez formatowania",
