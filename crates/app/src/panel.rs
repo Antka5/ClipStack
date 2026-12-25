@@ -2997,6 +2997,7 @@ impl Panel {
             }),
             "o" => self.act(|id| app().open_source(id)),
             "e" => self.act(|id| app().edit(id)),
+            "n" => app().new_text(),
             "," => app().open_settings(),
             // Copies the clip, unless part of the search text is selected.
             "c" if editor.is_none_or(|e| e.selectedRange().length == 0) => {
@@ -3553,7 +3554,7 @@ impl Panel {
 
 /// Where the text of a field is being written, if it is.
 fn editor(field: &NSTextField) -> Option<Retained<NSTextView>> {
-    field.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok())
+    views::writer(field)
 }
 
 /// What a key is called in shortcuts.

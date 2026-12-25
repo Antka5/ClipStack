@@ -43,6 +43,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Names.** Call a clip "IBAN" or "Office address" with ⌘R, and the list shows that in place of its first words. The search finds both, and what you paste stays the same.
 - **Images** grow when you point at them, and can be dragged into other apps or saved as files.
 - **Fix it first.** ⌘E opens a text or a link in a small window. Correct it, then paste it or save it in place of the old one.
+- **Your own texts.** ⌘N writes a new one, such as a reply you send often. Give it a name if you like: it stays with the pinned clips, ready to paste.
 - **Text in images.** The search finds a screenshot by the text in it, and you can copy that text. macOS reads it on your Mac, and you can turn this off.
 - **Several clips at once.** Choose them with ⌘-click, ⇧-click or ⇧↑ ⇧↓, then click one of them to paste them together, in the order you chose them. Texts and links go one under the other, images and files as files copied together in Finder. The two sorts do not mix.
 - **Or one by one.** Choose them and press ⌥↩: each ⌘V pastes the next one, so you can fill in a form without going back to the panel. Here texts, images and files do mix. A number next to the menu bar icon says how many are left.
@@ -100,6 +101,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌘1 … ⌘9 | Choose one of the first nine clips |
 | ⇥ | Next filter |
 | ⌘E | Edit a text or a link. In its window, ⌘↩ pastes it and ⌘S saves it |
+| ⌘N | Write a new text. In its window, ⌘↩ or ⌘S saves and pins it |
 | ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
@@ -112,7 +114,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 
 The bottom of the panel shows the most useful ones at each moment, and the right-click menu of a clip shows the keys of its actions.
 
-The gear in the panel opens a menu to check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
+The gear in the panel opens a menu to write a new text, check for updates, change the settings, quit Copylatch or stop pasting one by one. Right-click the menu bar icon to do the same, pause Copylatch or clear the history.
 
 ## Privacy
 

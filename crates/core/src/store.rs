@@ -236,33 +236,34 @@ impl Store {
                 }
                 id
             }
+            None => add(&tx, c, kind, thumb, &print, bytes, now)?,
+        };
+        fill(&tx, id, c)?;
+        tx.commit()?;
+        Ok(Inserted { id, new: old.is_none() })
+    }
+
+    /// Stores a text that nobody copied, after the other pinned clips, with a name unless it
+    /// is empty. If it is there already, that clip gets the pin and the name, and nothing
+    /// else changes. All of it is done, or nothing is.
+    pub fn insert_pinned(&mut self, c: &Capture, kind: Kind, name: &str, now: i64) -> Result<Inserted> {
+        let print = c.fingerprint(kind);
+        let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old: Option<i64> =
+            tx.query_row("SELECT id FROM clips WHERE fingerprint = ?1", [&print[..]], |r| r.get(0)).optional()?;
+        let id = match old {
+            Some(id) => id,
             None => {
-                tx.execute(
-                    "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
-                     first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
-                    params![
-                        kind as i64,
-                        c.title(kind),
-                        &print[..],
-                        c.app_id,
-                        c.app_name,
-                        c.app_name.as_deref().map(crate::text::fold),
-                        c.source_url,
-                        now,
-                        bytes as i64,
-                        thumb.map(|t| t.width),
-                        thumb.map(|t| t.height),
-                    ],
-                )?;
-                let id = tx.last_insert_rowid();
-                tx.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
-                if let Some(t) = thumb {
-                    tx.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
-                }
+                let id = add(&tx, c, kind, None, &print, bytes, now)?;
+                fill(&tx, id, c)?;
                 id
             }
         };
-        fill(&tx, id, c)?;
+        pin(&tx, id)?;
+        if !text::title(name).is_empty() {
+            call(&tx, id, name)?;
+        }
         tx.commit()?;
         Ok(Inserted { id, new: old.is_none() })
     }
@@ -508,21 +509,15 @@ impl Store {
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
-        let sql = if pinned {
-            "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL"
-        } else {
-            "UPDATE clips SET pin = NULL WHERE id = ?1"
-        };
-        self.db.execute(sql, [id]).map(drop)
+        if pinned {
+            return pin(&self.db, id);
+        }
+        self.db.execute("UPDATE clips SET pin = NULL WHERE id = ?1", [id]).map(drop)
     }
 
     /// Shows a name in place of the title of a clip. An empty one gives the title back.
     pub fn set_name(&self, id: i64, name: &str) -> Result<()> {
-        let name = Some(text::title(name)).filter(|n| !n.is_empty());
-        let folded = name.as_deref().map(text::fold);
-        self.db
-            .execute("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1", params![id, name, folded])
-            .map(drop)
+        call(&self.db, id, name)
     }
 
     /// The first one goes above the others, under what is pinned already.
@@ -757,6 +752,54 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
             Some((Some(at), f.path()))
         })
         .collect()
+}
+
+/// Adds a clip, without its contents, and returns it.
+fn add(
+    db: &Connection,
+    c: &Capture,
+    kind: Kind,
+    thumb: Option<&Thumbnail>,
+    print: &[u8],
+    bytes: usize,
+    now: i64,
+) -> Result<i64> {
+    db.execute(
+        "INSERT INTO clips(kind, title, fingerprint, app_id, app_name, app_folded, source_url,
+         first_at, last_at, bytes, width, height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11)",
+        params![
+            kind as i64,
+            c.title(kind),
+            print,
+            c.app_id,
+            c.app_name,
+            c.app_name.as_deref().map(text::fold),
+            c.source_url,
+            now,
+            bytes as i64,
+            thumb.map(|t| t.width),
+            thumb.map(|t| t.height),
+        ],
+    )?;
+    let id = db.last_insert_rowid();
+    db.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
+    if let Some(t) = thumb {
+        db.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, t.png])?;
+    }
+    Ok(id)
+}
+
+/// Pins a clip after the others. One that is pinned already stays in its place.
+fn pin(db: &Connection, id: i64) -> Result<()> {
+    let sql = "UPDATE clips SET pin = (SELECT COALESCE(MAX(pin), 0) + 1 FROM clips) WHERE id = ?1 AND pin IS NULL";
+    db.execute(sql, [id]).map(drop)
+}
+
+/// Gives a clip a name, or takes it away with an empty one.
+fn call(db: &Connection, id: i64, name: &str) -> Result<()> {
+    let name = Some(text::title(name)).filter(|n| !n.is_empty());
+    let folded = name.as_deref().map(text::fold);
+    db.execute("UPDATE clips SET name = ?2, name_folded = ?3 WHERE id = ?1", params![id, name, folded]).map(drop)
 }
 
 /// Writes the contents of a clip.

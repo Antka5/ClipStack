@@ -93,6 +93,12 @@ pub const STRINGS: Strings = Strings {
     discard: "放弃",
     keep_editing: "继续编辑",
 
+    new_text: "新建文本…",
+    new_text_title: "新建文本",
+    name: "名称",
+    optional: "可选",
+    save_and_pin: "存储并置顶",
+
     stop_one_by_one: "停止逐个粘贴",
     open_history: "打开历史记录",
     clear_history: "清除历史记录…",
@@ -116,6 +122,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "已粘贴",
     did_pin: "已置顶",
     did_unpin: "已取消置顶",
+    did_save_and_pin: "已存储并置顶",
     did_delete: "已删除",
     did_ignore: |app| format!("不再存储：{app}"),
     did_restore: "已恢复",

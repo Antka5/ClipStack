@@ -93,6 +93,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Niet bewaren",
     keep_editing: "Blijf bewerken",
 
+    new_text: "Nieuwe tekst…",
+    new_text_title: "Nieuwe tekst",
+    name: "Naam",
+    optional: "Optioneel",
+    save_and_pin: "Bewaar en maak vast",
+
     stop_one_by_one: "Stop met een voor een plakken",
     open_history: "Open geschiedenis",
     clear_history: "Wis geschiedenis…",
@@ -116,6 +122,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Geplakt",
     did_pin: "Vastgemaakt",
     did_unpin: "Losgemaakt",
+    did_save_and_pin: "Bewaard en vastgemaakt",
     did_delete: "Verwijderd",
     did_ignore: |app| format!("Niet meer bewaard: {app}"),
     did_restore: "Teruggezet",

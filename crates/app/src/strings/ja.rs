@@ -93,6 +93,12 @@ pub const STRINGS: Strings = Strings {
     discard: "破棄",
     keep_editing: "編集を続ける",
 
+    new_text: "新規テキスト…",
+    new_text_title: "新規テキスト",
+    name: "名前",
+    optional: "任意",
+    save_and_pin: "保存して固定",
+
     stop_one_by_one: "順番にペーストするのをやめる",
     open_history: "履歴を開く",
     clear_history: "履歴を消去…",
@@ -116,6 +122,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "ペーストしました",
     did_pin: "固定しました",
     did_unpin: "固定を解除しました",
+    did_save_and_pin: "保存して固定しました",
     did_delete: "削除しました",
     did_ignore: |app| format!("保存しないアプリ: {app}"),
     did_restore: "復元しました",

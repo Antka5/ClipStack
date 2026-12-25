@@ -303,6 +303,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("arranging", &|| arranging(mtm, &board)),
             ("selecting", &|| selecting(mtm, &board)),
             ("editing", &|| editing(mtm, &board)),
+            ("writing", &|| writing(mtm, &board, &dir)),
             ("dates", &|| dates(mtm, &dir)),
             ("in_the_search", &|| in_the_search(mtm, &board)),
             ("naming", &|| naming(mtm, &board)),
@@ -1031,7 +1032,7 @@ fn pausing(mtm: MainThreadMarker, board: &NSPasteboard) {
     let (menu, title) = (app().pause_menu(), |i: &(String, String, String)| i.0.clone());
     let choices = [t.for_next_copy, t.for_15_minutes, t.for_1_hour, t.until_tomorrow, t.until_resumed];
     check!("a pause can last as one likes", items(&menu).iter().map(title).eq(choices));
-    let pause = app().icon_menu().itemAtIndex(1).expect("an item");
+    let pause = app().icon_menu().itemAtIndex(2).expect("an item");
     let same = pause.submenu().is_some_and(|m| items(&m) == items(&menu));
     check!("also from the menu of the icon", same && pause.title().to_string() == t.pause);
 
@@ -1056,8 +1057,8 @@ fn pausing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().resume_if_due();
     check!("the last one does not end by itself", app().paused() && says(&page, t.paused));
     let icon = app().icon_menu();
-    check!("the menu of the icon says how to end it", title(&items(&icon)[1]) == t.resume);
-    icon.performActionForItemAtIndex(1);
+    check!("the menu of the icon says how to end it", title(&items(&icon)[2]) == t.resume);
+    icon.performActionForItemAtIndex(2);
     check!("and does", !app().paused() && !says(&page, t.paused));
 
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"prima")]]);
@@ -1130,7 +1131,7 @@ fn skipping(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and so is what an ignored app copies", !waiting() && titles("").len() == 2);
 
     skip();
-    app().icon_menu().performActionForItemAtIndex(1);
+    app().icon_menu().performActionForItemAtIndex(2);
     text("Notes", "ripensamento");
     check!("one can change their mind", !waiting() && titles("")[0] == "ripensamento");
     app().apply(Settings::default());
@@ -1998,6 +1999,8 @@ fn menus(mtm: MainThreadMarker) {
     let (gear, icon) = (app().gear_menu(), app().icon_menu());
     let item = |title: &str, action: &str, key: &str| (title.to_string(), action.to_string(), key.to_string());
     let expected = [
+        item(tr().new_text, "newText:", "n"),
+        item("", "", ""),
         item(tr().about_copylatch, "openAbout:", ""),
         item(tr().look_for_updates, "checkUpdates:", ""),
         item(tr().open_settings, "openSettings:", ","),
@@ -2005,11 +2008,14 @@ fn menus(mtm: MainThreadMarker) {
         item(tr().quit, "quit:", ""),
     ];
     check!("the menu of the gear has the usual items of an app", items(&gear) == expected);
-    let command = gear.itemAtIndex(2).map(|i| i.keyEquivalentModifierMask());
-    check!("with ⌘, next to the settings", command == Some(NSEventModifierFlags::Command));
+    let command = |index| gear.itemAtIndex(index).map(|i| i.keyEquivalentModifierMask());
+    let given = [0, 4].iter().all(|i| command(*i) == Some(NSEventModifierFlags::Command));
+    check!("with ⌘N next to a new text and ⌘, to the settings", given);
     let mut same = expected.to_vec();
-    same[2].2.clear();
-    check!("the menu of the icon ends with the same ones", items(&icon).ends_with(&same));
+    same[0].2.clear();
+    same[4].2.clear();
+    check!("the menu of the icon ends with the same ones", items(&icon).ends_with(&same[2..]));
+    check!("and begins with a new text too", items(&icon)[0] == same[0]);
     let shortcuts = |menu: &NSMenu| -> Vec<_> { keys_in(menu).into_iter().filter(|i| !i.1.is_empty()).collect() };
     let opens = |keys: &str| vec![(tr().open_history.to_string(), keys.to_string())];
     check!("and says how else to open the panel, but no keys that only work there", shortcuts(&icon) == opens("⇧⌘c"));
@@ -2052,11 +2058,11 @@ fn menus(mtm: MainThreadMarker) {
         }
         spin(mtm, 0.1);
     };
-    choose(0);
+    choose(2);
     let about = page();
     check!("About opens its page", about.as_ref().is_some_and(|p| p.0 == tr().about) && !is_open());
     close();
-    choose(2);
+    choose(4);
     let first = page();
     check!("Settings opens the first page", first.as_ref().is_some_and(|p| p.0 == tr().general) && !is_open());
     app().open_about();
@@ -2070,7 +2076,7 @@ fn menus(mtm: MainThreadMarker) {
     // Still the feed that does not exist, from the tests of the updates.
     let told = &app().updates().told;
     told.take();
-    choose(1);
+    choose(3);
     check!("Check for Updates closes the panel", !is_open());
     let answered = (0..100).any(|_| {
         spin(mtm, 0.05);
@@ -4240,6 +4246,209 @@ fn editing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("in a pause it is only copied", pasted() == "  Cara Bea, segreto" && ids().len() == count);
     pause(false);
     check!("and pasted only by those who want it", closed(&e) && app().times_pasted() == pastes);
+    app().apply(Settings::default());
+}
+
+/// Writes texts that nobody copied: they are pinned, with a name or without.
+fn writing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let none = NSEventModifierFlags::empty();
+    let (command, shift) = (NSEventModifierFlags::Command, NSEventModifierFlags::Shift);
+    app().clear();
+    app().apply(Settings { paste_directly: true, position: PanelPosition::Center, ..Settings::default() });
+    copy(mtm, board, "Safari", &[&[(uti::TEXT, b"uno"), (uti::HTML, b"<b>uno</b>")]]);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"due")]]);
+    app().toggle_pin(&[newest()]);
+    let (count, pastes) = (board.changeCount(), app().times_pasted());
+    let editors = || app().editors().into_iter().filter(|e| !e.is_closed()).collect::<Vec<_>>();
+    let open = || {
+        app().open_panel(false);
+        press(mtm, 45, "n", command);
+        editors().pop().expect("a text to write")
+    };
+    let field = |e: &Editor| e.name_field().expect("a field for the name");
+    let in_name = |e: &Editor| field(e).currentEditor().is_some();
+    // Where the keyboard is, as an input method does.
+    let write = |e: &Editor, s: &str| {
+        let to = views::writer(&field(e)).unwrap_or_else(|| e.text());
+        // SAFETY: a method of every text view.
+        let _: () =
+            unsafe { msg_send![&*to, insertText: &*NSString::from_str(s), replacementRange: to.selectedRange()] };
+    };
+    let key = |e: &Editor, code: u16, chars: &str, flags| press_in(mtm, e.window(), code, chars, flags);
+    let text = |e: &Editor| e.text().string().to_string();
+    let named = |e: &Editor| field(e).stringValue().to_string();
+    let button = |e: &Editor, title: &str| {
+        let page = e.window().contentView().expect("contents");
+        find::<NSButton>(&page).into_iter().find(|b| b.title().to_string() == title)
+    };
+    let clips = || {
+        let rows = app().store().rows(&Query::default(), None).expect("rows");
+        let clip = |id: i64| app().store().clip(id).expect("a clip").expect("exists");
+        rows.iter().map(|r| clip(r.id)).collect::<Vec<_>>()
+    };
+    let asks = |e: &Editor| e.window().isVisible() && e.asks();
+
+    app().open_panel(false);
+    let panel = frame();
+    press(mtm, 45, "n", NSEventModifierFlags::Control);
+    check!("control-N only moves down", editors().is_empty() && app().with_panel(|p| p.selected()).flatten().is_some());
+    let e = open();
+    let place = e.window().frame();
+    check!("command-N opens an empty text where the panel was", {
+        app().with_panel(|_| ()).is_none() && e.is_new() && text(&e).is_empty() && place.origin.x == panel.origin.x
+    });
+    check!("on the same top, on the screen", place.max().y == panel.max().y && on_screen(mtm, place));
+    check!("called as what it is", e.window().title().to_string() == tr().new_text_title);
+    check!("with the keyboard in the name", in_name(&e) && field(&e).frame().size.height > 0.0);
+    let box_height = {
+        // SAFETY: the field is in its window.
+        let around = unsafe { field(&e).superview().and_then(|v| v.superview()) };
+        around.map(|v| v.frame().size.height)
+    };
+    check!(format!("which is 26 points high ({box_height:?})"), box_height == Some(26.0));
+    let labels = [field(&e).accessibilityLabel(), e.text().accessibilityLabel()].map(|l| l.map(|l| l.to_string()));
+    check!("VoiceOver has a name for both", labels == [Some(tr().name.into()), Some(tr().text.into())]);
+    check!("there is only one way to save it", {
+        button(&e, tr().save_text).is_none() && button(&e, tr().copy).is_none() && button(&e, tr().paste).is_none()
+    });
+    let ready = |e: &Editor| button(e, tr().save_and_pin).is_some_and(|b| b.isEnabled());
+    write(&e, "Risposta");
+    key(&e, 36, "\r", command);
+    key(&e, 1, "s", command);
+    check!("a name alone is not a text", !ready(&e) && e.window().isVisible() && clips().len() == 2);
+    key(&e, 48, "\t", none);
+    check!("tab goes to the text", !in_name(&e) && named(&e) == "Risposta");
+    write(&e, " \n ");
+    check!("nor are blanks", !ready(&e));
+    key(&e, 0, "a", command);
+    write(&e, "Buongiorno,");
+    check!("words are", ready(&e));
+    key(&e, 48, "\u{19}", shift);
+    check!("shift-tab goes back", in_name(&e) && text(&e) == "Buongiorno,");
+    key(&e, 124, "\u{F703}", none);
+    write(&e, " pronta");
+    key(&e, 36, "\r", none);
+    check!("return goes on to the text", !in_name(&e) && e.window().isVisible() && named(&e) == "Risposta pronta");
+    write(&e, "\nin allegato");
+    key(&e, 6, "z", command);
+    check!("command-Z is about the text", text(&e) != "Buongiorno,\nin allegato" && named(&e) == "Risposta pronta");
+    // Both places have the same list of what can be undone.
+    (0..12).for_each(|_| key(&e, 6, "z", command));
+    let left = (text(&e), named(&e));
+    check!("as many times as one likes", left == (String::new(), "Risposta pronta".into()));
+    key(&e, 48, "\u{19}", shift);
+    (0..12).for_each(|_| key(&e, 6, "z", command));
+    key(&e, 0, "a", command);
+    write(&e, "Risposta pronta");
+    key(&e, 48, "\t", none);
+    key(&e, 0, "a", command);
+    write(&e, "Buongiorno,\nin allegato");
+
+    let again = open();
+    check!("the second time it is the same one", editors().len() == 1 && text(&again) == "Buongiorno,\nin allegato");
+    app().apply(Settings { sound: true, sound_name: "glass".into(), flash_icon: true, ..app().settings() });
+    let heard_before = app().last_sound();
+    pause(true);
+    crate::voice::heard::listen(true);
+    key(&e, 1, "s", command);
+    let said = crate::voice::heard::take();
+    crate::voice::heard::listen(false);
+    pause(false);
+    let all = clips();
+    check!("command-S closes it, also in a pause", !e.window().isVisible() && all.len() == 3);
+    check!("it is the last of those pinned", {
+        let [first, new, rest] = &all[..] else { panic!("three clips") };
+        first.title == "due" && new.pinned && !rest.pinned && new.name.as_deref() == Some("Risposta pronta") && {
+            new.title == "Buongiorno, in allegato" && new.app_name.is_none()
+        }
+    });
+    check!("VoiceOver says so, once", said == [tr().did_save_and_pin]);
+    check!("without a sound", app().last_sound() == heard_before);
+    check!("nothing is copied or pasted", board.changeCount() == count && app().times_pasted() == pastes);
+
+    // A sign as for a copy, but in a pause the icon says that.
+    let e = open();
+    key(&e, 48, "\t", none);
+    write(&e, "senza nome");
+    spin(mtm, 0.6);
+    let rest = app().icon();
+    key(&e, 36, "\r", command);
+    check!("command-return does the same, and the icon blinks", {
+        !e.window().isVisible() && rest == views::MenuIcon::Rest && app().icon() == views::MenuIcon::Copied
+    });
+    check!("without a name it shows its words", {
+        clips().iter().any(|c| c.name.is_none() && c.pinned && views::clip_title(c) == "senza nome")
+    });
+
+    // One that is there already.
+    let e = open();
+    write(&e, "Numero");
+    key(&e, 48, "\t", none);
+    write(&e, "uno");
+    key(&e, 1, "s", command);
+    let all = clips();
+    let one = all.iter().find(|c| c.title == "uno").expect("the clip");
+    check!("a text of the history is pinned, not doubled", {
+        all.len() == 4 && one.pinned && one.name.as_deref() == Some("Numero") && one.copies == 1
+    });
+    check!("and keeps its formatting", app().store().is_formatted(one.id).expect("an answer"));
+
+    // One just deleted, which would go when the panel closes.
+    app().open_panel(false);
+    app().delete(&[one.id]);
+    let e = open();
+    key(&e, 48, "\t", none);
+    write(&e, "uno");
+    key(&e, 1, "s", command);
+    spin(mtm, 0.1);
+    check!("one that was deleted comes back", clips().iter().filter(|c| c.title == "uno" && c.pinned).count() == 1);
+
+    // Closing.
+    let e = open();
+    key(&e, 53, "\u{1b}", none);
+    check!("escape closes an empty one", !e.window().isVisible());
+    let e = open();
+    write(&e, "Solo il nome");
+    key(&e, 53, "\u{1b}", none);
+    check!("not one with a name, which asks", asks(&e));
+    key(&e, 36, "\r", none);
+    check!("return keeps it", !e.asks() && in_name(&e) && named(&e) == "Solo il nome");
+    key(&e, 48, "\t", none);
+    write(&e, "e un testo");
+    e.window().performClose(None);
+    check!("nor one with a text", asks(&e));
+    QUIT.set(false);
+    app().settle_texts(crate::app::Leaving::Updating);
+    check!("which is not lost by leaving", asks(&e));
+    key(&e, 53, "\u{1b}", none);
+
+    // When the disk refuses it.
+    let before = clips().len();
+    meddle(dir, "CREATE TRIGGER refuse BEFORE UPDATE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
+    key(&e, 1, "s", command);
+    let page = e.window().contentView().expect("contents");
+    check!("a text that cannot be saved stays, with the reason", {
+        e.window().isVisible() && text(&e) == "e un testo" && says(&page, tr().text_not_saved)
+    });
+    check!("and nothing is left half done", clips().len() == before);
+    meddle(dir, "DROP TRIGGER refuse");
+    key(&e, 1, "s", command);
+    check!("then it is saved", !e.window().isVisible() && clips().len() == before + 1);
+
+    // From the menus.
+    app().icon_menu().performActionForItemAtIndex(0);
+    let e = editors().pop().expect("a text to write");
+    check!("the menu of the icon opens one without the panel", {
+        e.is_new() && in_name(&e) && on_screen(mtm, e.window().frame())
+    });
+    key(&e, 53, "\u{1b}", none);
+    app().open_panel(false);
+    app().gear_menu().performActionForItemAtIndex(0);
+    let e = editors().pop().expect("a text to write");
+    check!("and so does the one of the gear", app().with_panel(|_| ()).is_none() && e.is_new());
+    key(&e, 53, "\u{1b}", none);
+    check!("they all go", wait(mtm, &|| app().editors().is_empty()));
+    app().store().rows(&Query::default(), None).expect("rows").iter().for_each(|r| app().delete(&[r.id]));
     app().apply(Settings::default());
 }
 
@@ -6932,14 +7141,14 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     open();
     let gear = items(&app().gear_menu());
     check!("and the one of the gear, next to where it is said", {
-        gear[0].0 == tr().stop_one_by_one && gear[1].0.is_empty() && gear[2].0 == tr().about_copylatch
+        gear[0].0 == tr().stop_one_by_one && gear[1].0.is_empty() && gear[2].0 == tr().new_text
     });
     app().close_panel();
     paste(uti::TEXT);
     menu.performActionForItemAtIndex(0);
     check!("the next one stays there for good", left() == 0 && !temporary() && read(uti::TEXT) == b"due");
-    check!("and the menu is the usual one", items(&app().icon_menu())[0].0 == tr().open_history);
-    check!("also in the panel", items(&app().gear_menu())[0].0 == tr().about_copylatch);
+    check!("and the menu is the usual one", items(&app().icon_menu())[0].0 == tr().new_text);
+    check!("also in the panel", items(&app().gear_menu())[0].0 == tr().new_text);
     start(&["uno", "due", "tre"], none);
     paste(uti::TEXT);
     text("copiato intanto");
@@ -9581,7 +9790,7 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     heard::take();
 
     // The end of a pause.
-    app().icon_menu().performActionForItemAtIndex(1);
+    app().icon_menu().performActionForItemAtIndex(2);
     check!("and when somebody ends it", !app().paused() && said(&[t.did_resume]));
     app().close_panel();
     app().pause_until(0);
@@ -10462,7 +10671,32 @@ fn editors(mtm: MainThreadMarker) {
     // Compared with what was in use before, which the large pictures have already raised.
     check!(format!("changing fifteen texts leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
+    measure_new_texts(mtm);
     measure_names(mtm);
+}
+
+/// The same window, with two places to write.
+fn measure_new_texts(mtm: MainThreadMarker) {
+    let cycle = |n: u32| {
+        autoreleasepool(|_| {
+            app().open_panel(false);
+            press(mtm, 45, "n", NSEventModifierFlags::Command);
+        });
+        spin(mtm, 0.15);
+        autoreleasepool(|_| {
+            for e in app().editors().iter().filter(|e| !e.is_closed()) {
+                e.text().setString(&NSString::from_str(&format!("Testo {n}")));
+                e.window().close();
+            }
+        });
+        spin(mtm, 0.6);
+    };
+    (0..5).for_each(cycle);
+    let held = in_use();
+    (5..15).for_each(cycle);
+    settled(mtm);
+    let growth = in_use() - held;
+    check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 new texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
 }
 
 /// Every name takes the keyboard from the search, and gives it back.
@@ -10868,6 +11102,16 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             look(&[e.window()], "refused");
             e.window().close();
         }
+        app().new_text();
+        for e in app().editors().iter().filter(|e| !e.is_closed()) {
+            spin(mtm, 0.05);
+            look(&[e.window()], "new");
+            e.text().setString(ns_string!("Altro"));
+            e.window().performClose(None);
+            spin(mtm, 0.05);
+            look(&[e.window()], "new-discard");
+            e.window().close();
+        }
 
         app().open_settings();
         let mut rows = Vec::new();
@@ -11112,6 +11356,18 @@ fn screenshots(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
                 format!("screenshot: refused, {name}"),
                 shoot(&[e.window()], &dir.join(format!("edit-{name}-refused.png")))
             );
+            e.window().close();
+        }
+        app().new_text();
+        for e in app().editors().iter().filter(|e| !e.is_closed()) {
+            spin(mtm, 0.6);
+            check!(format!("screenshot: new text, {name}"), shoot(&[e.window()], &dir.join(format!("new-{name}.png"))));
+            e.name_field().expect("a field").setStringValue(ns_string!("Quote reply"));
+            e.text().setString(ns_string!("Good morning,\nhere is the quote you asked for.\n\nKind regards"));
+            e.text().didChangeText();
+            spin(mtm, 0.2);
+            let path = dir.join(format!("new-{name}-written.png"));
+            check!(format!("screenshot: new text, written, {name}"), shoot(&[e.window()], &path));
             e.window().close();
         }
         spin(mtm, 0.2);

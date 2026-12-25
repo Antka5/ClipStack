@@ -995,3 +995,35 @@ fn ten_thousand_clips_stay_fast() {
     // Generous: debug builds on a busy CI machine.
     assert!(ms < 1_500, "{ms} ms");
 }
+
+#[test]
+fn a_written_text_is_pinned_once() {
+    let mut s = Store::in_memory().unwrap();
+    let written = |t: &str| {
+        let reps = vec![Representation { item: 0, uti: uti::TEXT.into(), data: t.into() }];
+        Capture { reps, app_id: None, app_name: None, source_url: None }.normalize().unwrap()
+    };
+    let old = text(&mut s, "copiato", 1);
+    let first = text(&mut s, "primo", 2);
+    s.set_pinned(first, true).unwrap();
+    let (c, k) = written("Buongiorno,\nin allegato");
+    let new = s.insert_pinned(&c, k, " Risposta\n", 3).unwrap();
+    assert!(new.new);
+    // After the others, and found by its name and by its words.
+    assert_eq!(ids(&s, ""), [first, new.id, old]);
+    assert_eq!((ids(&s, "risposta"), ids(&s, "allegato")), (vec![new.id], vec![new.id]));
+    let clip = s.clip(new.id).unwrap().unwrap();
+    assert_eq!((clip.name.as_deref(), clip.app_name, clip.copies, clip.last_at), (Some("Risposta"), None, 1, 3));
+    assert_eq!(s.text(new.id, 100).unwrap().unwrap(), "Buongiorno,\nin allegato");
+    // The one that is there gets the pin, and stays as it was.
+    let (c, k) = written("copiato");
+    assert_eq!(s.insert_pinned(&c, k, "", 4).unwrap().id, old);
+    let clip = s.clip(old).unwrap().unwrap();
+    assert_eq!((clip.pinned, clip.name, clip.copies, clip.last_at), (true, None, 1, 1));
+    assert_eq!(clip.app_name.as_deref(), Some("Safari"));
+    s.insert_pinned(&c, k, "Mio", 5).unwrap();
+    // Without a name the one it had stays, and so does its place.
+    s.insert_pinned(&c, k, " ", 6).unwrap();
+    assert_eq!(s.clip(old).unwrap().unwrap().name.as_deref(), Some("Mio"));
+    assert_eq!(ids(&s, ""), [first, new.id, old]);
+}

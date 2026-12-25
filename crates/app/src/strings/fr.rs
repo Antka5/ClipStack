@@ -95,6 +95,12 @@ pub const STRINGS: Strings = Strings {
     discard: "Ignorer",
     keep_editing: "Continuer à modifier",
 
+    new_text: "Nouveau texte…",
+    new_text_title: "Nouveau texte",
+    name: "Nom",
+    optional: "Facultatif",
+    save_and_pin: "Enregistrer et épingler",
+
     stop_one_by_one: "Ne plus coller un par un",
     open_history: "Ouvrir l’historique",
     clear_history: "Effacer l’historique…",
@@ -118,6 +124,7 @@ pub const STRINGS: Strings = Strings {
     did_paste: "Collé",
     did_pin: "Épinglé",
     did_unpin: "Désépinglé",
+    did_save_and_pin: "Enregistré et épinglé",
     did_delete: "Supprimé",
     did_ignore: |app| format!("Plus rien n’est gardé de {app}"),
     did_restore: "Rétabli",
