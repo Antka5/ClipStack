@@ -1,10 +1,8 @@
 //! Reading and writing the system pasteboard.
 
-use crate::images;
 use crate::queue::Promise;
-use crate::strings::tr;
-use copylatch_core::classify::{is_image, keeps_passwords};
-use copylatch_core::{Capture, Representation, Settings, uti};
+use copylatch_core::classify::is_image;
+use copylatch_core::{Capture, Representation, uti};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -13,13 +11,14 @@ use objc2_app_kit::{
     NSPasteboardType, NSPasteboardWriting, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSAttributedString, NSData, NSString, NSURL};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// Larger copies are left alone: they would only fill the disk. Several clips together
 /// have the same limit.
 pub const MAX_BYTES: usize = 100_000_000;
 /// Chromium has none longer.
-const MAX_ADDRESS: usize = 2 * 1024 * 1024;
+pub const MAX_ADDRESS: usize = 2 * 1024 * 1024;
 /// Set by macOS on content that arrived from another Apple device.
 const REMOTE: &str = "com.apple.is-remote-clipboard";
 /// Set on what is there only for a moment, so that no history keeps it.
@@ -50,119 +49,21 @@ pub fn types(board: &NSPasteboard) -> Vec<String> {
     board.types().map(|all| all.iter().map(|t| t.to_string()).collect()).unwrap_or_default()
 }
 
-fn marked(types: &[String]) -> bool {
+/// Whether a marker says to leave it alone.
+pub fn marked(types: &[String]) -> bool {
     types.iter().any(|t| uti::PRIVATE.contains(&t.as_str()))
 }
 
-/// The address of the page that copied this, empty if no item offers one. It reads
-/// nothing else. `None` when the copy has to stay private: the page is of an extension
-/// that keeps passwords, or it may be, because the address does not come or is too long.
-fn page(board: &NSPasteboard, types: &[String]) -> Option<Vec<u8>> {
-    let mut first = Vec::new();
-    if !types.iter().any(|t| t == uti::CHROMIUM_SOURCE) {
-        return Some(first);
-    }
-    let source = NSString::from_str(uti::CHROMIUM_SOURCE);
-    for item in board.pasteboardItems()?.iter().filter(|i| i.types().containsObject(&source)) {
-        let page = item.dataForType(&source).filter(|d| d.length() <= MAX_ADDRESS)?.to_vec();
-        if keeps_passwords(&page) {
-            return None;
-        }
-        if first.is_empty() {
-            first = page;
-        }
-    }
-    Some(first)
-}
-
 /// Whether the user copied this, saved or not. Programs also use the pasteboard for
-/// themselves, and some empty it by writing a text with nothing in it.
-pub fn is_a_copy(board: &NSPasteboard, types: &[String]) -> bool {
+/// themselves, and some empty it by writing a text with nothing in it: with only a text
+/// nobody knows without reading it, which takes time.
+pub fn is_a_copy(types: &[String]) -> Option<bool> {
     let offers = |t: &str| types.iter().any(|o| o == t);
     if marked(types) {
-        return uti::PASSWORD.into_iter().any(offers);
+        return Some(uti::PASSWORD.into_iter().any(offers));
     }
     let only_text = offers(uti::TEXT) && !uti::STORED.into_iter().any(|t| t != uti::TEXT && offers(t));
-    // Asking takes time, and only here can it change the answer.
-    !only_text
-        || page(board, types).is_none()
-        || board.dataForType(&NSString::from_str(uti::TEXT)).is_none_or(|d| !d.is_empty())
-}
-
-/// Why a copy is left alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Skipped {
-    /// It is private, of an app or of a kind the user does not want, or there is nothing.
-    OnPurpose,
-    TooLarge,
-}
-
-/// Reads the pasteboard, unless its contents are private, ignored or empty.
-/// Types and page are checked first, so data already known as private is never even read.
-pub fn read(board: &NSPasteboard, settings: &Settings, origin: Origin) -> Result<Capture, Skipped> {
-    if origin.id.as_ref().is_some_and(|id| settings.ignored_apps.contains(id)) {
-        return Err(Skipped::OnPurpose);
-    }
-    let count = board.changeCount();
-    let all = types(board);
-    if marked(&all) {
-        return Err(Skipped::OnPurpose);
-    }
-    let source = page(board, &all).ok_or(Skipped::OnPurpose)?;
-    // An app may add the marker right after the contents, as browsers do with the page:
-    // a password must not get through because we were quicker. And something else may take
-    // its place: those looks would be at that one.
-    let still_ours = || {
-        let all = types(board);
-        !marked(&all) && page(board, &all).is_some() && board.changeCount() == count
-    };
-    let items = board.pasteboardItems().ok_or(Skipped::OnPurpose)?;
-    let files = items.iter().filter(|i| i.types().iter().any(|t| t.to_string() == uti::FILE_URL)).count();
-    // A single file is read anyway: it may be a screenshot, which is a picture.
-    if files > 1 && !settings.save_files {
-        return Err(Skipped::OnPurpose);
-    }
-    let origin = if all.iter().any(|t| t == REMOTE) {
-        Origin { id: None, name: Some(tr().another_device.into()) }
-    } else {
-        origin
-    };
-
-    let mut capture = Capture { app_id: origin.id, app_name: origin.name, ..Default::default() };
-    capture.reps.push(Representation { item: 0, uti: uti::CHROMIUM_SOURCE.into(), data: source });
-    let mut total = 0;
-    for (index, item) in items.iter().enumerate() {
-        let types: Vec<String> = item.types().iter().map(|t| t.to_string()).collect();
-        let offers = |t: &str| types.iter().any(|o| o == t);
-        // One image format is enough, and asking for more makes apps render them.
-        // The one that Finder adds to a file is its icon, not its contents.
-        let icon = |t: &str| t == uti::TIFF && offers("com.apple.icns");
-        let useful = |t: &&str| settings.save_images && files < 2 && !icon(t);
-        let mut has_image = false;
-        for t in uti::STORED.into_iter().filter(|t| offers(t) && (!is_image(t) || useful(t))) {
-            if is_image(t) && has_image {
-                continue;
-            }
-            let Some(data) = item.dataForType(&NSString::from_str(t)) else { continue };
-            if total + data.length() > MAX_BYTES {
-                // Only a copy that would have been saved is worth a word.
-                return Err(if still_ours() { Skipped::TooLarge } else { Skipped::OnPurpose });
-            }
-            let data = data.to_vec();
-            if is_image(t) {
-                has_image = images::is_known(&data);
-                if !has_image {
-                    continue;
-                }
-            }
-            total += data.len();
-            capture.reps.push(Representation { item: index as u32, uti: t.into(), data });
-        }
-    }
-    if !still_ours() {
-        return Err(Skipped::OnPurpose);
-    }
-    (files == 0 || settings.save_files || capture.is_picture_file()).then_some(capture).ok_or(Skipped::OnPurpose)
+    (!only_text).then_some(true)
 }
 
 /// Screenshot tools delete their files after a while. Apps look at the file
@@ -184,9 +85,20 @@ pub fn files(reps: &[Representation]) -> Vec<PathBuf> {
     urls.filter_map(path).collect()
 }
 
-/// The words of a clip that came with no plain text, from its formatted one.
-pub fn unformatted(reps: Vec<Representation>) -> Option<String> {
-    let capture = Capture { reps, ..Default::default() };
+/// Another device had it on its pasteboard.
+pub fn is_remote(types: &[String]) -> bool {
+    types.iter().any(|t| t == REMOTE)
+}
+
+/// Whether a browser says which page it comes from.
+pub fn has_page(types: &[String]) -> bool {
+    types.iter().any(|t| t == uti::CHROMIUM_SOURCE)
+}
+
+/// The words of an item that came with no plain text, from its formatted one.
+fn unformatted(item: &[&Representation]) -> Option<String> {
+    let formatted = item.iter().filter(|r| [uti::HTML, uti::RTF].contains(&r.uti.as_str()));
+    let capture = Capture { reps: formatted.map(|r| (*r).clone()).collect(), ..Default::default() };
     capture.markup_text().or_else(|| {
         let rtf = NSData::with_bytes(&capture.first(uti::RTF)?.data);
         // SAFETY: nobody asks for the attributes of the document.
@@ -196,16 +108,40 @@ pub fn unformatted(reps: Vec<Representation>) -> Option<String> {
     })
 }
 
-/// What is used of a clip. With `plain` only its text, if it has any.
-fn wanted(reps: &[Representation], plain: bool) -> impl Iterator<Item = &Representation> {
-    let has_text = reps.iter().any(|r| r.uti == uti::TEXT);
-    reps.iter().filter(move |r| !(plain && has_text) || r.uti == uti::TEXT)
+/// The plain text of each item that has one, also when it is only inside the formatted
+/// one. The words around a picture or a file are not what was copied.
+pub fn texts(reps: &[Representation]) -> Vec<(u32, String)> {
+    let text = |item: &[Representation]| {
+        let all: Vec<&Representation> = item.iter().collect();
+        let plain = all.iter().find(|r| r.uti == uti::TEXT).map(|r| String::from_utf8_lossy(&r.data).into_owned());
+        let other = || all.iter().any(|r| r.uti == uti::FILE_URL || is_image(&r.uti));
+        Some((item[0].item, plain.or_else(|| if other() { None } else { unformatted(&all) })?))
+    };
+    reps.chunk_by(|a, b| a.item == b.item).filter_map(text).collect()
+}
+
+/// What is used of a clip. With `plain` only its texts, if there are any. A file or a
+/// picture without one would be lost, so then everything stays.
+fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
+    if !plain {
+        return Cow::Borrowed(reps);
+    }
+    let texts = texts(reps);
+    let mut others = reps.iter().filter(|r| r.uti == uti::FILE_URL || is_image(&r.uti));
+    if others.any(|r| texts.iter().all(|(item, _)| *item != r.item)) {
+        return Cow::Borrowed(reps);
+    }
+    if texts.iter().all(|(_, text)| text.is_empty()) {
+        return Cow::Borrowed(reps);
+    }
+    let text = |(item, text): (u32, String)| Representation { item, uti: uti::TEXT.into(), data: text.into_bytes() };
+    Cow::Owned(texts.into_iter().map(text).collect())
 }
 
 /// Replaces the pasteboard contents. False if macOS did not take the new ones.
 pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool {
     let mut items: Vec<(u32, Retained<NSPasteboardItem>)> = Vec::new();
-    for r in wanted(reps, plain) {
+    for r in wanted(reps, plain).iter() {
         if items.last().is_none_or(|(n, _)| *n != r.item) {
             items.push((r.item, NSPasteboardItem::new()));
         }
@@ -237,7 +173,7 @@ pub fn promise(
     make: impl Fn(u32) -> Retained<Promise>,
 ) -> Option<(isize, Vec<Retained<Promise>>)> {
     let mut items: Vec<(u32, Vec<Retained<NSPasteboardType>>)> = Vec::new();
-    for r in wanted(reps, plain) {
+    for r in wanted(reps, plain).iter() {
         let kind = NSString::from_str(&r.uti);
         match items.last_mut() {
             Some((n, kinds)) if *n == r.item => kinds.push(kind),
@@ -260,7 +196,38 @@ pub fn promise(
 
 /// Keeps the promise made for an item.
 pub fn fill(item: &NSPasteboardItem, reps: &[Representation], plain: bool, nth: u32) {
-    for r in wanted(reps, plain).filter(|r| r.item == nth) {
+    for r in wanted(reps, plain).iter().filter(|r| r.item == nth) {
         item.setData_forType(&NSData::with_bytes(&r.data), &NSString::from_str(&r.uti));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_item_gives_its_own_plain_text() {
+        let rep = |item, uti: &str, data: &[u8]| Representation { item, uti: uti.into(), data: data.into() };
+        let plain = |reps: &[Representation]| -> Vec<(u32, String, String)> {
+            let text = |r: &Representation| String::from_utf8_lossy(&r.data).into_owned();
+            wanted(reps, true).iter().map(|r| (r.item, r.uti.clone(), text(r))).collect()
+        };
+        let text = |item, text: &str| (item, uti::TEXT.to_string(), text.to_string());
+        let (html, rtf) = (rep(0, uti::HTML, b"<b>uno</b>"), rep(1, uti::RTF, br"{\rtf1\ansi {\b due}}"));
+        let both = [rep(2, uti::TEXT, b"tre"), rep(2, uti::HTML, b"<i>tre</i>")];
+        let all = [&[html.clone(), rtf.clone()][..], &both].concat();
+        assert_eq!(plain(&all[..2]), [text(0, "uno"), text(1, "due")]);
+        assert_eq!(plain(&all), [text(0, "uno"), text(1, "due"), text(2, "tre")]);
+        // The page around a picture is not a text that was copied.
+        let picture = [html, rep(0, uti::PNG, b"png")];
+        assert_eq!(*wanted(&picture, true), picture);
+        assert_eq!(wanted(&all, false).len(), 4);
+        // Nor is a file lost for the text next to it, unless it has one of its own.
+        let file = [rep(0, uti::FILE_URL, b"file:///uno.txt"), rep(1, uti::HTML, b"<b>due</b>")];
+        assert_eq!(*wanted(&file, true), file);
+        let image = [rep(0, uti::PNG, b"png"), rep(1, uti::TEXT, b"due")];
+        assert_eq!(*wanted(&image, true), image);
+        let named = [&[file[0].clone(), rep(0, uti::TEXT, b"uno.txt")][..], &file[1..]].concat();
+        assert_eq!(plain(&named), [text(0, "uno.txt"), text(1, "due")]);
     }
 }

@@ -218,7 +218,14 @@ pub const STRINGS: Strings = Strings {
     settings: "Settings",
     export: "Export…",
     import: "Import…",
-    import_note: "The settings in the file replace the current ones. New limits for the history apply after a few minutes.",
+    import_note: "The settings in the file replace the current ones, and the apps it never saves from are added to yours. New limits for the history apply after a few minutes.",
+    // When the file turns off the updates or turns on pasting: what it does, with the name of
+    // the setting, and two buttons. The first leaves those changes out.
+    import_question: "Import everything in this file?",
+    turns_off: |name| format!("The file turns off “{name}”."),
+    turns_on: |name| format!("The file turns on “{name}”."),
+    import_rest: "Import the Rest",
+    import_all: "Import All",
     not_settings: "This file does not contain Copylatch settings",
     settings_not_exported: "The settings were not exported",
 
@@ -340,9 +347,19 @@ pub const STRINGS: Strings = Strings {
     // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",
-    // When Copylatch opens. The first has the button "Show Folder", the last one goes under
-    // "Copylatch cannot open its history".
+    // A window, when Copylatch opens or later. Under the first there is one of the next two:
+    // `clips` is a number of them, "3 clips", and `day` a date. The second has the buttons
+    // "Show Folder" and "Delete Now", which is about the damaged file. The last text goes
+    // under "Copylatch cannot open its history".
     history_damaged: "The history was damaged",
-    history_damaged_detail: "Copylatch started a new one. The old file is still in its folder.",
+    history_recovered: |clips| format!("Copylatch recovered all of it: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch started a new one with what could be read: {clips}. The damaged file stays in its folder until {day}."
+        )
+    },
+    delete_now: "Delete Now",
+    // Under one of those two, when it is so.
+    settings_started_over: "The settings started over too. Choose again the apps that Copylatch must never save from.",
     cannot_open_detail: "Copylatch has to quit. Make sure your disk is not full, then open it again.",
 };

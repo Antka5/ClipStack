@@ -182,6 +182,11 @@ pub struct Strings {
     pub export: &'static str,
     pub import: &'static str,
     pub import_note: &'static str,
+    pub import_question: &'static str,
+    pub turns_off: fn(&str) -> String,
+    pub turns_on: fn(&str) -> String,
+    pub import_rest: &'static str,
+    pub import_all: &'static str,
     pub not_settings: &'static str,
     pub settings_not_exported: &'static str,
     pub sounds: SoundNames,
@@ -269,7 +274,10 @@ pub struct Strings {
     pub copy_refused: &'static str,
     pub text_not_saved: &'static str,
     pub history_damaged: &'static str,
-    pub history_damaged_detail: &'static str,
+    pub history_recovered: fn(&str) -> String,
+    pub history_partly: fn(&str, &str) -> String,
+    pub delete_now: &'static str,
+    pub settings_started_over: &'static str,
     pub cannot_open_detail: &'static str,
 }
 

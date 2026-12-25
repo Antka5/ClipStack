@@ -7,13 +7,16 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | Path | What it does |
 | --- | --- |
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
+| `crates/core/src/rescue.rs`, `erasing.rs` | Takes clips out of a damaged history, and off the disk |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
-| `crates/app/src/pasteboard.rs` | Reads and writes the pasteboard |
+| `crates/app/src/alone.rs` | Lets only one copy of the app use a history |
+| `crates/app/src/pasteboard.rs` | Says what is on the pasteboard, and writes it |
+| `crates/app/src/incoming.rs` | Reads what was copied, on a thread of its own |
 | `crates/app/src/queue.rs` | Several clips pasted one by one |
 | `crates/app/src/panel.rs`, `preview.rs`, `views.rs` | The panel, the side preview and their parts |
 | `crates/app/src/editor.rs` | The window to change a text |
 | `crates/app/src/prefs.rs` | Settings window |
-| `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them |
+| `crates/app/src/settings_file.rs` | Exports the settings to a file and imports them, and keeps a copy next to the history |
 | `crates/app/src/voice.rs` | What VoiceOver says about clips and about what was done |
 | `crates/app/src/update.rs`, `update_window.rs` | Finds, checks and installs new versions |
 | `crates/app/src/login.rs` | Opens the app at login |
@@ -33,6 +36,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 - Never load the whole history. The list holds identifiers and asks for a clip when its row becomes visible.
 - Never keep a full-size decoded image. Ask ImageIO for the size you need. Only the process that reads the text in images decodes them whole.
 - Windows are built when they open and dropped when they close.
+- Never read the contents of a copy on the main thread, nor with `NSPasteboard`, which keeps them. `incoming.rs` does it.
 - No web views, and think twice before adding a dependency.
 
 ## Checks
@@ -50,10 +54,11 @@ target/release/copylatch --self-test --keys        # real key presses, needs Acc
 target/release/copylatch --self-test --share-menu  # the real share menu, chooses nothing
 ```
 
-The self-tests use a private pasteboard and a temporary history, so they never touch your own. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
+The self-tests use a private pasteboard and a temporary history, so they never touch your own. Built without `--features self-test`, the app refuses `--self-test` instead of opening on your history. Their windows stay behind the desktop picture and never take the keyboard, so you can keep working.
 
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.
+- `--memory --large` only measures large copies from another app.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
 - `--keys` and `--share-menu` always need the screen and the keyboard, the first for a few seconds and the second for less than a minute. CI does not run them.
 

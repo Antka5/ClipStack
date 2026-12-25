@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Impostazioni",
     export: "Esporta…",
     import: "Importa…",
-    import_note: "Le impostazioni del file sostituiscono quelle attuali. I nuovi limiti della cronologia valgono dopo qualche minuto.",
+    import_note: "Le impostazioni del file sostituiscono quelle attuali e le app da cui non salva si aggiungono alle tue. I nuovi limiti della cronologia valgono dopo qualche minuto.",
+    import_question: "Importare tutto ciò che è nel file?",
+    turns_off: |name| format!("Il file disattiva “{name}”."),
+    turns_on: |name| format!("Il file attiva “{name}”."),
+    import_rest: "Importa il resto",
+    import_all: "Importa tutto",
     not_settings: "Questo file non contiene impostazioni di Copylatch",
     settings_not_exported: "Le impostazioni non sono state esportate",
     sounds: SoundNames {
@@ -270,6 +275,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS non ha accettato questa copia",
     text_not_saved: "Il testo non è stato salvato",
     history_damaged: "La cronologia era danneggiata",
-    history_damaged_detail: "Copylatch ne ha iniziata una nuova. Il vecchio file è ancora nella sua cartella.",
+    history_recovered: |clips| format!("Copylatch ha recuperato tutto: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch ne ha iniziata una nuova con quello che si poteva leggere: {clips}. Il file danneggiato resta nella sua cartella fino al {day}."
+        )
+    },
+    delete_now: "Elimina ora",
+    settings_started_over: "Anche le impostazioni sono ripartite da capo. Scegli di nuovo le app da cui Copylatch non deve salvare.",
     cannot_open_detail: "Copylatch deve chiudersi. Controlla che il disco non sia pieno, poi riaprila.",
 };

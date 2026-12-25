@@ -49,7 +49,7 @@ pub fn remove(bundle: &Path, keep: Keep) -> Result<PathBuf, String> {
             let _ = login::set(true);
         }
     })?;
-    if let Err(why) = app().erase(keep) {
+    if let Err(why) = app().erase_data(keep) {
         explain(tr().not_all_deleted, &left(&why, keep));
     }
     if let Some(id) = id {
@@ -127,9 +127,14 @@ pub fn explain(title: &str, detail: &str) {
     let mtm = app().main_thread();
     let alert = by_hand(mtm, title, detail);
     if in_front_while(mtm, || alert.runModal()) == NSAlertFirstButtonReturn {
-        let folder = NSURL::fileURLWithPath(&NSString::from_str(&app().dir().to_string_lossy()));
-        NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[folder]));
+        show_folder();
     }
+}
+
+/// The folder of history and settings, in the Finder.
+pub fn show_folder() {
+    let folder = NSURL::fileURLWithPath(&NSString::from_str(&app().dir().to_string_lossy()));
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[folder]));
 }
 
 pub fn by_hand(mtm: MainThreadMarker, title: &str, detail: &str) -> Retained<NSAlert> {

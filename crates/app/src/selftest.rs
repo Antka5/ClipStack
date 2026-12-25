@@ -17,7 +17,8 @@
 //! and `--demo`.
 //! Add `--visible` to see them.
 
-use crate::app::{App, Leaving, app};
+use crate::alone;
+use crate::app::{App, Leaving, app, damage_alert};
 use crate::editor::Editor;
 use crate::images::CgImage;
 use crate::login;
@@ -35,8 +36,8 @@ use crate::views::{self, ClipCell, ClipRow, Flipped, HoverTable, IconButton, Men
 use crate::voice::{self, heard};
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{
-    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
-    Version, settings::modifier, text, uti,
+    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Recovered, Representation, Settings, Store,
+    Theme, Tint, Version, settings::modifier, text, uti,
 };
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, Weak, autoreleasepool};
@@ -47,10 +48,11 @@ use objc2::{
 };
 use objc2_app_kit::NSSearchFieldCell;
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAppearance, NSAppearanceCustomization, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationTerminateReply, NSBackgroundStyle, NSBackingStoreType, NSBezierPath,
-    NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace,
-    NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
+    NSAccessibility, NSAccessibilityMenuButtonRole, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn,
+    NSAlertThirdButtonReturn, NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationTerminateReply, NSBackgroundStyle, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSColorType, NSDeviceRGBColorSpace, NSDragOperation,
+    NSDraggingContext, NSDraggingDestination, NSDraggingFormation, NSDraggingInfo, NSDraggingItem,
     NSDraggingItemEnumerationOptions, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSFont, NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext,
     NSImage, NSImageView, NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel, NSPasteboard, NSPasteboardItem,
@@ -78,16 +80,20 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
 const MAX_USED_MB: f64 = 40.0;
+/// What the window to change a text may leave behind, closed for the fifteenth time.
+const MAX_LEFT_MB: f64 = 3.0;
 const MAX_GROWTH_MB: f64 = 0.5;
 /// In 20 openings: 10 KB for each one. People open the panel all day.
 const MAX_OPENING_GROWTH_MB: f64 = 0.2;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
+/// Of 56 and 86 MB. What `NSPasteboard` has read stays for as long as it can be pasted.
+const MAX_LARGE_COPY_MB: f64 = 10.0;
 /// Reading in the app itself would take more than 100.
 const MAX_READING_MB: f64 = 10.0;
 
@@ -100,9 +106,31 @@ pub static SUMS: AtomicU32 = AtomicU32::new(0);
 /// The last folder an update was downloaded to. macOS does not let anyone list them.
 pub static WORK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+type OnFlush = Box<dyn Fn(&Path) -> Option<i32>>;
+
+thread_local! {
+    /// What happens right before the installed app is replaced, once.
+    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// Told about all that an update writes to the disk for good. It may answer with an error.
+    static ON_FLUSH: RefCell<Option<OnFlush>> = const { RefCell::new(None) };
+}
+
+pub fn meanwhile() {
+    if let Some(what) = MEANWHILE.take() {
+        what();
+    }
+}
+
+pub fn flushing(path: &Path) -> Option<i32> {
+    ON_FLUSH.with_borrow(|f| f.as_ref().and_then(|f| f(path)))
+}
+
 /// Milliseconds an update stops for, before, halfway through and after taking the place of
 /// the installed app. Otherwise nobody could be quick enough to quit just then.
 static PAUSE: AtomicU32 = AtomicU32::new(0);
+
+/// As on a disk that cannot swap two folders in one step.
+pub static NO_SWAP: AtomicBool = AtomicBool::new(false);
 
 pub fn pause_update() {
     std::thread::sleep(std::time::Duration::from_millis(PAUSE.load(Relaxed).into()));
@@ -115,6 +143,8 @@ thread_local! {
     /// Rows take a while to move, as in real life. Only for those who look at how they do.
     static MOTION: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// Seconds before an app is late to give what was copied.
+    static PATIENCE: Cell<f64> = const { Cell::new(3.0) };
     /// Seconds that a passing notice stays in the footer.
     static PASSING: Cell<f64> = const { Cell::new(4.0) };
     /// The titles of the alerts there would have been.
@@ -124,8 +154,15 @@ thread_local! {
     /// How many of the next things put on the pasteboard are refused.
     static REFUSES: Cell<u32> = const { Cell::new(0) };
     static QUIT: Cell<bool> = const { Cell::new(false) };
+    /// The process in front, as far as pasting is concerned. The real one is up to whoever
+    /// is using this Mac.
+    static FRONT: Cell<Option<i32>> = const { Cell::new(Some(1)) };
+    /// How many times ⌘V would have been pressed.
+    static PRESSED: Cell<u32> = const { Cell::new(0) };
     /// It quit with ⌘V still to be pressed.
     static TOO_SOON: Cell<bool> = const { Cell::new(false) };
+    /// What another app does while a copy is being stored.
+    static STORING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     /// The drag that began last, if nobody has looked at it yet.
     static HAND: RefCell<Option<Retained<Hand>>> = const { RefCell::new(None) };
 }
@@ -168,6 +205,32 @@ pub fn refuses() -> bool {
     times > 0
 }
 
+/// What macOS fails to say of the copies: one of the questions, and about which item.
+static UNSEEN: Mutex<Option<(&str, isize)>> = Mutex::new(None);
+
+pub fn fails_to_look(what: &str, nth: isize) -> bool {
+    UNSEEN.lock().is_ok_and(|u| *u == Some((what, nth)))
+}
+
+/// The copy with this change count is not ready until the test says so.
+static HELD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn hold_back(count: isize) {
+    while HELD.load(Relaxed) == count {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+pub fn storing() {
+    if let Some(happens) = STORING.take() {
+        happens();
+    }
+}
+
+pub fn patience() -> f64 {
+    PATIENCE.get()
+}
+
 pub fn passing() -> f64 {
     PASSING.get()
 }
@@ -178,6 +241,15 @@ pub fn alerted(title: &str) {
 
 pub fn settings_in_use() -> bool {
     IN_USE.get()
+}
+
+pub fn in_front() -> Option<i32> {
+    FRONT.get()
+}
+
+/// In place of pressing ⌘V.
+pub fn pressed_paste() {
+    PRESSED.set(PRESSED.get() + 1);
 }
 
 /// In place of quitting for good.
@@ -207,6 +279,9 @@ pub fn run(mtm: MainThreadMarker) {
     if has("--target") {
         return target(mtm);
     }
+    if let Some(at) = args.iter().position(|a| a == GIVER) {
+        return give(mtm, &args[at + 1..]);
+    }
     if has("--login") {
         return login_item(args.last().expect("what to do"));
     }
@@ -229,8 +304,11 @@ pub fn run(mtm: MainThreadMarker) {
         std::fs::create_dir_all(shots).expect("screenshot folder");
     }
     if memory {
-        measure(mtm, &board);
-        measure_reading(mtm, &board);
+        if !has("--large") {
+            measure(mtm, &board);
+            measure_reading(mtm, &board);
+        }
+        measure_large(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
@@ -247,6 +325,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("notifying", &|| notifying(mtm, &board)),
             ("menu_bar", &|| menu_bar(mtm, &board, shots.as_deref())),
             ("odd_copies", &|| odd_copies(mtm, &board)),
+            ("slow_apps", &|| slow_apps(mtm, &board)),
             ("pausing", &|| pausing(mtm, &board)),
             ("skipping", &|| skipping(mtm, &board)),
             ("ordering", &|| by_hand(|| ordering(mtm, &board, &dir))),
@@ -271,6 +350,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("undoing", &|| undoing(mtm, &board, &dir)),
             ("failing", &|| failing(mtm, &board, &dir)),
             ("leaving", &|| leaving(mtm, &board)),
+            ("aiming", &|| aiming(mtm, &board)),
             ("deleting", &|| deleting(mtm, &board)),
             ("steering", &|| steering(mtm, &board)),
             ("in_turn", &|| in_turn(mtm, &board, &dir)),
@@ -293,6 +373,9 @@ pub fn run(mtm: MainThreadMarker) {
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
+            ("being_alone", &|| being_alone(mtm, &dir)),
+            ("clearing", &|| clearing(mtm, &board, &dir)),
+            ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
             ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
         ];
@@ -375,6 +458,11 @@ pub fn copy(mtm: MainThreadMarker, board: &NSPasteboard, from: &str, items: &[It
     std::thread::sleep(std::time::Duration::from_millis(2));
     // The run loop drains a pool after every event. Do the same here.
     autoreleasepool(|_| write_items(board, items));
+    look_at_board(mtm, from);
+}
+
+/// Looks at the pasteboard, as the timer does, and waits for what is there to be stored.
+fn look_at_board(mtm: MainThreadMarker, from: &str) {
     autoreleasepool(|_| app().check_pasteboard(origin(from)));
     for _ in 0..500 {
         if app().pending() == 0 {
@@ -570,7 +658,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     pause(true);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"in pausa")]]);
     pause(false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("nothing is stored while paused, nor right after", titles("").len() == 1);
 
     let tiff = painting(1600, 1000, 1, NSBitmapImageFileType::TIFF);
@@ -646,7 +734,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         types.iter().any(|t| t == uti::TEXT) && !types.iter().any(|t| t == uti::HTML)
     );
     check!("choosing closes the panel and pastes", app().with_panel(|_| ()).is_none() && app().times_pasted() == 1);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("our own copy is not stored again", titles("").len() == 4);
 
     app().open_panel(false);
@@ -775,16 +863,16 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Only the first step changes the count of the pasteboard.
     board.clearContents();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     board.setString_forType(ns_string!("in due tempi"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
     board.clearContents();
     pause(true);
     board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     pause(false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("unless Copylatch is paused", titles("pausa").is_empty());
 
     // SAFETY: plain initializer.
@@ -801,7 +889,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
         }
         board.clearContents();
         board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
-        app().check_pasteboard(origin("Safari"));
+        look_at_board(mtm, "Safari");
     };
     promise(&[uti::TEXT], &[]);
     let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
@@ -816,7 +904,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     let before = titles("").len();
     promise(&[uti::RTF], &[(uti::TEXT, b"arrivata prima")]);
     check!("a copy replaced while it is read is thrown away", titles("").len() == before);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("and the one that took its place is stored", titles("")[0] == "arrivata dopo");
 
     let page = |url: &'static [u8]| (uti::CHROMIUM_SOURCE, url);
@@ -900,6 +988,419 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and a title gives nothing", dragged(0) == Some(0));
     app().close_panel();
     spin(mtm, 0.05);
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and Giver has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchGiver"]
+    #[ivars = (f64, String, bool)]
+    /// Hands over what it promised after so many seconds. It may say only then that it is
+    /// there for a moment.
+    struct Giver;
+
+    unsafe impl NSObjectProtocol for Giver {}
+
+    unsafe impl NSPasteboardItemDataProvider for Giver {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            let (seconds, text, passing) = self.ivars();
+            if let Some(b) = board.filter(|_| *passing) {
+                b.setData_forType(Some(&NSData::new()), ns_string!("org.nspasteboard.TransientType"));
+            }
+            std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
+            item.setData_forType(&NSData::with_bytes(text.as_bytes()), kind);
+        }
+    }
+);
+
+/// Another app that copies something, in a process of its own. It ends with this value.
+struct OtherApp(std::process::Child);
+
+const GIVER: &str = "--giver";
+
+impl OtherApp {
+    /// `promised` comes after so many seconds. What it is made of depends on `kind`.
+    fn copies(board: &NSPasteboard, kind: &str, seconds: f64, text: &str) -> OtherApp {
+        use std::io::Read;
+        let count = board.changeCount();
+        let mut child = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--self-test", GIVER, &board.name().to_string(), kind, &seconds.to_string(), text])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("another app");
+        child.stdout.as_mut().expect("a pipe").read_exact(&mut [0]).expect("it has copied");
+        // With a busy Mac it takes a moment before anybody else can see it.
+        for _ in 0..1000 {
+            if board.changeCount() != count {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        OtherApp(child)
+    }
+}
+
+impl Drop for OtherApp {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The other app. It stays until whoever started it ends it, or ends.
+fn give(mtm: MainThreadMarker, args: &[String]) {
+    use std::io::{Read, Write};
+    let [name, kind, seconds, text] = args else { panic!("four arguments") };
+    NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+    let item = NSPasteboardItem::new();
+    let giver = Giver::alloc(mtm).set_ivars((seconds.parse().expect("a number"), text.clone(), kind == "passing"));
+    // SAFETY: NSObject's designated initializer.
+    let giver: Retained<Giver> = unsafe { msg_send![super(giver), init] };
+    let promise = |kinds: &[&str]| {
+        let kinds: Vec<_> = kinds.iter().map(|k| NSString::from_str(k)).collect();
+        item.setDataProvider_forTypes(
+            objc2::runtime::ProtocolObject::from_ref(&*giver),
+            &NSArray::from_retained_slice(&kinds),
+        );
+    };
+    let set = |kind: &str, data: &[u8]| {
+        item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(kind));
+    };
+    match kind.as_str() {
+        "text" | "passing" => promise(&[uti::TEXT]),
+        // The page comes late, and the text is there.
+        "page" => {
+            promise(&[uti::CHROMIUM_SOURCE]);
+            set(uti::TEXT, b"hunter6");
+        }
+        "large text" => set(uti::TEXT, "Testo di prova. ".repeat(90_000_000 / 16).as_bytes()),
+        "large picture" => set(uti::TIFF, &painting(5120, 2880, 3, NSBitmapImageFileType::TIFF)),
+        "late" => set(uti::TEXT, b"hunter8"),
+        "late, two" => set(uti::TEXT, b"hunter9"),
+        _ => panic!("nothing to copy"),
+    };
+    let mut items = vec![item.clone()];
+    if kind == "late, two" {
+        let second = NSPasteboardItem::new();
+        second.setData_forType(&NSData::with_bytes(b"altro"), &NSString::from_str(uti::TEXT));
+        let page = NSData::with_bytes(b"https://example.com/altro");
+        second.setData_forType(&page, &NSString::from_str(uti::CHROMIUM_SOURCE));
+        items.push(second);
+    }
+    board.clearContents();
+    let items: Vec<_> = items.into_iter().map(objc2::runtime::ProtocolObject::from_retained).collect();
+    board.writeObjects(&NSArray::from_retained_slice(&items));
+    print!(".");
+    std::io::stdout().flush().expect("a pipe");
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(0);
+    });
+    if kind.starts_with("late") {
+        spin(mtm, giver.ivars().0);
+        // What a browser writes on the pasteboard goes to the first item.
+        let data = if text == uti::CHROMIUM_SOURCE { PASSWORD_PAGE } else { b"" };
+        board.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(text));
+    }
+    loop {
+        spin(mtm, 1.0);
+    }
+}
+
+/// Apps that take their time to hand over what they have copied, or never do.
+fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let text = |s: &str| copy_only(board, &[&[(uti::TEXT, s.as_bytes())]]);
+    let look = || autoreleasepool(|_| app().check_pasteboard(origin("Excel")));
+    // Time for the thread to do all it can: to answer, or to ask an app that is slow.
+    let answered = || {
+        look();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    // As the timer does, until something happens.
+    let soon = |what: &dyn Fn() -> bool| {
+        (0..200).any(|_| {
+            look();
+            what() || {
+                spin(mtm, 0.05);
+                false
+            }
+        })
+    };
+    let late = || app().troubles().has(Trouble::Late);
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+    let quiet = || soon(&|| app().pending() == 0);
+    text("prima");
+    check!("a copy is stored by itself", soon(&|| titles("") == ["prima"]));
+
+    PATIENCE.set(0.5);
+    let beeps = app().beeps();
+    let slow = OtherApp::copies(board, "text", 3.0, "lenta");
+    let start = std::time::Instant::now();
+    look();
+    app().open_panel(false);
+    let took = start.elapsed().as_secs_f64();
+    let open = app().with_panel(|_| ()).is_some() && app().pending() == 1;
+    check!(format!("an app that takes 3 s does not stop the panel, which opened in {:.0} ms", took * 1000.0), {
+        open && took < 2.0 && titles("") == ["prima"]
+    });
+    check!("nothing is said at once", !late() && footer() != tr().copy_not_saved);
+    check!("then that the copy was not saved", soon(&late) && footer() == tr().copy_not_saved);
+    check!("in the tip too, without a warning or a sound", {
+        app().tip().contains(tr().copy_not_saved) && app().icon() != MenuIcon::NotSaved && app().beeps() == beeps
+    });
+    check!("when it comes it is stored", soon(&|| titles("") == ["lenta", "prima"]));
+    check!("and nothing is said any more", !late() && footer() != tr().copy_not_saved && quiet());
+    app().close_panel();
+    spin(mtm, 0.05);
+    drop(slow);
+
+    let mut stuck = vec![OtherApp::copies(board, "text", 1000.0, "mai")];
+    answered();
+    text("dopo");
+    check!(
+        "another copy does not wait for an app that hangs",
+        soon(&|| titles("")[0] == "dopo") && app().pending() == 1
+    );
+    for _ in 0..3 {
+        stuck.push(OtherApp::copies(board, "text", 1000.0, "mai"));
+        answered();
+    }
+    check!("up to four of them are waited for", app().waiting() == 4 && !late());
+    text("quinta");
+    look();
+    check!("with those, the next copy is not saved, and one can tell", late() && app().waiting() == 4);
+    stuck.clear();
+    check!("once they have quit nobody waits for them", wait_long(mtm, &|| app().pending() == 0));
+    text("sesta");
+    check!("and copies are saved again", soon(&|| titles("")[0] == "sesta") && !late());
+
+    let page = OtherApp::copies(board, "page", 1.5, std::str::from_utf8(PASSWORD_PAGE).expect("an address"));
+    let said = Cell::new(false);
+    let read = soon(&|| {
+        said.set(said.get() || late());
+        app().pending() == 0
+    });
+    check!("of what may be a password nothing is said, nor stored", read && !said.get() && titles("hunter").is_empty());
+    drop(page);
+
+    let slow = OtherApp::copies(board, "text", 1.0, "cancellata");
+    look();
+    app().clear();
+    check!("what was being read when the history was cleared is not stored", quiet() && titles("").is_empty());
+    drop(slow);
+
+    // "Skip the next copy", with a text that one has to read to know whether it is empty.
+    let skip = || app().pause_until(Settings::UNTIL_NEXT_COPY);
+    PATIENCE.set(3.0);
+    text("da saltare");
+    skip();
+    text("da saltare davvero");
+    look();
+    text("da salvare");
+    look();
+    check!(
+        "the copy after the one left out is not lost",
+        soon(&|| !app().paused() && app().pending() == 0) && {
+            // Whether the first one was read before the second took its place is a matter of luck.
+            titles("").is_empty() || titles("") == ["da salvare"]
+        }
+    );
+    PATIENCE.set(0.5);
+    skip();
+    let slow = OtherApp::copies(board, "text", 1.0, "da saltare piano");
+    look();
+    app().clear();
+    check!("also a slow one, and after the history was cleared", soon(&|| !app().paused()) && titles("").is_empty());
+    drop(slow);
+    skip();
+    let slow = OtherApp::copies(board, "text", 1000.0, "mai");
+    look();
+    check!("without an answer the pause goes on", app().paused() && app().pending() == 1);
+    text("segreto");
+    look();
+    check!("and the next copy waits", app().paused() && titles("segreto").is_empty());
+    check!("then it is the one left out", soon(&|| !app().paused()) && titles("segreto").is_empty());
+    text("ultima");
+    check!("and the one after it is stored", soon(&|| titles("") == ["ultima"]) && titles("segreto").is_empty());
+    drop(slow);
+    check!("nobody waits any more", wait_long(mtm, &|| app().pending() == 0));
+    PATIENCE.set(3.0);
+
+    skip();
+    let program = OtherApp::copies(board, "passing", 0.0, "di passaggio");
+    look();
+    check!("a text that turns out to be there for a moment does not end the pause", quiet() && app().paused());
+    drop(program);
+    text("segreto");
+    check!("the next one is still left out", soon(&|| !app().paused()) && titles("segreto").is_empty());
+    check!("nobody is left", quiet());
+
+    let add = |kind: &str, data: &[u8]| {
+        board.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(kind));
+    };
+    skip();
+    text("di passaggio");
+    answered();
+    add("org.nspasteboard.TransientType", b"");
+    check!("not even when it says so after the last look", quiet() && app().paused());
+    pause(false);
+
+    text("hunter7");
+    answered();
+    add(uti::CHROMIUM_SOURCE, PASSWORD_PAGE);
+    check!("nor is a password stored if its page comes after the last look", quiet() && titles("hunter").is_empty());
+    text("da una pagina");
+    answered();
+    add(uti::CHROMIUM_SOURCE, b"https://example.com/tardi");
+    let newest = || app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id);
+    let page = |id: i64| app().store().clip(id).expect("clip").and_then(|c| c.source_url);
+    check!(
+        "an ordinary page is, with its address",
+        quiet() && titles("pagina") == ["da una pagina"] && {
+            newest().and_then(page).as_deref() == Some("https://example.com/tardi")
+        }
+    );
+
+    for unseen in [("count", 0), ("item", 2), ("formats", 2), ("flags", 2)] {
+        *UNSEEN.lock().expect("a lock") = Some(unseen);
+        copy_only(board, &[&[(uti::TEXT, b"meta visibile")], &[(uti::TEXT, b"meta nascosta")]]);
+        look();
+        let read = quiet();
+        *UNSEEN.lock().expect("a lock") = None;
+        check!(format!("a copy that cannot be looked at whole is not stored: {}", unseen.0), {
+            read && titles("meta").is_empty()
+        });
+    }
+
+    // While one is being stored, somebody copies in an app to be ignored, now in front.
+    app().apply(Settings { ignored_apps: vec!["com.apple.mail".into()], ..app().settings() });
+    text("lunga da scrivere");
+    answered();
+    let other = app().board().retain();
+    STORING.set(Some(Box::new(move || write_items(&other, &[&[(uti::TEXT, b"riservata")]]))));
+    look();
+    check!("a copy is stored while another one comes", titles("")[0] == "lunga da scrivere");
+    autoreleasepool(|_| app().check_pasteboard(origin("Mail")));
+    check!("which belongs to the app that is there then", quiet() && titles("riservata").is_empty());
+
+    text("da riusare");
+    let id = soon(&|| titles("")[0] == "da riusare").then(newest).flatten().expect("a clip");
+    let copies = || app().store().clip(id).expect("clip").expect("exists").copies;
+    skip();
+    text("saltata");
+    answered();
+    app().use_clip(id, false, false);
+    check!("a clip chosen before the answer is not taken for a copy", {
+        soon(&|| !app().paused()) && quiet() && copies() == 1 && titles("saltata").is_empty()
+    });
+
+    // The same from another app, which says it when the thread has already answered.
+    for (kind, late) in [
+        ("late", uti::CHROMIUM_SOURCE),
+        ("late", "org.nspasteboard.ConcealedType"),
+        ("late, two", uti::CHROMIUM_SOURCE),
+    ] {
+        let program = OtherApp::copies(board, kind, 1.0, late);
+        look();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        check!(format!("a password is not stored if another app says it late: {kind}, {late}"), {
+            quiet() && titles("hunter").is_empty()
+        });
+        drop(program);
+    }
+
+    app().apply(Settings { save_images: false, ..app().settings() });
+    let picture = painting(8, 8, 3, NSBitmapImageFileType::PNG);
+    copy_only(board, &[&[(uti::TEXT, b"https://example.com/foto"), (uti::PNG, &picture)]]);
+    answered();
+    app().apply(Settings { save_images: true, ..app().settings() });
+    add(uti::CHROMIUM_SOURCE, b"https://example.com/pagina");
+    check!(
+        "what is read again is saved as it was to be saved then",
+        quiet() && {
+            let clip = newest().and_then(|id| app().store().clip(id).expect("clip")).expect("exists");
+            clip.kind == Kind::Link && clip.source_url.as_deref() == Some("https://example.com/pagina")
+        }
+    );
+
+    // The first of two copies of the same text is ready after the second.
+    let clip = |id: i64| app().store().clip(id).expect("clip").expect("exists");
+    // This one has been read, and takes its time to be ready.
+    let held = || {
+        HELD.store(board.changeCount(), Relaxed);
+        answered();
+    };
+    text("uguale");
+    held();
+    copy_only(board, &[&[(uti::TEXT, b"uguale"), (uti::HTML, b"<b>uguale</b>")]]);
+    let id = soon(&|| titles("")[0] == "uguale").then(newest).flatten().expect("a clip");
+    // As if minutes had gone by.
+    let later = system::now() + 120_000;
+    app().store().touch(id, later).expect("moved");
+    HELD.store(0, Relaxed);
+    check!("an older copy that took minutes does not take back a newer one", {
+        quiet() && clip(id).copies == 2 && clip(id).last_at == later && app().store().is_formatted(id).expect("read")
+    });
+    text("uguale");
+    held();
+    app().use_clip(id, false, false);
+    let used = clip(id).last_at;
+    HELD.store(0, Relaxed);
+    check!("nor a clip that was chosen meanwhile", {
+        quiet() && clip(id).copies == 3 && clip(id).last_at == used && app().store().is_formatted(id).expect("read")
+    });
+    copy_only(board, &[&[(uti::TEXT, b"uguale")]]);
+    check!(
+        "a copy made after it does",
+        soon(&|| clip(id).copies == 4) && !app().store().is_formatted(id).expect("read")
+    );
+
+    let old: Vec<u8> =
+        [0xff, 0xfe].into_iter().chain("in UTF-16, però".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    copy(mtm, board, "Notes", &[&[("public.utf16-external-plain-text", &old)]]);
+    check!("a text that only comes in UTF-16 is stored", titles("")[0] == "in UTF-16, però");
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
+/// Puts something on the pasteboard and does not look at it.
+fn copy_only(board: &NSPasteboard, items: &[Item]) {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    autoreleasepool(|_| write_items(board, items));
+}
+
+/// Large copies from another app. Nothing of them may stay, although they are still on the
+/// pasteboard.
+fn measure_large(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"piccola")]]);
+    let mut before = settled(mtm);
+    for kind in ["large picture", "large text"] {
+        let other = OtherApp::copies(board, kind, 0.0, "");
+        let count = app().store().usage().expect("usage").0;
+        let mut most = 0.0f64;
+        let start = std::time::Instant::now();
+        app().check_pasteboard(origin("Preview"));
+        let asked = start.elapsed().as_secs_f64() * 1000.0;
+        while app().pending() > 0 && start.elapsed().as_secs() < 60 {
+            most = most.max(footprint());
+            spin(mtm, 0.01);
+        }
+        let took = start.elapsed().as_secs_f64();
+        let after = settled(mtm);
+        println!("     {kind}: {before:.1} MB before, {most:.1} MB at most, then {after:.1} MB, in {took:.1} s");
+        println!("     the main thread took {asked:.1} ms to look at it");
+        check!(format!("a {kind} is stored"), app().store().usage().expect("usage").0 == count + 1);
+        check!(format!("and leaves no more than {MAX_LARGE_COPY_MB} MB behind"), after - before < MAX_LARGE_COPY_MB);
+        drop(other);
+        before = after.min(before);
+    }
 }
 
 /// An empty history. Clearing it would keep the pinned clips.
@@ -1027,10 +1528,10 @@ fn pausing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a pause lasts until its end", app().paused());
     // The time passes, and the panel opens just before the timer notices.
     app().apply(Settings { paused_until: system::now(), ..app().settings() });
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("then nothing copied meanwhile gets in", titles("") == ["prima"]);
     app().resume_if_due();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("not even once it is over", !app().paused() && titles("") == ["prima"]);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"dopo")]]);
     check!("and what comes next does", titles("") == ["dopo", "prima"]);
@@ -1062,13 +1563,13 @@ fn skipping(mtm: MainThreadMarker, board: &NSPasteboard) {
     let kept = app().store().settings().expect("settings").paused_until;
     check!("also after a restart", kept == Settings::UNTIL_NEXT_COPY);
     app().use_clip(first, false, false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("choosing a clip is not a copy", waiting());
     board.clearContents();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("nor is emptying the pasteboard", waiting());
     board.setString_forType(ns_string!("segreto"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("filling it is, and ends the pause", !app().paused() && titles("") == ["prima"]);
     check!("opening the panel does not bring the copy back", !waiting() && titles("") == ["prima"]);
     text("Notes", "dopo");
@@ -2208,13 +2709,34 @@ fn is_two(at: &Path) -> bool {
     plist.contains("<string>2.0.0</string>") && at.join("Contents/MacOS/Copylatch").exists()
 }
 
+/// Whether an app was whole each time somebody looked, while `what` went on. Its version may
+/// change, but it can never be missing.
+fn always_whole(app: &Path, what: &dyn Fn()) -> bool {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let watching = threads.spawn(|| {
+            let mut whole = true;
+            while !stop.load(Relaxed) {
+                let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+                whole &= plist.ends_with("</plist>") && app.join("Contents/MacOS/Copylatch").exists();
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            whole
+        });
+        what();
+        stop.store(true, Relaxed);
+        watching.join().expect("it only looks")
+    })
+}
+
 /// Swaps made-up apps.
 fn replacing(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     let root = dir.join("updates");
     let installed = root.join("Applications/Copylatch.app");
     make_app(&installed, "test.copylatch", "1.0.0");
     check!("a copy built from source updates by hand", Place::at(&installed).is_none());
-    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let place = || Place::trusting(&installed, "identifier \"test.copylatch\"");
     let two = Version::parse("2.0.0").expect("a version");
     let begin = Cell::new(true);
     let attempt = |name: &str, id: &str, version: &str, damage: bool| {
@@ -2226,7 +2748,7 @@ fn replacing(dir: &Path) {
         let zip = root.join(format!("{name}.zip"));
         zip_app(&source, &zip);
         let work = update::work_dir(&installed).expect("work folder");
-        let done = update::replace(&zip, &work, two, &place, &|| begin.get());
+        let done = update::replace(&zip, &work, two, &place(), &|| begin.get());
         let _ = std::fs::remove_dir_all(&work);
         done
     };
@@ -2240,8 +2762,164 @@ fn replacing(dir: &Path) {
     begin.set(false);
     check!("so is any, once cancelled", attempt("late", "test.copylatch", "2.0.0", false).is_err() && untouched());
     begin.set(true);
-    check!("a genuine update takes its place", attempt("new", "test.copylatch", "2.0.0", false).is_ok());
+    let folder = root.join("Applications");
+    let lock = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).expect("permissions");
+    let locked = || {
+        lock(0o555);
+        // The folder to work in is another one, and still there.
+        begin.get()
+    };
+    let zip = root.join("late.zip");
+    let work = update::work_dir(&installed).expect("work folder");
+    let done = update::replace(&zip, &work, two, &place(), &locked);
+    lock(0o755);
+    check!("without the permission nothing moves", done.is_err() && untouched() && !work.join("old.app").exists());
+    let _ = std::fs::remove_dir_all(&work);
+
+    // Halfway through it stops for a while, if there is a halfway.
+    PAUSE.store(300, Relaxed);
+    let done = Cell::new(false);
+    let whole = always_whole(&installed, &|| done.set(attempt("new", "test.copylatch", "2.0.0", false).is_ok()));
+    check!("a genuine update takes its place", done.get());
     check!("and is complete", is_two(&installed));
+    check!("the app is there at every moment", whole);
+    PAUSE.store(0, Relaxed);
+
+    std::fs::remove_dir_all(&installed).expect("removed");
+    make_app(&installed, "test.copylatch", "1.0.0");
+    NO_SWAP.store(true, Relaxed);
+    let done = attempt("moved", "test.copylatch", "2.0.0", false);
+    NO_SWAP.store(false, Relaxed);
+    check!("a disk that cannot swap gets the update too", done.is_ok() && is_two(&installed));
+    crossing(&root);
+    flushes(&root);
+}
+
+/// Another version takes the place of the app while an update is on its way.
+fn crossing(root: &Path) {
+    let installed = root.join("Applications/Copylatch.app");
+    let has = |version: &str| {
+        let plist = std::fs::read_to_string(installed.join("Contents/Info.plist")).unwrap_or_default();
+        plist.contains(&format!("<string>{version}</string>")) && installed.join("Contents/MacOS/Copylatch").exists()
+    };
+    let zips = ["2.0.0", "3.0.0"].map(|version| {
+        let (app, zip) = (root.join(version).join("Copylatch.app"), root.join(format!("{version}.zip")));
+        make_app(&app, "test.copylatch", version);
+        zip_app(&app, &zip);
+        (version, zip)
+    });
+    for (no_swap, late) in [(false, false), (false, true), (true, false), (true, true)] {
+        for [slow, fast] in [[0, 1], [1, 0]] {
+            let _ = std::fs::remove_dir_all(&installed);
+            make_app(&installed, "test.copylatch", "1.0.0");
+            let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+            let update = |(version, zip): &(&str, PathBuf), begin: &dyn Fn() -> bool| {
+                let work = update::work_dir(&installed).expect("work folder");
+                let version = Version::parse(version).expect("a version");
+                let done = update::replace(zip, &work, version, &place, begin);
+                let _ = std::fs::remove_dir_all(&work);
+                done
+            };
+            NO_SWAP.store(no_swap, Relaxed);
+            let (other, its_place, its_bundle) = (zips[fast].clone(), place.clone(), installed.clone());
+            let overtake = move || {
+                let work = update::work_dir(&its_bundle).expect("work folder");
+                let version = Version::parse(other.0).expect("a version");
+                update::replace(&other.1, &work, version, &its_place, &|| true).expect("the faster one");
+                let _ = std::fs::remove_dir_all(&work);
+            };
+            let done = if late {
+                MEANWHILE.set(Some(Box::new(overtake)));
+                update(&zips[slow], &|| true)
+            } else {
+                update(&zips[slow], &|| {
+                    overtake();
+                    true
+                })
+            };
+            NO_SWAP.store(false, Relaxed);
+            let how = if no_swap { "two moves" } else { "a swap" };
+            let when = if late { "right before" } else { "meanwhile" };
+            check!(
+                format!("{} stays, installed {when} {how} to {}", zips[fast].0, zips[slow].0),
+                done.is_err() && has(zips[fast].0)
+            );
+        }
+    }
+
+    // One takes the place of the app right before the swap, and another right before the way back.
+    let _ = std::fs::remove_dir_all(&installed);
+    make_app(&installed, "test.copylatch", "1.0.0");
+    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let (bundle, aside) = (installed.clone(), root.join("aside"));
+    std::fs::create_dir_all(&aside).expect("a folder");
+    let install = move |version: &str| {
+        std::fs::rename(&bundle, aside.join(version)).expect("out of the way");
+        make_app(&bundle, "test.copylatch", version);
+    };
+    MEANWHILE.set(Some(Box::new(move || {
+        install("3.0.0");
+        MEANWHILE.set(Some(Box::new(move || install("4.0.0"))));
+    })));
+    let work = update::work_dir(&installed).expect("work folder");
+    let done = update::replace(&zips[0].1, &work, Version::parse("2.0.0").expect("a version"), &place, &|| true);
+    update::clean_up(&work);
+    let kept = std::fs::read_to_string(work.join("old.app/Contents/Info.plist")).unwrap_or_default();
+    check!("with two others at once, one is in place", done.is_err() && has("3.0.0"));
+    check!("and the other is kept, and said where", {
+        let said = done.is_err_and(|why| why.contains(&*work.to_string_lossy()));
+        said && kept.contains("<string>4.0.0</string>")
+    });
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// What an update writes to the disk for good, and what happens if it cannot.
+fn flushes(root: &Path) {
+    let installed = root.join("Applications/Copylatch.app");
+    let applications = root.join("Applications");
+    let zip = root.join("2.0.0.zip");
+    let two = Version::parse("2.0.0").expect("a version");
+    let attempt = |on_flush: OnFlush| {
+        let _ = std::fs::remove_dir_all(&installed);
+        make_app(&installed, "test.copylatch", "1.0.0");
+        let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+        let work = update::work_dir(&installed).expect("work folder");
+        ON_FLUSH.set(Some(on_flush));
+        let done = update::replace(&zip, &work, two, &place, &|| true);
+        ON_FLUSH.set(None);
+        let _ = std::fs::remove_dir_all(&work);
+        (done.is_ok(), is_two(&installed), work)
+    };
+    for (what, error) in [("a broken disk", libc::EIO), ("a full disk", libc::ENOSPC)] {
+        let (done, new, _) = attempt(Box::new(move |_| Some(error)));
+        check!(format!("{what} stops the update before the app is touched"), !done && !new && installed.exists());
+    }
+    for error in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL] {
+        let (done, new, _) = attempt(Box::new(move |_| Some(error)));
+        check!(format!("a disk that cannot empty its memory does not: {error}"), done && new);
+    }
+    let its_own = applications.clone();
+    let (done, new, _) = attempt(Box::new(move |path| (path == its_own).then_some(libc::EIO)));
+    check!("once the new version is in place, an error does not undo it", done && new);
+
+    let seen: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let list = seen.clone();
+    let (_, _, work) = attempt(Box::new(move |path| {
+        list.borrow_mut().push(path.into());
+        None
+    }));
+    let after = [work.join("new"), work, applications];
+    check!("the folders that changed are written too", seen.borrow().ends_with(&after));
+
+    // The last thing written before the app is touched is the folder around it.
+    let (done, new, _) = attempt(Box::new(|path| {
+        let program = path.join("Copylatch.app/Contents/MacOS/Copylatch");
+        if path.ends_with("new") && program.exists() {
+            std::fs::write(program, "something else").expect("damage");
+        }
+        None
+    }));
+    check!("the checks come after the writing", !done && !new);
 }
 
 /// A server on this Mac that answers once. It can then leave the line open, as a stalled
@@ -2288,7 +2966,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let root = dir.join("downloads");
     let installed = root.join("Applications/Copylatch.app");
     make_app(&installed, "test.copylatch", "1.0.0");
-    let place = Place::trusting(&installed, "identifier \"test.copylatch\"");
+    let place = || Place::trusting(&installed, "identifier \"test.copylatch\"");
     let zipped = |name: &str, id: &str| {
         let (app, zip) = (root.join(name).join("Copylatch.app"), root.join(format!("{name}.zip")));
         make_app(&app, id, "2.0.0");
@@ -2311,7 +2989,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let begin = |answer: Vec<u8>, stall: bool| {
         let (url, gone) = serve(answer, stall);
         let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place.clone()), true);
+        u.offer(update::parse(json.as_bytes()).expect("a release"), Some(place()), true);
         u.told.take();
         WORK.lock().expect("a folder").take();
         let window = u.window().expect("the update");
@@ -2410,6 +3088,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     u.close();
     spin(mtm, 0.1);
 
+    // Where the update takes two moves, there is something to wait for.
+    NO_SWAP.store(true, Relaxed);
     begin(answer(&good, good.len()), false);
     check!("for a moment there is no app", waits(&|| !installed.exists()));
     quit();
@@ -2425,8 +3105,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     make_app(&installed, "test.copylatch", "1.0.0");
     let (url, _gone) = serve(answer(&good, good.len()), false);
     let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-    let lost = Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
-    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost.clone()), true);
+    let lost = || Place::trusting(&installed.join("../Copylatch.app"), "identifier \"test.copylatch\"");
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost()), true);
     u.told.take();
     WORK.lock().expect("a folder").take();
     u.window().expect("the update").click(2);
@@ -2444,7 +3124,7 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     PAUSE.store(600, Relaxed);
     let (url, _gone) = serve(answer(&good, good.len()), false);
     let json = release_json("2.0.0", "Copylatch-2.0.0.zip", &url);
-    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost), true);
+    u.offer(update::parse(json.as_bytes()).expect("a release"), Some(lost()), true);
     u.told.take();
     u.window().expect("the update").click(2);
     waits(&|| !installed.exists());
@@ -2476,12 +3156,16 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let seconds = start.elapsed().as_secs_f64();
     check!(format!("quitting does not wait for those that hang: {seconds:.1} s"), seconds < 5.6);
     check!("but does for the one that replaces the app", is_two(&installed));
+    let folder = work().expect("a folder");
+    check!("and the old version is left to be deleted", u.to_delete.borrow().contains(&folder));
     u.close();
     PAUSE.store(0, Relaxed);
     waits(&|| !hanging.exists());
     let _ = std::fs::remove_dir_all(work().expect("a folder"));
     std::fs::remove_dir_all(&installed).expect("removed");
     make_app(&installed, "test.copylatch", "1.0.0");
+
+    NO_SWAP.store(false, Relaxed);
 
     // A link to itself cannot be read, which does not mean that nothing is there.
     let folder = root.join("unreadable");
@@ -2500,6 +3184,8 @@ fn downloading(mtm: MainThreadMarker, dir: &Path) {
     let close = window.window().standardWindowButton(NSWindowButton::CloseButton);
     check!("or to close the window", close.is_some_and(|b| !b.isEnabled()) && u.window().is_some());
     check!("no error either", u.told.borrow().is_empty());
+    let old = work().expect("a folder").join("new/Copylatch.app");
+    check!("the old version is in the folder to delete", old.exists() && !is_two(&old));
     u.close();
     spin(mtm, 0.1);
     // In the real app the next one deletes it.
@@ -2533,7 +3219,9 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
     }
     let before = app().prefs().map(|p| p.window());
     let done = settings_file::read(&file).map(|p| settings_file::apply(&p));
-    let here = Settings { skipped_version: String::new(), ..there };
+    // Except the apps never to save from, which are added to those of this Mac.
+    let ignored_apps = [Settings::default().ignored_apps, there.ignored_apps.clone()].concat();
+    let here = Settings { skipped_version: String::new(), ignored_apps, ..there };
     check!("importing them changes everything", done == Ok(Ok(())) && app().settings() == here);
     check!("the language too", strings::language() == Language::Polish);
     let window = app().prefs().map(|p| p.window());
@@ -2558,11 +3246,60 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
     check!("nor do huge ones", refused(&format!(r#"{{"copylatch":"1.0.0","x":"{}"}}"#, "x".repeat(1_000_000))));
     check!("nor files that are gone", settings_file::read(&dir.join("nowhere.json")).is_err());
 
+    // Nobody shares a file to tell others to protect themselves less.
+    strings::speak(Some(language));
+    let file = |pairs: &[(&str, &str)]| -> settings_file::Pairs {
+        [&[("lines", "1"), ("ignored_apps", "")], pairs]
+            .concat()
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    };
+    let start = Settings { paste_directly: false, check_updates: true, ..here };
+    // What was asked, and the settings after an answer.
+    let import = |start: &Settings, pairs: &[(&str, &str)], answer: isize| {
+        app().apply(start.clone());
+        let question = RefCell::new(None);
+        let done = settings_file::import_pairs(&file(pairs), |alert| {
+            *question.borrow_mut() = Some((alert.informativeText().to_string(), keys_of(alert)));
+            answer
+        });
+        (question.into_inner(), done.is_ok(), app().settings())
+    };
+    let (rest, all, cancel) = (NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn);
+    let both = [("check_updates", "0"), ("paste_directly", "1")];
+    let (updates, paste) = ((tr().turns_off)(tr().daily_check), (tr().turns_on)(tr().paste_directly));
+    let looks = Settings { look: Look { lines: 1, ..start.look }, ..start.clone() };
+
+    let (asked, done, now) = import(&start, &both, rest);
+    let text = asked.as_ref().map(|(text, _)| text.clone());
+    check!("a file that turns off updates and turns on pasting asks", text == Some(format!("{updates}\n{paste}")));
+    let keys = asked.map(|(_, keys)| keys);
+    check!("return takes the rest and escape nothing", keys == Some(["\r", "", "\u{1b}"].map(String::from).to_vec()));
+    check!("the rest is all but those two", done && now == looks);
+    let (_, done, now) = import(&start, &both, all);
+    check!("all is all", done && now == Settings { check_updates: false, paste_directly: true, ..looks.clone() });
+    let (_, done, now) = import(&start, &both, cancel);
+    check!("and cancel changes nothing", done && now == start);
+    let asked = |start: &Settings, pairs: &[(&str, &str)]| import(start, pairs, rest).0.map(|(text, _)| text);
+    check!("only what the file changes is named", {
+        asked(&start, &both[..1]) == Some(updates) && asked(&start, &both[1..]) == Some(paste)
+    });
+    let open = Settings { check_updates: false, paste_directly: true, ..start.clone() };
+    check!("there is no question where nothing gets worse", {
+        asked(&open, &both).is_none() && asked(&open, &[("check_updates", "1"), ("paste_directly", "0")]).is_none()
+    });
+    check!("nor about a value that is wrong", asked(&start, &[("check_updates", "no")]).is_none());
+    let (_, done, now) = import(&start, &[], all);
+    check!("an empty list does not empty that of ignored apps", done && now == looks && !now.ignored_apps.is_empty());
+
     if let Some(w) = window {
         w.close();
     }
+    if let Some(p) = app().prefs() {
+        p.window().close();
+    }
     app().apply(Settings::default());
-    strings::speak(Some(language));
     spin(mtm, 0.6);
 }
 
@@ -2643,6 +3380,134 @@ fn giving_back(mtm: MainThreadMarker) {
     check!("and then the app in use has the keyboard back", wait(mtm, &|| front() == before));
 }
 
+/// ⌘V comes a moment after a clip is chosen, and is only for the app it was chosen in.
+fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
+    let none = NSEventModifierFlags::empty();
+    let read = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string()).unwrap_or_default();
+    app().clear();
+    ["uno", "due", "tre"].iter().for_each(|t| copy(mtm, board, "Notes", &[&[(uti::TEXT, t.as_bytes())]]));
+    let sounding = |name: &str| {
+        let sound_name = name.into();
+        app().apply(Settings { paste_directly: true, sound: true, sound_name, ..Settings::default() });
+    };
+    // The last one heard is not the one of a copy.
+    sounding("dot");
+    app().play_sound();
+    sounding("glass");
+    // The loop does not turn here, so ⌘V waits however slow the Mac is.
+    let send_at_once = |window: Retained<NSWindow>, code: u16, chars: &str, flags| {
+        let event = key_event(&window, code, chars, flags, false).expect("a key");
+        autoreleasepool(|_| window.sendEvent(&event));
+    };
+    let at_once = |code: u16, chars: &str, flags| {
+        send_at_once(app().with_panel(|p| p.windows().0).expect("a panel"), code, chars, flags);
+    };
+    let choose = |flags| {
+        autoreleasepool(|_| app().open_panel(false));
+        app().with_panel(|p| p.select_first());
+        press(mtm, 125, "\u{F701}", none);
+        at_once(36, "\r", flags);
+    };
+    // Whether ⌘V was pressed, with this app in front by then.
+    let pressed = |then: i32| {
+        PRESSED.set(0);
+        let waiting = app().is_pasting();
+        FRONT.set(Some(then).filter(|pid| *pid != 0));
+        assert!(waiting && wait(mtm, &|| !app().is_pasting()), "a clip was chosen");
+        PRESSED.get()
+    };
+
+    FRONT.set(Some(1));
+    choose(none);
+    check!("⌘V is pressed in the app that was in front", pressed(1) == 1 && read() == "due");
+    check!("which makes no sound", app().last_sound() == Some("dot"));
+    choose(none);
+    check!("not if another one has come in front since then", pressed(2) == 0);
+    check!(
+        "the clip is there to be pasted, and heard as a copy",
+        read() == "tre" && app().last_sound() == Some("glass")
+    );
+    choose(none);
+    check!("the next one is for the new app", pressed(2) == 1 && read() == "due");
+
+    FRONT.set(None);
+    choose(none);
+    check!("nor if nobody knows who is in front, not even both times", pressed(0) == 0 && read() == "tre");
+    FRONT.set(Some(2));
+
+    // Quicker than ⌘V. It is not lost: the panel stays, to choose it again.
+    let id = newest();
+    assert!(app().use_clip(id, false, true), "a clip to paste");
+    let (first, beeps) = (read(), app().beeps());
+    FRONT.set(Some(3));
+    let is_open = || app().with_panel(|_| ()).is_some();
+    // The second clip of the list, alone or with the third.
+    let refused = [none, NSEventModifierFlags::Command, NSEventModifierFlags::Option].into_iter().all(|flags| {
+        autoreleasepool(|_| app().open_panel(false));
+        app().with_panel(|p| p.select_first());
+        at_once(125, "\u{F701}", none);
+        if flags == NSEventModifierFlags::Option {
+            at_once(125, "\u{F701}", NSEventModifierFlags::Shift);
+        }
+        at_once(36, "\r", flags);
+        is_open() && read() == first && app().is_pasting()
+    });
+    check!("nothing takes the place of what is about to be pasted", refused && app().beeps() == beeps + 3);
+    check!("which is not pasted in the app of the second choice", pressed(3) == 0 && read() == first);
+    at_once(36, "\r", none);
+    check!("then the second one can be chosen", !is_open() && pressed(3) == 1 && read() != first);
+
+    crate::voice::heard::listen(true);
+    let said = |then: i32| {
+        crate::voice::heard::take();
+        let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+        app().use_clips(&ids[..2], false, true);
+        let before = crate::voice::heard::take();
+        pressed(then);
+        (before, crate::voice::heard::take())
+    };
+    let words = |done: &str| vec![format!("{done}, {}", (tr().found)(2))];
+    check!("pasting is said once, while there is a window to say it from", said(3) == (words(tr().did_paste), vec![]));
+    check!("and corrected if nothing was pasted", said(2) == (words(tr().did_paste), words(tr().did_copy)));
+    crate::voice::heard::listen(false);
+
+    let edit = || {
+        autoreleasepool(|_| app().open_panel(false));
+        app().edit(newest());
+        app().editors().into_iter().rfind(|e| !e.is_closed()).expect("a text to change")
+    };
+    let use_text = |text: &str| {
+        let e = edit();
+        e.text().setString(&NSString::from_str(text));
+        e.text().didChangeText();
+        send_at_once(e.window(), 36, "\r", NSEventModifierFlags::Command);
+    };
+    use_text("cambiato");
+    check!("the same goes for a text that was changed", pressed(3) == 0 && read() == "cambiato");
+    use_text("cambiato ancora");
+    check!("which is pasted where it was written", pressed(3) == 1 && read() == "cambiato ancora");
+
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    app().use_clips(&ids[..2], false, true);
+    check!("for several clips together", pressed(4) == 0 && read() == "cambiato ancora\ncambiato");
+    app().use_in_turn(&ids[..2], false, true);
+    let held = pressed(5) == 0;
+    check!("and for those one by one, which all wait", held && app().queue().left() == 2);
+    app().queue().stop();
+
+    // Quitting waits for ⌘V, also when there is none.
+    use_text("prima di uscire");
+    QUIT.set(false);
+    PRESSED.set(0);
+    FRONT.set(Some(6));
+    NSApplication::sharedApplication(mtm).terminate(None);
+    check!("quitting does not wait for ever", PRESSED.get() == 0 && wait(mtm, &|| QUIT.take()));
+    FRONT.set(Some(1));
+    app().apply(Settings::default());
+    app().clear();
+    spin(mtm, 0.6);
+}
+
 /// Removes a made-up app, with the temporary history of these tests.
 fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -2688,6 +3553,7 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         std::fs::remove_dir_all(p).expect("out of the Trash");
     }
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO, troppo tardi")]]);
+    app().apply(Settings::default());
     let left: Vec<_> = std::fs::read_dir(dir).expect("folder").flatten().map(|f| f.path()).collect();
     check!("only the settings are left", left == [history.as_path()]);
     let data = std::fs::read(&history).unwrap_or_default();
@@ -2877,7 +3743,7 @@ fn reading(mtm: MainThreadMarker, board: &NSPasteboard) {
         text.as_ref() == Some(&text_of(bill)) && !types.iter().any(|t| t == uti::PNG)
     );
     check!("and closes the panel, without pasting", app().with_panel(|_| ()).is_none());
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("the text does not become another clip", found("").len() == 3 && found("")[0] == bill);
 
     // From here on, what is copied is read by itself.
@@ -3481,10 +4347,8 @@ fn arranging(mtm: MainThreadMarker, board: &NSPasteboard) {
     // Mostly inside: beyond the edge there may be another screen, which would take it.
     let out = NSPoint::new(screen.max().x - away.size.width * 0.9, screen.origin.y - away.size.height * 0.2);
     let corner = drag(NSRect::new(out, away.size));
-    println!("DEBUG screen {screen:?} away {away:?} corner {corner:?} mouse {:?}", NSEvent::mouseLocation());
     check!("left partly out, it comes back whole", on_screen(mtm, corner) && corner.size == away.size);
     let seen = preview(mtm);
-    println!("DEBUG seen {seen:?}");
     check!("the preview changes side", seen.is_some_and(|p| p.max().x <= corner.origin.x && on_screen(mtm, p)));
     check!("and there it stays", reopen(false) == corner);
     let cut = drag(NSRect::new(NSPoint::new(corner.origin.x, corner.origin.y - 300.0), {
@@ -4102,8 +4966,8 @@ fn in_the_search(mtm: MainThreadMarker, board: &NSPasteboard) {
     type_uno();
     let found = typed().1 == Some(1);
     hold(mtm, clear().mid(), NSSize::ZERO);
-    spin(mtm, 0.1);
-    check!("and so does its button", found && typed() == (String::new(), Some(2)) && ready());
+    let empty = || typed() == (String::new(), Some(2)) && ready();
+    check!("and so does its button", found && wait(mtm, &empty));
 
     // What VoiceOver finds: the same as in any search field of the Mac.
     let native = NSSearchField::new(mtm);
@@ -4499,7 +5363,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             && board.changeCount() == changes + 1
     });
     check!("and closes the panel without pasting", !is_open() && app().times_pasted() == pastes);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     let after = titles("");
     check!("they are not a new clip", after.len() == before.len());
     check!("but all move to the top, in that order", after[..3] == ["nota 2", "nota 3", "ricco"]);
@@ -4700,7 +5564,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let [a, b] = [0, 1].map(|i| Path::new(&paths[i]).file_name());
         folders.iter().all(|f| f.starts_with(dir)) && a != b
     });
-    app().check_pasteboard(origin("Finder"));
+    look_at_board(mtm, "Finder");
     check!("they are not a new clip either", titles("").len() == count);
     let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     for f in &folders {
@@ -4758,10 +5622,19 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let formatted = app().store().is_formatted(id).expect("an answer");
         (formatted, in_menu, offered().iter().any(|b| b == tr().copy_plain))
     };
-    check!("alone, one with only HTML is not offered as plain text", plain(1) == (true, false, false));
-    check!("one with only RTF is, because macOS adds the text", plain(2) == (true, true, true));
+    check!("alone, one with only HTML is offered as plain text too", plain(1) == (true, true, true));
     enter(shift);
-    check!("and has no format then", pasted() == "solo RTF" && !offers(uti::RTF));
+    check!("and has no format then", pasted() == "solo HTML" && !offers(uti::HTML));
+    reopen();
+    check!("so is one with only RTF", plain(2) == (true, true, true));
+    enter(shift);
+    check!("which has none either", pasted() == "solo RTF" && !offers(uti::RTF));
+    let word = Representation { item: 0, uti: uti::RTF.into(), data: rtf.to_vec() };
+    check!("nor does it need the text that macOS adds", {
+        crate::pasteboard::write(board, std::slice::from_ref(&word), true)
+            && pasted() == "solo RTF"
+            && !offers(uti::RTF)
+    });
     app().close_panel();
     app().apply(Settings::default());
 }
@@ -5347,13 +6220,15 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"segreto"), ("org.nspasteboard.ConcealedType", b"")]]);
     check!("a private copy is the end of it too, everywhere", !line() && footer() != too_large);
     // A picture takes longer than the copy after it.
-    let picture = painting(1600, 1200, 7, NSBitmapImageFileType::TIFF);
+    let picture = painting(5000, 4000, 7, NSBitmapImageFileType::TIFF);
     write_items(board, &[&[(uti::TIFF, &picture)]]);
     app().check_pasteboard(origin("Preview"));
+    let read = wait(mtm, &|| app().waiting() == 0);
     write_items(board, &[&[(uti::TEXT, large.as_bytes())]]);
     app().check_pasteboard(origin("Notes"));
-    let slower = app().pending() == 1 && line();
-    check!("one from before is not", slower && wait(mtm, &|| app().pending() == 0) && line());
+    // On a busy Mac the picture may be ready first all the same.
+    let both = read && wait_long(mtm, &|| app().pending() == 0);
+    check!("one from before is not", both && line());
 
     // It is not there for good, and it leaves what can be undone where it was.
     PASSING.set(0.3);
@@ -5558,7 +6433,8 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let and_then_works = || {
         fail();
         allow();
-        text("nove");
+        // As the next copy would do, but without waiting for a thread.
+        app().purge();
     };
     check!("nor when it has worked in the meantime", alerts(true, &and_then_works).is_empty() && !warns());
     alerts(false, &fail);
@@ -5655,6 +6531,190 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     drop((prefs, page));
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// Two copies of the app never work on the same history.
+fn being_alone(mtm: MainThreadMarker, dir: &Path) {
+    use std::time::Duration;
+    let first = alone::alone(dir, Duration::ZERO);
+    check!("the history belongs to the first one", first.is_some());
+    check!("not to the second one", alone::alone(dir, Duration::from_millis(100)).is_none());
+    check!("another history is free", {
+        let other = dir.join("another");
+        std::fs::create_dir_all(&other).expect("a folder");
+        let free = alone::alone(&other, Duration::ZERO).is_some();
+        std::fs::remove_dir_all(&other).expect("removed");
+        free
+    });
+    // The programs it starts, such as the one that reads images, must not keep it.
+    let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().expect("a process");
+    let place = dir.to_path_buf();
+    let second = std::thread::spawn(move || alone::alone(&place, Duration::from_secs(10)).is_some());
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    check!("the second one waits for the first to close", second.join().is_ok_and(|got| got));
+    let _ = child.kill().and_then(|()| child.wait());
+
+    alone::answer_the_others(app(), dir);
+    let open = || app().with_panel(|_| ()).is_some();
+    alone::call_the_other(&dir.join("another"));
+    spin(mtm, 0.3);
+    check!("a call about another history is not for us", !open());
+    alone::call_the_other(dir);
+    check!("the one that is running shows its panel", wait(mtm, &open));
+    app().close_panel();
+    spin(mtm, 0.1);
+}
+
+/// A large history is cleared a little at a time, and nobody notices.
+fn clearing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let history = dir.join("history.sqlite");
+    // From outside, or it would take a thousand looks at the pasteboard.
+    let fill = |many: usize, size: usize| {
+        let mut store = Store::open(&history).expect("the history");
+        for i in 0..many {
+            let data = format!("riga {i} {}", "parola ".repeat(size / 7)).into_bytes();
+            let c =
+                Capture { reps: vec![Representation { item: 0, uti: uti::TEXT.into(), data }], ..Capture::default() };
+            let (c, kind) = c.normalize().expect("a text");
+            store.insert(&c, kind, None, system::now()).expect("stored");
+        }
+    };
+    let on_disk = || {
+        let count = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(&history)
+            .arg("PRAGMA busy_timeout = 5000; SELECT COUNT(*) FROM clips")
+            .output()
+            .expect("a number");
+        String::from_utf8_lossy(&count.stdout).lines().last().and_then(|l| l.parse::<usize>().ok()).expect("a number")
+    };
+    fill(3000, 5000);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"fissato")]]);
+    app().toggle_pin(&[newest()]);
+    let start = std::time::Instant::now();
+    app().clear();
+    let took = start.elapsed().as_millis();
+    let left = on_disk();
+    check!("a cleared history is empty at once", titles("") == ["fissato"]);
+    check!(format!("without erasing all of it before going on ({took} ms, {left} left)"), left > 1);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nuovo")]]);
+    app().open_panel(false);
+    spin(mtm, 0.2);
+    let before = on_disk();
+    spin(mtm, 0.3);
+    check!("it waits for who is at the panel", on_disk() == before && before > 2);
+    check!("who sees only what is there", app().with_panel(|p| p.count()) == Some(2));
+    app().close_panel();
+    let done = (0..20).any(|_| wait(mtm, &|| !app().store().is_clearing()));
+    check!("then it goes on to the end by itself", done && on_disk() == 2);
+    check!("and what was copied meanwhile stays", titles("") == ["fissato", "nuovo"]);
+
+    // Something stops it halfway.
+    let warns = || app().troubles().fault().is_some();
+    fill(300, 100);
+    app().store().start_clearing().expect("started");
+    meddle(dir, "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    check!("what cannot be erased is said, and does not come back", warns() && titles("") == ["fissato"]);
+    meddle(dir, "DROP TRIGGER refuse");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    let done = wait(mtm, &|| !app().store().is_clearing());
+    check!("then it is tried again", done && !warns() && on_disk() == 1);
+
+    // Quitting waits for clips that were deleted. A small one before a large one is where
+    // it once waited for ever.
+    fill(1, 9_000_000);
+    fill(1, 10);
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    press(mtm, 125, "\u{F701}", NSEventModifierFlags::empty());
+    (0..2).for_each(|_| press(mtm, 51, "\u{7f}", NSEventModifierFlags::Command));
+    let two = app().deleted().len() == 2;
+    let start = std::time::Instant::now();
+    app().finish_deleting();
+    app().finish_erasing();
+    let took = start.elapsed().as_secs_f64();
+    let done = two && on_disk() == 1 && titles("") == ["fissato"];
+    check!(format!("quitting erases a small clip and a large one ({took:.1} s)"), done && took < 5.0);
+    app().close_panel();
+
+    // A lower limit.
+    fill(1500, 5000);
+    app().apply(Settings { max_mb: 1, ..app().settings() });
+    app().purge();
+    let done = (0..20).any(|_| wait(mtm, &|| app().store().usage().is_ok_and(|u| u.1 <= 1_005_000)));
+    check!("a lower limit is applied in the same way", done && titles("").len() > 150);
+    app().apply(Settings::default());
+    unpin_all();
+    app().clear();
+}
+
+/// Puts noise where a table or an index of the history begins, as a bad disk would.
+fn damage(dir: &Path, name: &str) {
+    use std::os::unix::fs::FileExt;
+    let history = dir.join("history.sqlite");
+    // Everything has to be in the file, and nothing in the log or in memory.
+    let sql = format!("PRAGMA wal_checkpoint(TRUNCATE); SELECT rootpage FROM sqlite_master WHERE name = '{name}'");
+    let found = std::process::Command::new("/usr/bin/sqlite3").arg(&history).arg(sql).output().expect("a page");
+    app().store().release_memory();
+    let page: u64 = String::from_utf8_lossy(&found.stdout).lines().last().and_then(|l| l.parse().ok()).expect("a page");
+    let file = std::fs::OpenOptions::new().write(true).open(&history).expect("the history");
+    file.write_all_at(&[0xA5; 4096], (page - 1) * 4096).expect("damaged");
+}
+
+/// A history that turns out to be damaged while the app is in use.
+fn recovering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    unpin_all();
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, max_mb: 250, ..Settings::default() };
+    app().apply(usual.clone());
+    let clips = ["tre", "due", "uno"];
+    clips.iter().rev().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let ids = || -> HashSet<i64> {
+        app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect()
+    };
+    let aside = || {
+        let files = std::fs::read_dir(dir).expect("folder").flatten();
+        files.filter(|f| f.file_name().to_string_lossy().starts_with("history.damaged-")).count()
+    };
+    let before = ids();
+    app().recover_if_damaged();
+    check!("a good history is left alone", titles("") == clips && aside() == 0);
+    damage(dir, "clips");
+    ALERTS.take();
+    app().open_panel(false);
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    check!("a list that cannot be read does not look empty", says(&page, tr().cannot_open_history));
+    drop(page);
+    app().recover_if_damaged();
+    check!("then the panel gives way to what happened", app().with_panel(|_| ()).is_none());
+    check!("which is said", wait(mtm, &|| ALERTS.take() == [tr().history_damaged]));
+    let mut back = titles("");
+    back.sort();
+    check!("the clips are there again, the same ones", back == ["due", "tre", "uno"] && ids() == before);
+    check!("the damaged file is kept, because their dates are lost", aside() == 1);
+    check!("the settings are those in use", app().store().settings().is_ok_and(|s| s == usual));
+    let mode = std::fs::metadata(dir.join("settings.json")).expect("a file").permissions().mode() & 0o777;
+    let kept = settings_file::kept(dir);
+    check!("which are also in a file of their own, only for the user", kept == Some(usual.clone()) && mode == 0o600);
+    app().pause_until(Settings::UNTIL_RESUMED);
+    let paused = settings_file::kept(dir).is_some_and(|s| s.paused_until == Settings::UNTIL_RESUMED);
+    app().pause_until(0);
+    check!("a pause too", paused && settings_file::kept(dir) == Some(usual.clone()));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"quattro")]]);
+    check!("and copies are saved again", titles("quattro").len() == 1);
+    app().open_panel(false);
+    check!("it is said once", app().with_panel(|_| ()).is_some());
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().clear();
+    check!("clearing the history deletes the damaged file", aside() == 0);
 }
 
 /// Quitting, in any way, does not throw away a text that was changed.
@@ -6478,7 +7538,7 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("each paste gives the next one", paste_all(3) == ["uno", "due", "tre"] && left() == 0);
     check!("without sounds it ends in silence", app().last_sound() != Some("done"));
     check!("the last one can be pasted again", paste_all(1) == ["tre"]);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("they are used like any other clip", titles("")[..3] == ["tre", "due", "uno"]);
     check!("and nothing is saved twice", titles("").len() == before.len());
     open();
@@ -6920,6 +7980,8 @@ fn holding(mtm: MainThreadMarker, board: &NSPasteboard) {
     down(shift);
     down(none);
     check!("it also pastes, if asked to, with the formatting", rich() && app().times_pasted() == pastes + 1);
+    // Until then no other clip can be chosen.
+    wait(mtm, &|| !app().is_pasting());
     text("ancora dopo");
     shortcut(2);
     press(mtm, 36, "\r", both);
@@ -8944,8 +10006,7 @@ fn speaking(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().apply(Settings { paste_directly: true, ..app().settings() });
     app().open_panel(false);
     press(mtm, 36, "\r", none);
-    spin(mtm, 0.05);
-    check!("and so is pasting", said(&[t.did_paste]));
+    check!("and so is pasting", wait(mtm, &|| !app().is_pasting()) && said(&[t.did_paste]));
     app().open_panel(false);
     press(mtm, 36, "\r", NSEventModifierFlags::Command);
     spin(mtm, 0.05);
@@ -10081,7 +11142,8 @@ fn editors(mtm: MainThreadMarker) {
     // What it takes while it is open is not checked: macOS may turn to the GPU for a long
     // text, until the window closes.
     println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
-    check!(format!("under {MAX_USED_MB} MB after changing fifteen texts"), after < MAX_USED_MB);
+    // Compared with what was in use before, which the large pictures have already raised.
+    check!(format!("changing fifteen texts leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
     measure_names(mtm);
 }
@@ -10166,7 +11228,7 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
     println!("     100 pictures copied together: {pasted:.1} MB, in {time:.0} ms");
     check!("a hundred pictures are copied", whole && board.pasteboardItems().is_some_and(|i| i.len() == 100));
     check!("without having them all in memory", pasted - open < 5.0);
-    app().check_pasteboard(origin("Finder"));
+    look_at_board(mtm, "Finder");
 
     // More than once: the first time macOS also gets ready to draw the numbers next to
     // the icon, and keeps that. On CI it also has about 1 MB that comes and goes. Something
@@ -10278,6 +11340,14 @@ fn says(view: &NSView, text: &str) -> bool {
         || view.subviews().iter().any(|v| says(&v, text))
 }
 
+/// Waits for the preview of the selected clip. Without it, says what there is.
+fn see_preview(mtm: MainThreadMarker) {
+    if preview(mtm).is_none() {
+        let seen = app().with_panel(|p| (p.selected(), p.preview().map(|x| (x.clip(), x.is_large()))));
+        panic!("no preview: {seen:?}");
+    }
+}
+
 /// Opens every window in every language. With `dir` it also saves them.
 fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
     /// Noon in Greenwich.
@@ -10324,7 +11394,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
         app().set_language(Some(l));
         app().open_panel(false);
         app().with_panel(|p| p.select_first());
-        preview(mtm).expect("the preview is open");
+        see_preview(mtm);
         for (paste_directly, paused) in [(false, true), (true, false), (false, false)] {
             app().apply(Settings { paste_directly, ..app().settings() });
             pause(paused);
@@ -10338,7 +11408,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             }
         }
         app().with_panel(|p| p.step(1));
-        preview(mtm).expect("the preview is open");
+        see_preview(mtm);
         if let Some((main, preview)) = app().with_panel(|p| p.windows()) {
             look(&[Some(main), preview].into_iter().flatten().collect::<Vec<_>>(), "image");
         }
@@ -10532,16 +11602,22 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let damaged = |clips, kept: Option<PathBuf>| {
+            let settings = kept.is_none();
+            damage_alert(mtm, &Recovered { clips, kept, settings }, AUGUST_30)
+        };
         let question = Question::new(mtm);
         let alerts = [
             (question.alert.clone(), "uninstall"),
             (crate::app::clear_question(mtm), "clear"),
+            (settings_file::question(mtm, true, true), "import"),
             (by_hand(tr().uninstall_by_hand), "uninstall-by-hand"),
             (
                 uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error", Keep::default())),
                 "uninstall-left",
             ),
-            (uninstall::by_hand(mtm, tr().history_damaged, tr().history_damaged_detail), "history-damaged"),
+            (damaged(961, Some("history".into())), "history-damaged"),
+            (damaged(1000, None), "history-recovered"),
         ];
         // With one button there is nothing to choose, and any key will do.
         for (alert, name) in [

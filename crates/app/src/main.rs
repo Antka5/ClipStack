@@ -1,10 +1,12 @@
 //! Copylatch: a light clipboard manager living in the macOS menu bar.
 
+mod alone;
 mod app;
 #[cfg(feature = "self-test")]
 mod demo;
 mod editor;
 mod images;
+mod incoming;
 mod login;
 mod panel;
 mod pasteboard;
@@ -39,9 +41,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(share::FLAG) {
         return share::run(mtm);
     }
-    #[cfg(feature = "self-test")]
-    if std::env::args().any(|a| a == "--self-test") {
+    if std::env::args_os().any(|a| a == "--self-test") {
+        #[cfg(feature = "self-test")]
         return selftest::run(mtm);
+        // It would open as usual, on the history of whoever is only trying it.
+        #[cfg(not(feature = "self-test"))]
+        {
+            eprintln!("copylatch: built without --features self-test");
+            std::process::exit(2);
+        }
     }
     app::run(mtm);
 }

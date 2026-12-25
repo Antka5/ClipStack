@@ -16,14 +16,19 @@ pub enum Trouble {
     Settings,
     /// The last copy is over the limit. Nothing is broken.
     TooLarge,
+    /// The app of the last copy has not handed it over yet. It may still come.
+    Late,
 }
 
 impl Trouble {
-    pub const ALL: [Trouble; 4] = [Trouble::Copy, Trouble::Erasing, Trouble::Settings, Trouble::TooLarge];
+    pub const ALL: [Trouble; 5] =
+        [Trouble::Copy, Trouble::Erasing, Trouble::Settings, Trouble::TooLarge, Trouble::Late];
+    /// Those about the last copy alone. The next one ends them.
+    pub const PASSING: [Trouble; 2] = [Trouble::TooLarge, Trouble::Late];
 
     pub fn text(self) -> String {
         match self {
-            Trouble::Copy => tr().copy_not_saved.into(),
+            Trouble::Copy | Trouble::Late => tr().copy_not_saved.into(),
             Trouble::Erasing => tr().not_erased.into(),
             Trouble::Settings => tr().settings_not_saved.into(),
             Trouble::TooLarge => (tr().copy_too_large)(&strings::bytes(MAX_BYTES as u64)),
@@ -32,7 +37,7 @@ impl Trouble {
 
     /// Something is broken, and more may be lost.
     pub fn is_fault(self) -> bool {
-        self != Trouble::TooLarge
+        !Trouble::PASSING.contains(&self)
     }
 }
 
@@ -52,7 +57,7 @@ impl Troubles {
     pub fn all(&self) -> impl Iterator<Item = Trouble> {
         // Two lines about the last copy would be one too many.
         let twice = self.has(Trouble::Copy);
-        Trouble::ALL.into_iter().filter(move |t| self.has(*t) && !(twice && *t == Trouble::TooLarge))
+        Trouble::ALL.into_iter().filter(move |t| self.has(*t) && !(twice && !t.is_fault()))
     }
 
     pub fn fault(&self) -> Option<Trouble> {

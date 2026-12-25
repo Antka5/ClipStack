@@ -170,7 +170,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Ustawienia",
     export: "Eksportuj…",
     import: "Importuj…",
-    import_note: "Ustawienia z pliku zastąpią obecne. Nowe limity historii zaczną działać po kilku minutach.",
+    import_note: "Ustawienia z pliku zastąpią obecne, a aplikacje, z których nic nie jest zachowywane, zostaną dodane do Twoich. Nowe limity historii zaczną działać po kilku minutach.",
+    import_question: "Zaimportować wszystko z tego pliku?",
+    turns_off: |name| format!("Plik wyłącza „{name}”."),
+    turns_on: |name| format!("Plik włącza „{name}”."),
+    import_rest: "Importuj resztę",
+    import_all: "Importuj wszystko",
     not_settings: "Ten plik nie zawiera ustawień Copylatch",
     settings_not_exported: "Ustawienia nie zostały wyeksportowane",
     sounds: SoundNames {
@@ -278,6 +283,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS nie przyjął tej kopii",
     text_not_saved: "Tekst nie został zachowany",
     history_damaged: "Historia była uszkodzona",
-    history_damaged_detail: "Copylatch rozpoczął nową. Stary plik jest nadal w swoim folderze.",
+    history_recovered: |clips| format!("Copylatch odzyskał wszystko: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch rozpoczął nową z tym, co udało się odczytać: {clips}. Uszkodzony plik pozostanie w swoim folderze do {day}."
+        )
+    },
+    delete_now: "Usuń teraz",
+    settings_started_over: "Ustawienia także zaczynają się od nowa. Wybierz ponownie aplikacje, z których Copylatch ma nic nie zachowywać.",
     cannot_open_detail: "Copylatch musi zakończyć działanie. Upewnij się, że dysk nie jest pełny, i otwórz go ponownie.",
 };

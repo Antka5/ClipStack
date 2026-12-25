@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "设置",
     export: "导出…",
     import: "导入…",
-    import_note: "文件中的设置将替换当前设置。历史记录的新限制会在几分钟后生效。",
+    import_note: "文件中的设置将替换当前设置，其中不存储的 App 会添加到你的列表中。历史记录的新限制会在几分钟后生效。",
+    import_question: "要导入此文件中的所有设置吗？",
+    turns_off: |name| format!("此文件会关闭“{name}”。"),
+    turns_on: |name| format!("此文件会打开“{name}”。"),
+    import_rest: "导入其余设置",
+    import_all: "全部导入",
     not_settings: "此文件不包含 Copylatch 的设置",
     settings_not_exported: "设置未能导出",
     sounds: SoundNames {
@@ -266,6 +271,11 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS 未接受此拷贝",
     text_not_saved: "文本未能存储",
     history_damaged: "历史记录已损坏",
-    history_damaged_detail: "Copylatch 已新建历史记录。旧文件仍在其文件夹中。",
+    history_recovered: |clips| format!("Copylatch 已全部恢复：{clips}。"),
+    history_partly: |clips, day| {
+        format!("Copylatch 已用可读取的内容新建历史记录：{clips}。损坏的文件会在其文件夹中保留至 {day}。")
+    },
+    delete_now: "立即删除",
+    settings_started_over: "设置也已恢复为初始状态。请重新选择 Copylatch 不应存储其内容的 App。",
     cannot_open_detail: "Copylatch 需要退出。请确认磁盘未满，然后重新打开。",
 };

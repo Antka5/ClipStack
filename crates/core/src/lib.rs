@@ -2,8 +2,10 @@
 //! is stored, how it is searched and when it expires.
 
 pub mod classify;
+mod erasing;
 pub mod query;
 pub mod reading;
+mod rescue;
 pub mod settings;
 pub mod several;
 pub mod store;
@@ -14,7 +16,7 @@ pub use classify::{Capture, Representation, uti};
 pub use query::Query;
 pub use settings::{Arrangement, Hotkey, Look, PanelPosition, Settings, Theme, Tint};
 pub use several::{Sum, Together};
-pub use store::{Clip, Inserted, Keep, Retention, Row, Store};
+pub use store::{Clip, Inserted, Keep, Recovered, Retention, Row, Store};
 pub use version::Version;
 
 /// What a clip mainly is. Stored as an integer, so the values must not change.

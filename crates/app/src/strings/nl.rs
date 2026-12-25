@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Instellingen",
     export: "Exporteer…",
     import: "Importeer…",
-    import_note: "De instellingen uit het bestand vervangen de huidige. Nieuwe limieten voor de geschiedenis gelden na een paar minuten.",
+    import_note: "De instellingen uit het bestand vervangen de huidige en de apps waaruit nooit wordt bewaard komen bij die van jou. Nieuwe limieten voor de geschiedenis gelden na een paar minuten.",
+    import_question: "Alles uit dit bestand importeren?",
+    turns_off: |name| format!("Het bestand schakelt ‘{name}’ uit."),
+    turns_on: |name| format!("Het bestand schakelt ‘{name}’ in."),
+    import_rest: "Importeer de rest",
+    import_all: "Importeer alles",
     not_settings: "Dit bestand bevat geen instellingen van Copylatch",
     settings_not_exported: "De instellingen zijn niet geëxporteerd",
     sounds: SoundNames {
@@ -268,6 +273,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS heeft deze kopie niet geaccepteerd",
     text_not_saved: "De tekst is niet bewaard",
     history_damaged: "De geschiedenis was beschadigd",
-    history_damaged_detail: "Copylatch is een nieuwe begonnen. Het oude bestand staat nog in de map.",
+    history_recovered: |clips| format!("Copylatch heeft alles hersteld: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch is een nieuwe begonnen met wat nog leesbaar was: {clips}. Het beschadigde bestand blijft tot {day} in de map."
+        )
+    },
+    delete_now: "Verwijder nu",
+    settings_started_over: "Ook de instellingen zijn opnieuw begonnen. Kies opnieuw de apps waaruit Copylatch nooit iets mag bewaren.",
     cannot_open_detail: "Copylatch moet stoppen. Controleer of de schijf niet vol is en open de app opnieuw.",
 };

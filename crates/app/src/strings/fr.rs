@@ -162,7 +162,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Réglages",
     export: "Exporter…",
     import: "Importer…",
-    import_note: "Les réglages du fichier remplacent les réglages actuels. Les nouvelles limites de l’historique s’appliquent après quelques minutes.",
+    import_note: "Les réglages du fichier remplacent les réglages actuels et les apps dont rien n’est gardé s’ajoutent aux vôtres. Les nouvelles limites de l’historique s’appliquent après quelques minutes.",
+    import_question: "Importer tout le contenu de ce fichier\u{a0}?",
+    turns_off: |name| format!("Le fichier désactive «\u{a0}{name}\u{a0}»."),
+    turns_on: |name| format!("Le fichier active «\u{a0}{name}\u{a0}»."),
+    import_rest: "Importer le reste",
+    import_all: "Tout importer",
     not_settings: "Ce fichier ne contient pas de réglages de Copylatch",
     settings_not_exported: "Les réglages n’ont pas été exportés",
     sounds: SoundNames {
@@ -273,6 +278,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS n’a pas accepté cette copie",
     text_not_saved: "Le texte n’a pas été enregistré",
     history_damaged: "L’historique était endommagé",
-    history_damaged_detail: "Copylatch en a commencé un nouveau. L’ancien fichier est toujours dans son dossier.",
+    history_recovered: |clips| format!("Copylatch a tout récupéré : {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch en a commencé un nouveau avec ce qui était lisible : {clips}. Le fichier endommagé reste dans son dossier jusqu’au {day}."
+        )
+    },
+    delete_now: "Supprimer maintenant",
+    settings_started_over: "Les réglages sont eux aussi repartis de zéro. Choisissez à nouveau les apps dont Copylatch ne doit rien garder.",
     cannot_open_detail: "Copylatch doit quitter. Vérifiez que le disque n’est pas plein, puis rouvrez-la.",
 };

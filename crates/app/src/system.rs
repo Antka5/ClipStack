@@ -171,6 +171,28 @@ pub fn trim_memory() {
     unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
 }
 
+/// The same for large blocks of about this size that have just been freed. malloc keeps
+/// them for the next ones, and until then they would count as memory of the app.
+pub fn give_back(size: usize) {
+    /// What was read, and the two copies that SQLite makes of it to write it.
+    const BLOCKS: usize = 3;
+    // SAFETY: blocks of ours that nobody has written to. Only whole pages inside them lose
+    // what they hold, and then they go back to malloc. All together, or it would give the
+    // same one every time.
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let blocks = [(); BLOCKS].map(|()| libc::malloc(size));
+        for block in blocks.into_iter().filter(|b| !b.is_null()) {
+            let at = block as usize;
+            let (from, to) = (at.next_multiple_of(page), (at + size) / page * page);
+            if from < to {
+                libc::madvise(block.byte_add(from - at), to - from, libc::MADV_FREE_REUSABLE);
+            }
+        }
+        blocks.into_iter().for_each(|b| libc::free(b));
+    }
+}
+
 /// Leaves shell commands behind, for when the process `pid` has ended. They find
 /// `args` from `$2` on.
 pub fn after_quitting(pid: u32, commands: &str, args: &[&OsStr]) {

@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "Ajustes",
     export: "Exportar…",
     import: "Importar…",
-    import_note: "Os ajustes do arquivo substituem os atuais. Os novos limites do histórico valem depois de alguns minutos.",
+    import_note: "Os ajustes do arquivo substituem os atuais, e os apps dos quais ele nunca salva são adicionados aos seus. Os novos limites do histórico valem depois de alguns minutos.",
+    import_question: "Importar tudo o que está neste arquivo?",
+    turns_off: |name| format!("O arquivo desativa “{name}”."),
+    turns_on: |name| format!("O arquivo ativa “{name}”."),
+    import_rest: "Importar o Restante",
+    import_all: "Importar Tudo",
     not_settings: "Este arquivo não contém ajustes do Copylatch",
     settings_not_exported: "Os ajustes não foram exportados",
     sounds: SoundNames {
@@ -270,6 +275,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "O macOS não aceitou esta cópia",
     text_not_saved: "O texto não foi salvo",
     history_damaged: "O histórico estava danificado",
-    history_damaged_detail: "O Copylatch começou um novo. O arquivo antigo ainda está na pasta dele.",
+    history_recovered: |clips| format!("O Copylatch recuperou tudo: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "O Copylatch começou um novo com o que foi possível ler: {clips}. O arquivo danificado fica na pasta dele até {day}."
+        )
+    },
+    delete_now: "Apagar Agora",
+    settings_started_over: "Os ajustes também recomeçaram do zero. Escolha de novo os apps dos quais o Copylatch nunca deve salvar.",
     cannot_open_detail: "O Copylatch precisa encerrar. Verifique se o disco não está cheio e abra-o novamente.",
 };
