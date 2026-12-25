@@ -101,6 +101,8 @@ impl Subject {
 struct Shown {
     /// Nothing with several clips.
     id: Option<i64>,
+    /// It is a hidden clip, and its last fact is the time it still has.
+    expires: bool,
     /// Whether the mouse makes its picture larger, and whether it has.
     grows: bool,
     large: bool,
@@ -270,7 +272,8 @@ impl Preview {
         columns.iter().for_each(|c| page.addSubview(c));
         page.addSubview(&buttons);
         let extent = Cell::new(from);
-        let shown = Shown { id: what.id(), grows, large, page, content, size, columns, buttons, extent };
+        let expires = matches!(&what, Subject::One(c) if c.hidden.is_some());
+        let shown = Shown { id: what.id(), expires, grows, large, page, content, size, columns, buttons, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
@@ -339,7 +342,8 @@ impl Preview {
     /// stays where it was scrolled to, and the buttons under the mouse.
     pub fn count_down(&self) {
         let shown = self.shown.borrow();
-        let Some((id, column)) = shown.as_ref().and_then(|s| s.id.zip(s.columns.last())) else { return };
+        let hidden = shown.as_ref().filter(|s| s.expires);
+        let Some((id, column)) = hidden.and_then(|s| s.id.zip(s.columns.last())) else { return };
         let hidden = app().store().clip(id).ok().flatten().and_then(|c| c.hidden);
         let value = column.subviews().lastObject().and_then(|v| v.downcast::<NSTextField>().ok());
         if let Some((hidden, value)) = hidden.zip(value) {
