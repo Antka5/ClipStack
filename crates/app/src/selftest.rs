@@ -5256,8 +5256,9 @@ fn gliding(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.3);
     check!("closing in the middle is as good as at the end", titles("").len() == 6);
 
-    // Pinning, with a title that comes and goes.
-    start(8);
+    // Pinning, with a title that comes and goes. In a list that scrolls already: with scroll
+    // bars that always show, one that comes makes it narrower, and the rows are there at once.
+    start(20);
     (0..4).for_each(|_| down());
     spin(mtm, 0.3);
     pin();

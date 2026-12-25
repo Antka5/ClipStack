@@ -55,7 +55,7 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 - **Nobody waits for it.** The history, the selection and the places of the rows change at once, and only the drawing comes after. A key pressed meanwhile is about the clip that is selected by then, a click is about the row that will be there, and the rows go on from where they are.
 - **The table is told what changed**, and not to read everything again. It knows how to fade and move its own rows, and makes one new cell instead of ten. When there is nothing to see it reads everything again, as it does for a search.
-- **It moves or it scrolls, never both.** While both go on, one row after another would pass under a mouse that stands still. So it is instant when a row comes from out of sight or goes there, and at the end of a long list, which has to scroll when it gets shorter.
+- **It moves or it scrolls, never both.** While both go on, one row after another would pass under a mouse that stands still. So it is instant when a row comes from out of sight or goes there, and at the end of a long list, which has to scroll when it gets shorter. When a scroll bar that takes room comes or goes, AppKit itself puts all the rows in place.
 - **A key that repeats, and a clip dropped with the mouse, move nothing.** The first is faster than the rows, and the hand has already shown the way of the second.
 - **A new copy moves nobody who is busy.** With the mouse on a clip, a clip in hand or the list further down, the new one goes in above and the list scrolls by as much, so everything stays where it was. The same if it would push the selected clip out of sight. A list too short to scroll moves all the same.
 
