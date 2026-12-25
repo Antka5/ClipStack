@@ -9,7 +9,7 @@ use crate::strings::{self, tr};
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
 use copylatch_core::{Clip, Kind, Sum, Together, text};
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
@@ -175,6 +175,17 @@ impl Preview {
 
     pub fn window(&self) -> &NSWindow {
         &self.window
+    }
+
+    /// Lets the window be seen, a little at a time.
+    pub fn appear(&self, seconds: f64) {
+        views::animate(seconds, || {
+            // SAFETY: the animator answers for the window, which has this method.
+            unsafe {
+                let animator: Retained<AnyObject> = msg_send![&*self.window, animator];
+                let _: () = msg_send![&*animator, setAlphaValue: 1.0];
+            }
+        });
     }
 
     pub fn close(&self) {

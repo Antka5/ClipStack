@@ -23,12 +23,12 @@ use objc2_app_kit::{
     NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
     NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
     NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
-    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
-    NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSUserInterfaceItemIdentification, NSView, NSViewBoundsDidChangeNotification,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
+    NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
+    NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_app_kit::{NSAccessibilityCustomAction, NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole};
 use objc2_foundation::{
@@ -62,13 +62,13 @@ pub const RADIUS: f64 = 14.0;
 const FILTERS: [Option<Kind>; 5] = [None, Some(Kind::Text), Some(Kind::Image), Some(Kind::Link), Some(Kind::File)];
 
 /// A line of the list: a section title or a clip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Entry {
     Header(Section),
     Clip { id: i64, nth: u32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Section {
     Pinned,
     Today,
@@ -82,6 +82,14 @@ impl Entry {
         match self {
             Entry::Clip { id, .. } => Some(*id),
             Entry::Header(_) => None,
+        }
+    }
+
+    /// The same line, wherever it is in the list.
+    fn anywhere(self) -> Entry {
+        match self {
+            Entry::Clip { id, .. } => Entry::Clip { id, nth: 0 },
+            title => title,
         }
     }
 
@@ -126,6 +134,58 @@ fn sections(rows: &[Row], now: i64) -> Vec<Entry> {
         out.push(Entry::Clip { id: r.id, nth: n as u32 + 1 });
     }
     out
+}
+
+/// What turns a list into another. The rows are as the table wants them: those that go in
+/// the old list, the one that moves among those that stay, and those that come in the new.
+#[derive(Debug, PartialEq, Eq)]
+struct Steps {
+    gone: Vec<usize>,
+    moved: Option<(usize, usize)>,
+    new: Vec<usize>,
+}
+
+/// Nothing when more than one line has another place among the others. When two have
+/// changed places either one may have moved: `clip` if it is one of them, or else a clip
+/// and not a title.
+fn steps(before: &[Entry], after: &[Entry], clip: Option<i64>) -> Option<Steps> {
+    let anywhere = |list: &[Entry]| list.iter().map(|e| e.anywhere()).collect::<Vec<_>>();
+    let (before, after) = (anywhere(before), anywhere(after));
+    let missing = |from: &[Entry], list: &[Entry]| {
+        let from: HashSet<Entry> = from.iter().copied().collect();
+        list.iter().enumerate().filter(|(_, e)| !from.contains(e)).map(|(row, _)| row).collect::<Vec<_>>()
+    };
+    let (gone, new) = (missing(&after, &before), missing(&before, &after));
+    let without = |list: &[Entry], rows: &[usize]| {
+        let mut rows = rows.iter().peekable();
+        let stays = |(row, _): &(usize, &Entry)| rows.next_if(|r| *r == row).is_none();
+        list.iter().enumerate().filter(stays).map(|(_, e)| *e).collect::<Vec<_>>()
+    };
+    let (old, now) = (without(&before, &gone), without(&after, &new));
+    let differ = |row: &usize| old[*row] != now[*row];
+    let Some((first, last)) = (0..old.len()).find(differ).zip((0..old.len()).rev().find(differ)) else {
+        return Some(Steps { gone, moved: None, new });
+    };
+    let down = (old[first + 1..=last] == now[first..last]).then_some((first, last));
+    let up = (old[first..last] == now[first + 1..=last]).then_some((last, first));
+    let better = |(from, _): &(usize, usize)| {
+        let moved = old[*from].clip();
+        (moved.is_some() && moved == clip, moved.is_some())
+    };
+    let moved = down.into_iter().chain(up).max_by_key(better)?;
+    Some(Steps { gone, moved: Some(moved), new })
+}
+
+/// Why the list is not the same any more. It decides how the rows get to their places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Anything, also what the rows say. They are all made again.
+    Any,
+    /// What the user did to the selected clips, and wants to see.
+    Done,
+    /// This clip goes where the new ones are. Nobody may be looking there, so the list
+    /// stays where it is.
+    Arrived(i64),
 }
 
 /// The chosen clips after one more step from the last of them, up or down the list.
@@ -522,6 +582,9 @@ pub struct Ivars {
     in_hand: Cell<Option<i64>>,
     /// The clip whose place it would take now, or itself. Nothing where it cannot land.
     landing_on: Cell<Option<i64>>,
+    /// The rows go to their places at once: the hand is already there, or a key repeats
+    /// faster than they would get there.
+    at_once: Cell<bool>,
     opening: Opening,
     /// Without the changes of the user.
     usual_size: Cell<NSSize>,
@@ -594,7 +657,7 @@ define_class!(
         ) -> bool {
             let landing = self.landing(row, how);
             if let Some((id, _, to)) = landing {
-                self.move_pinned(id, to);
+                self.at_once(true, |p| p.move_pinned(id, to));
             }
             landing.is_some()
         }
@@ -633,10 +696,7 @@ define_class!(
 
         #[unsafe(method(tableView:heightOfRow:))]
         fn height(&self, _: &NSTableView, row: NSInteger) -> f64 {
-            match self.entry(row) {
-                Some(Entry::Header(_)) => self.ivars().sizes.section(row == 0),
-                _ => self.ivars().sizes.row,
-            }
+            self.entry(row).map_or(self.ivars().sizes.row, |e| self.height_of(e, row == 0))
         }
 
         #[unsafe(method(tableView:shouldSelectRow:))]
@@ -1014,6 +1074,7 @@ impl Panel {
             also_dragged: RefCell::default(),
             in_hand: Cell::new(None),
             landing_on: Cell::default(),
+            at_once: Cell::new(false),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
                 mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
@@ -1397,7 +1458,8 @@ impl Panel {
 
     // MARK: Contents
 
-    fn load(&self) {
+    /// Gives what was in the list before.
+    fn load(&self) -> Vec<Entry> {
         let v = self.ivars();
         let typed = v.search.stringValue().to_string();
         // Every change of the text comes here, whatever made it.
@@ -1416,8 +1478,8 @@ impl Panel {
         v.readable.set(readable);
         let deleted = app().deleted();
         rows.retain(|r| !deleted.contains(&r.id));
-        *v.entries.borrow_mut() = sections(&rows, system::now());
         *v.words.borrow_mut() = query.terms;
+        v.entries.replace(sections(&rows, system::now()))
     }
 
     fn refill(&self) {
@@ -1441,22 +1503,35 @@ impl Panel {
         }
     }
 
+    /// Reads the history again, for whatever reason.
+    pub fn reload(&self) {
+        self.change(Change::Any);
+    }
+
     /// Reads the history again, keeping the selection where it was, if any. While a
     /// name is being written it waits: the field is in one of the rows.
-    pub fn reload(&self) {
+    pub fn change(&self, why: Change) {
         let v = self.ivars();
         if v.naming.borrow().is_some() {
             return;
         }
         let (row, id, chosen) = (v.table.selectedRow(), self.selected(), v.chosen.take());
         let found = v.found.get();
-        self.refill();
+        self.catch_up();
+        let before = self.load();
         if !chosen.is_empty() {
             let clips: HashSet<i64> = v.entries.borrow().iter().filter_map(Entry::clip).collect();
             let left: Vec<i64> = chosen.iter().copied().filter(|id| clips.contains(id)).collect();
             // With all of several gone, nothing is selected.
             if !left.is_empty() || chosen.len() > 1 {
+                // One alone is as good as selected, and has to be seen too.
+                let one = if let [id] = left[..] { Some(id) } else { None };
+                let row = one.and_then(|id| self.row_of(id));
+                self.move_rows(before, why, one, row.as_slice());
                 self.set_chosen(left);
+                if let Some(row) = row.filter(|_| why == Change::Done) {
+                    self.bring_in_sight(row);
+                }
                 return self.schedule_preview(0.0);
             }
         }
@@ -1465,13 +1540,186 @@ impl Panel {
             let len = v.entries.borrow().len() as NSInteger;
             (row.clamp(0, (len - 1).max(0))..len).chain((0..row.clamp(0, len)).rev()).find(|r| self.can_select(*r))
         };
-        match id.and_then(|id| self.row_of(id).or_else(near)) {
-            Some(r) => {
-                self.select(r);
-                v.found.set(found);
-            }
-            None => self.schedule_preview(0.0),
+        let next = id.and_then(|id| self.row_of(id).or_else(near));
+        self.move_rows(before, why, id, next.as_slice());
+        let Some(row) = next else {
+            self.show_keys();
+            return self.schedule_preview(0.0);
+        };
+        if why == Change::Done {
+            self.show_row(row)
+        } else {
+            self.mark(row)
         }
+        // The same clip may be pinned now, and another one the first.
+        self.show_keys();
+        v.found.set(found);
+        // It is the same clip, but there may be something else to say about it.
+        let about_it = match why {
+            Change::Any => false,
+            Change::Done => true,
+            Change::Arrived(new) => id == Some(new),
+        };
+        if about_it && self.selected() == id {
+            self.schedule_preview(0.0);
+        }
+    }
+
+    /// Has the table put its rows in their places, if it has not yet, before they change. It
+    /// does so only when it draws them, and what has no place yet does not move from there.
+    fn catch_up(&self) {
+        self.ivars().table.layoutSubtreeIfNeeded();
+    }
+
+    fn height_of(&self, entry: Entry, first: bool) -> f64 {
+        match entry {
+            Entry::Header(_) => self.ivars().sizes.section(first),
+            Entry::Clip { .. } => self.ivars().sizes.row,
+        }
+    }
+
+    /// Where each row of a list begins, from its top. After the last one, how high the list
+    /// is.
+    fn places(&self, entries: &[Entry]) -> Vec<f64> {
+        let mut places = vec![0.0];
+        for (row, e) in entries.iter().enumerate() {
+            places.push(places[row] + self.height_of(*e, row == 0));
+        }
+        places
+    }
+
+    /// Runs `f`. If `on`, what it does to the list is there at once.
+    fn at_once(&self, on: bool, f: impl FnOnce(&Self)) {
+        let before = self.ivars().at_once.replace(on);
+        f(self);
+        self.ivars().at_once.set(before);
+    }
+
+    /// Seconds that something may take. The self-tests ask for them, or they would have to
+    /// wait after every key.
+    fn takes(&self, seconds: f64) -> f64 {
+        #[cfg(feature = "self-test")]
+        if !app().live() && !crate::selftest::wants_motion() {
+            return 0.0;
+        }
+        if self.ivars().at_once.get() { 0.0 } else { views::allowed(seconds) }
+    }
+
+    /// Brings the rows from where they were to where they are now. For the table, and so for
+    /// the mouse and the keys, they are there at once: only what one sees takes a while. So
+    /// it never scrolls meanwhile, or another row would be under the mouse at each moment.
+    ///
+    /// `selected` is the only clip that was, and `wanted` are the rows that the user has to
+    /// see after what they did.
+    fn move_rows(&self, mut before: Vec<Entry>, why: Change, selected: Option<i64>, wanted: &[NSInteger]) {
+        let v = self.ivars();
+        let t = &v.table;
+        self.update_empty();
+        let clip = t.enclosingScrollView().map(|s| s.contentView());
+        let Some(clip) = clip.filter(|_| why != Change::Any) else { return t.reloadData() };
+        let after = v.entries.borrow().clone();
+        let row_in = |list: &[Entry], id: i64| list.iter().position(|e| e.clip() == Some(id));
+        let (top, high) = (clip.bounds().origin.y, clip.bounds().size.height);
+        let (were, are) = (self.places(&before), self.places(&after));
+        // The first clip comes with the title above it.
+        let in_sight = |places: &[f64], row: usize| {
+            places[if row == 1 { 0 } else { row }] >= top - 0.5 && places[row + 1] <= top + high + 0.5
+        };
+        let in_part = |places: &[f64], row: usize| places[row + 1] > top && places[row] < top + high;
+        let most = (are[after.len()] - high).max(0.0);
+
+        let (mut seconds, mut scroll_to, mut mover) = (self.takes(views::MOVE), None, selected);
+        if let Change::Arrived(id) = why {
+            mover = Some(id);
+            let rows = |id: i64| row_in(&before, id).zip(row_in(&after, id));
+            let leaves = |id: i64| rows(id).is_some_and(|(b, a)| in_sight(&were, b) && !in_sight(&are, a));
+            // Whoever is aiming at a clip, or reading further down, finds it where it was.
+            let aiming = v.pointed.get().is_some() || v.in_hand.get().is_some();
+            if aiming || top > 0.5 || selected.is_some_and(leaves) {
+                let first = before.iter().enumerate().filter(|(row, _)| in_sight(&were, *row));
+                let others = first.filter_map(|(_, e)| e.clip());
+                let others = selected.into_iter().chain(others).filter(|i| *i != id).filter_map(rows);
+                // The one under the mouse comes first, also when the edge of the list cuts it.
+                let aimed = v.pointed.get().filter(|i| *i != id).and_then(rows).filter(|(b, _)| in_part(&were, *b));
+                let still = aimed.or_else(|| others.into_iter().find(|(b, _)| in_sight(&were, *b)));
+                let to = still.map(|(b, a)| top + are[a] - were[b]);
+                // With few clips there is nowhere to scroll, and all of them move.
+                scroll_to = to.filter(|to| top > 0.5 || *to <= most + 0.5).map(|to| to.clamp(0.0, most));
+            }
+            if let Some(row) = row_in(&before, id).filter(|row| !in_sight(&were, *row)) {
+                // From out of sight it comes like a new one, and does not fly over the others.
+                before[row] = Entry::Clip { id: -id, nth: 0 };
+            }
+        }
+        let steps = steps(&before, &after, mover);
+        // It may not be the selected one: of several, only one may have moved.
+        let flies = steps.as_ref().and_then(|s| {
+            let (from, to) = s.moved?;
+            let from = (0..before.len()).filter(|row| !s.gone.contains(row)).nth(from)?;
+            let to = (0..after.len()).filter(|row| !s.new.contains(row)).nth(to)?;
+            Some(in_sight(&were, from) && in_sight(&are, to))
+        });
+        let out_of_sight =
+            flies == Some(false) || wanted.iter().any(|row| why == Change::Done && !in_sight(&are, *row as usize));
+        if scroll_to.is_some() || top > most + 0.5 || out_of_sight {
+            seconds = 0.0;
+        }
+
+        match steps.filter(|_| seconds > 0.0) {
+            Some(steps) => self.play(&steps, seconds, &before, &after),
+            None => t.reloadData(),
+        }
+        if t.numberOfRows() != after.len() as NSInteger {
+            t.reloadData();
+        }
+        self.number_rows();
+        if let Change::Arrived(id) = why
+            && let Some(row) = row_in(&after, id).filter(|_| seconds > 0.0)
+        {
+            // It has a new date.
+            let (row, column) = (NSIndexSet::indexSetWithIndex(row), NSIndexSet::indexSetWithIndex(0));
+            t.reloadDataForRowIndexes_columnIndexes(&row, &column);
+        }
+        if let Some(to) = scroll_to {
+            clip.scrollToPoint(NSPoint::new(clip.bounds().origin.x, to));
+            if let Some(scroll) = t.enclosingScrollView() {
+                scroll.reflectScrolledClipView(&clip);
+            }
+        }
+    }
+
+    /// Has the table move its rows. The data are already the new ones.
+    fn play(&self, steps: &Steps, seconds: f64, before: &[Entry], after: &[Entry]) {
+        let t = &self.ivars().table;
+        let rows = |rows: &[usize]| {
+            let set = NSMutableIndexSet::new();
+            rows.iter().for_each(|r| set.addIndex(*r));
+            set
+        };
+        // The first title has less room above it than the others.
+        let title = |list: &[Entry], other: &[Entry]| {
+            let first = list.first().filter(|e| matches!(e, Entry::Header(_)))?;
+            other.iter().position(|e| e == first).filter(|row| *row > 0)
+        };
+        let resized = title(before, after).into_iter().chain(title(after, before).map(|_| 0));
+        views::animate(seconds, || {
+            t.beginUpdates();
+            if !steps.gone.is_empty() {
+                t.removeRowsAtIndexes_withAnimation(&rows(&steps.gone), NSTableViewAnimationOptions::EffectFade);
+            }
+            if let Some((from, to)) = steps.moved {
+                t.moveRowAtIndex_toIndex(from as NSInteger, to as NSInteger);
+            }
+            let effects = NSTableViewAnimationOptions::EffectFade | NSTableViewAnimationOptions::SlideDown;
+            if !steps.new.is_empty() {
+                t.insertRowsAtIndexes_withAnimation(&rows(&steps.new), effects);
+            }
+            let resized: Vec<usize> = resized.collect();
+            if !resized.is_empty() {
+                t.noteHeightOfRowsWithIndexesChanged(&rows(&resized));
+            }
+            t.endUpdates();
+        });
     }
 
     /// An image turned out to have a text in it. Only a search can list it now, and only
@@ -1937,12 +2185,23 @@ impl Panel {
         self.ivars().chosen.borrow().iter().position(|c| *c == id).map(|i| i + 1)
     }
 
-    /// Writes the order on the rows that are there. The others get it when they come.
+    /// Writes their place in the list, or the order, on the rows that are there. The others
+    /// get it when they come.
     fn number_rows(&self) {
         let number = RcBlock::new(|view: NonNull<NSTableRowView>, row: NSInteger| {
             // SAFETY: AppKit passes a valid view.
-            let cell = unsafe { view.as_ref() }.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
-            if let (Some(cell), Some(id)) = (cell, self.entry(row).and_then(|e| e.clip())) {
+            let view = unsafe { view.as_ref() };
+            // One that has moved may still believe that what it left is around it.
+            let selected = |row: NSInteger| row >= 0 && self.ivars().table.isRowSelected(row);
+            if view.isPreviousRowSelected() != selected(row - 1) {
+                view.setPreviousRowSelected(selected(row - 1));
+            }
+            if view.isNextRowSelected() != selected(row + 1) {
+                view.setNextRowSelected(selected(row + 1));
+            }
+            let cell = view.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
+            if let (Some(cell), Some(Entry::Clip { id, nth })) = (cell, self.entry(row)) {
+                cell.set_nth((nth <= 9).then_some(nth as usize));
                 cell.set_order(self.order(id));
             }
         });
@@ -2005,13 +2264,17 @@ impl Panel {
     pub fn bring_back(&self, ids: &[i64]) {
         let v = self.ivars();
         self.forget_results();
-        self.load();
+        self.catch_up();
+        let before = self.load();
         if ids.iter().any(|id| self.row_of(*id).is_none()) {
             v.search.setStringValue(ns_string!(""));
             v.filter.set(0);
             self.mark_filter();
+            self.refill();
+        } else {
+            let rows: Vec<NSInteger> = ids.iter().filter_map(|id| self.row_of(*id)).collect();
+            self.move_rows(before, Change::Done, None, &rows);
         }
-        self.refill();
         match ids {
             [id] => {
                 if let Some(row) = self.row_of(*id) {
@@ -2091,18 +2354,26 @@ impl Panel {
     // MARK: Selection
 
     fn select(&self, row: NSInteger) {
+        self.mark(row);
+        self.ivars().table.scrollRowToVisible(row);
+    }
+
+    /// The same, wherever that row is.
+    fn mark(&self, row: NSInteger) {
         self.let_go();
         self.ivars().found.set(false);
-        let t = &self.ivars().table;
-        // SAFETY: selecting a row by index has no memory requirements.
         let set = NSIndexSet::indexSetWithIndex(row as usize);
-        t.selectRowIndexes_byExtendingSelection(&set, false);
-        t.scrollRowToVisible(row);
+        self.ivars().table.selectRowIndexes_byExtendingSelection(&set, false);
     }
 
     /// The same, with the title above it when it is the first clip.
     fn show_row(&self, row: NSInteger) {
-        self.select(row);
+        self.mark(row);
+        self.bring_in_sight(row);
+    }
+
+    fn bring_in_sight(&self, row: NSInteger) {
+        self.ivars().table.scrollRowToVisible(row);
         if row == 1 {
             self.ivars().table.scrollRowToVisible(0);
         }
@@ -2447,6 +2718,10 @@ impl Panel {
         frame.removeFromSuperview();
         self.ignore_mouse();
         self.reload();
+        // What arrived meanwhile comes only now, and may have pushed it away.
+        if let Some(row) = self.selected().and_then(|id| self.row_of(id)) {
+            self.ivars().table.scrollRowToVisible(row);
+        }
         true
     }
 
@@ -2620,8 +2895,8 @@ impl Panel {
             self.end_notice();
         }
         match code {
-            126 if command && option => self.nudge(-1),
-            125 if command && option => self.nudge(1),
+            126 if command && option => self.at_once(event.isARepeat(), |p| p.nudge(-1)),
+            125 if command && option => self.at_once(event.isARepeat(), |p| p.nudge(1)),
             126 if command => {
                 self.select_first();
                 self.say_selected();
@@ -2662,7 +2937,7 @@ impl Panel {
                 }
             }
             51 if command => self.delete(),
-            _ if undo => self.undo(),
+            _ if undo => self.at_once(event.isARepeat(), Self::undo),
             _ if command || control => {
                 let done = self.shortcut(&letter(event), command, editor.as_deref());
                 // Control-N and Control-P move too.
@@ -3098,8 +3373,13 @@ impl Panel {
         let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();
+        // The first one comes by itself, while one is reading the list.
+        let fades = if open.is_none() { self.takes(views::APPEAR) } else { 0.0 };
         let preview = open.unwrap_or_else(|| {
             let p = Rc::new(Preview::new(self));
+            if fades > 0.0 {
+                p.window().setAlphaValue(0.0);
+            }
             // SAFETY: a plain child window, detached before either one goes away.
             unsafe { v.window.addChildWindow_ordered(p.window(), NSWindowOrderingMode::Above) };
             v.preview.replace(Some(p.clone()));
@@ -3108,6 +3388,9 @@ impl Panel {
         let large = self.selected().is_some_and(|id| self.points_at(id));
         if preview.show(&subject, self, &v.window, v.preview_left.get(), large) {
             self.soon(sel!(growPreview:), GROWN_AFTER);
+        }
+        if fades > 0.0 {
+            preview.appear(fades);
         }
     }
 
@@ -3320,6 +3603,44 @@ mod tests {
             ]
         );
         assert!(sections(&[], now).is_empty());
+    }
+
+    #[test]
+    fn a_list_turns_into_another() {
+        let title = |s| Entry::Header(s);
+        let clip = |id| Entry::Clip { id, nth: 0 };
+        let (pinned, today) = (title(Section::Pinned), title(Section::Today));
+        let some = |gone: &[usize], moved, new: &[usize]| Some(Steps { gone: gone.into(), moved, new: new.into() });
+        let list = [pinned, clip(1), clip(2), today, clip(3), clip(4)];
+        assert_eq!(steps(&list, &list, None), some(&[], None, &[]));
+        // Another place among the first nine is not another line.
+        assert_eq!(
+            steps(&[Entry::Clip { id: 1, nth: 2 }], &[Entry::Clip { id: 1, nth: 1 }], None),
+            some(&[], None, &[])
+        );
+        // Deleted and brought back, one or several, with their title.
+        let fewer = [pinned, clip(1), today, clip(4)];
+        assert_eq!(steps(&list, &fewer, None), some(&[2, 4], None, &[]));
+        assert_eq!(steps(&fewer, &list, None), some(&[], None, &[2, 4]));
+        assert_eq!(steps(&list, &list[3..], None), some(&[0, 1, 2], None, &[]));
+        assert_eq!(steps(&list, &[], None), some(&[0, 1, 2, 3, 4, 5], None, &[]));
+        // Pinned, also when it is the first one.
+        let more = [pinned, clip(1), clip(2), clip(4), today, clip(3)];
+        assert_eq!(steps(&list, &more, Some(4)), some(&[], Some((5, 3)), &[]));
+        assert_eq!(steps(&more, &list, Some(4)), some(&[], Some((3, 5)), &[]));
+        let none = [today, clip(1), clip(2), clip(3)];
+        let one = [pinned, clip(2), today, clip(1), clip(3)];
+        assert_eq!(steps(&none, &one, Some(2)), some(&[], Some((2, 0)), &[0]));
+        assert_eq!(steps(&one, &none, Some(2)), some(&[0], Some((0, 2)), &[]));
+        // Of two that change places, the one in hand moves. Never a title.
+        let swapped = [pinned, clip(2), clip(1), today, clip(3), clip(4)];
+        assert_eq!(steps(&list, &swapped, Some(1)), some(&[], Some((1, 2)), &[]));
+        assert_eq!(steps(&list, &swapped, Some(2)), some(&[], Some((2, 1)), &[]));
+        let (above, under) = ([clip(1), today, clip(2)], [today, clip(1), clip(2)]);
+        assert_eq!(steps(&above, &under, None), some(&[], Some((0, 1)), &[]));
+        assert_eq!(steps(&under, &above, None), some(&[], Some((1, 0)), &[]));
+        // Two in new places are too many to follow.
+        assert_eq!(steps(&list, &[pinned, clip(2), clip(1), today, clip(4), clip(3)], None), None);
     }
 
     #[test]

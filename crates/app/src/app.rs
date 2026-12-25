@@ -2,7 +2,7 @@
 
 use crate::editor::{self, Editor};
 use crate::login;
-use crate::panel::Panel;
+use crate::panel::{Change, Panel};
 use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::queue::Queue;
@@ -696,7 +696,7 @@ impl App {
         }
         self.signal(stored.id, pasted);
         if let Some(p) = self.ivars().panel.borrow().as_ref() {
-            p.reload();
+            p.change(Change::Arrived(stored.id));
         }
         if kind == Kind::Image {
             self.ivars().reader.copied(stored.id);
@@ -1460,7 +1460,7 @@ impl App {
         }
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
-            p.reload();
+            p.change(Change::Done);
             p.show_notice(tr().did_delete, (tr().undo, sel!(undoLast:)));
         });
         voice::say(|| {
@@ -1581,7 +1581,7 @@ impl App {
     pub fn toggle_pin(&self, ids: &[i64]) {
         let pinned = self.sum(ids).all_pinned();
         let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
-        self.with_panel(Panel::reload);
+        self.with_panel(|p| p.change(Change::Done));
         if done.is_some() {
             voice::say(|| several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len()));
         }
@@ -1595,7 +1595,7 @@ impl App {
     /// Puts a pinned clip in the place of another one.
     pub fn move_pinned(&self, id: i64, to: i64) {
         check("cannot move a clip", self.ivars().store.borrow().move_pinned(id, to));
-        self.with_panel(Panel::reload);
+        self.with_panel(|p| p.change(Change::Done));
     }
 
     pub fn ignore_app(&self, id: &str) {
@@ -1809,7 +1809,7 @@ impl App {
 
     pub fn pasted(&self, id: i64) {
         check("cannot update a clip", self.store().touch(id, system::now()));
-        self.with_panel(Panel::reload);
+        self.with_panel(|p| p.change(Change::Arrived(id)));
     }
 
     pub fn queue_changed(&self) {
