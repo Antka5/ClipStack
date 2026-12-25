@@ -4,32 +4,21 @@
 
 ## Memory
 
-| | Copylatch | Maccy |
-| --- | ---: | ---: |
-| **200 texts** | | |
-| Running, never opened | 15 MB | 43 MB |
-| Window open | 35 MB | 59 MB |
-| Closed again, after 10 openings | 33 MB | 64 MB |
-| **999 clips, 100 of them images** | | |
-| Running, never opened | 15 MB | 61 MB |
-| Window open | 37 MB | 78 MB |
-| Closed again, after 10 openings | 35 MB | 80 MB |
-
-**These numbers are of version 0.1.2 of Copylatch**, then called ClipStack, and of Maccy 2.8.0. They were measured on 23 December 2026 on an M3 Pro with macOS 27.3. Lower is better.
+@@TABLE@@
 
 ### How it was measured
 
-- **Same history in both.** 200 is the number of clips Maccy keeps by default, 999 the most it allows. The texts are about 680 characters long. The images are 2560 × 1440 PNG files of about 80 KB, lighter than most real screenshots.
+- **On a Mac nobody uses.** Both apps read all that is copied, so they were measured on a [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners): a virtual Mac with an M1, 7 GB of memory and macOS 26.7.3, with a made-up Retina screen of 1512 × 982 points. A real Mac gives other numbers, but both apps had the same one.
+- **Same history in both.** Both were running while a script copied everything, so each kept it in its own way. When Maccy missed a copy, the script copied the last twenty again. 200 is the number of clips Maccy keeps by default, 999 the most it allows. The texts are about 680 characters long. The images are 2560 × 1440 PNG files of about 140 KB, lighter than most real screenshots, one every ten clips.
 - **Same number for both:** the memory footprint macOS gives for each process, the one Activity Monitor shows.
-- **Same use for both.** Start the app and wait six seconds. Then, ten times: open it from the menu bar icon, move it to the same Retina screen, go down 40 clips, wait two seconds, read the memory, close it. Read it again five seconds after the last closing.
-- **Default settings**, except for the size of Maccy's history. Both apps were started once before measuring, so that any one-time work was done.
-- Both were copies signed again under another name, so that they could run next to the real ones with a history of their own. Maccy's copy ran without the sandbox. Nothing else was changed.
+- **Same use for both**, one at a time. Start the app and wait six seconds. Then, ten times: click its icon in the menu bar, go down 40 clips, wait two seconds, read the memory, close it. Read it again five seconds after the last closing.
+- **Default settings**, except for the size of Maccy's history. Both are the apps anyone can download or build, and had already been opened once, so that any one-time work was done.
 
-"Window open" is the median of the ten openings, and the second history is the average of two runs. In 3 of the 20 openings with images Maccy was at 179 to 189 MB, while Copylatch never went over 41 MB.
+"Window open" is the median of the ten openings, and the second history is the average of two runs. @@NOTE@@
 
-Memory varies by a few MB from one run to the next, and with other Macs, screens and histories. If you get different results, please [open an issue](https://github.com/Antka5/Copylatch/issues).
+Both apps read the text in the images once, when they are copied, and had finished before measuring. Copylatch does it in another process, which is [not in the table](#copylatch-alone).
 
-The workflow [Compare memory](../.github/workflows/compare-memory.yml) does the same on GitHub with the latest Maccy, and [one script](../scripts/compare-memory.swift) has all the steps. The next measurements will come from there, so that anyone can repeat them.
+**To repeat it**, fork the repository and start the workflow [Compare memory](../.github/workflows/compare-memory.yml): it takes the latest Maccy, and shows the results in its summary. All the steps are in [one script](../scripts/compare-memory.swift). Memory varies by a few MB from one run to the next. If you get very different results, please [open an issue](https://github.com/Antka5/Copylatch/issues).
 
 ### Why they differ
 
@@ -47,7 +36,7 @@ These are only of Copylatch, version 0.6.0, on an M3 Pro with macOS 27.3. They w
 
 Every pull request repeats this test. It fails if memory grows from one opening to the next.
 
-- **A longer history takes hardly any more.** After a lot of use, with the panel closed again, Copylatch was at 34 MB with 1,000 texts and at 35 with 100,000.
+- **A longer history takes hardly any more, once the panel is closed.** After a lot of use Copylatch was at 34 MB with 1,000 texts and at 35 with 100,000. With the panel still open it was at 36 and 49.
 - **Right after a very large copy it takes much more, for a few seconds:** 353 MB with a text of 90 MB, and 95 six seconds later. macOS keeps those 95 in the app until something else is copied. We did not measure Maccy in that case.
 - **The text in images is read by another process**, which lasts a second or two. For a 2560 × 1440 screenshot it takes 130 to 190 MB, and gives everything back when it ends.
 
