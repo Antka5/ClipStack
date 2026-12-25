@@ -1344,7 +1344,9 @@ fn removed(name: &str, keep: Keep) -> (TempDir, Vec<String>) {
     let id = text(&mut s, "SEGRETO", 1);
     s.set_pinned(id, true).unwrap();
     std::fs::write(dir.0.join("history.damaged-42.sqlite"), "SEGRETO").unwrap();
-    std::fs::write(dir.0.join("settings.json"), "{}").unwrap();
+    for name in ["settings.json", "reserve", "lock"] {
+        std::fs::write(dir.0.join(name), "{}").unwrap();
+    }
     std::fs::create_dir_all(dir.0.join("Drag/1")).unwrap();
     std::fs::write(dir.0.join("Drag/1/a.png"), "SEGRETO").unwrap();
     s.remove(&dir.0, keep).unwrap();

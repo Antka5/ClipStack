@@ -759,7 +759,7 @@ impl Store {
         .map_err(|e| e.to_string())?;
         self.db.close().map_err(|(_, e)| e.to_string())?;
         if keep.history {
-            let unwanted = [Some(RESERVE), (!keep.settings).then_some(SETTINGS_COPY)];
+            let unwanted = [Some(RESERVE), Some(LOCK), (!keep.settings).then_some(SETTINGS_COPY)];
             let removed = unwanted.into_iter().flatten().try_for_each(|name| remove_if_there(&dir.join(name)));
             return removed.map_err(|e| e.to_string());
         }
@@ -820,6 +820,9 @@ impl Store {
 
 /// The settings are written here too, by the app, in the folder of the history.
 pub const SETTINGS_COPY: &str = "settings.json";
+
+/// Held by the app that is using the history, in the same folder.
+pub const LOCK: &str = "lock";
 
 /// The end of the name of a recovered history that has still to take its place.
 const READY: &str = "recovered.sqlite";

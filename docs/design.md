@@ -23,6 +23,8 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **A clock can be wrong.** After a flat battery, or in a virtual machine, a date years ahead would make every clip too old, and there is no way back. So the settings keep the time of the last check of the limits. If it is in the future, more than 30 days ago or not there yet, limits by age wait until the new date has held for a day, also from one launch to the next. If the date is put right meanwhile, nothing was lost. After a month of holiday, old clips stay a day longer. The limit on space does not wait.
 
+**Only one Copylatch works on a history.** With one in Downloads and one in Applications each copy would be counted twice, there would be two icons, and the shortcut would open only one of them. So the app holds a lock on a file in its folder, which macOS frees also after a crash. If it is taken, a second one waits five seconds, because after an update the old version may still be closing. Then it asks the first to show its panel, and quits. Versions up to 0.6.0 do not know about it.
+
 **A damaged history gives back what can be read.** Nobody should have to know what a database is on the worst day, so Copylatch makes a new history by itself and says it afterwards.
 
 - **One clip at a time, from wherever it is.** Each table and each index is a tree of its own. With one broken, the others still tell which clips there are and where their contents begin. With 80 KB of noise in the middle of 300 clips, 276 to 295 come back. When the beginning of the file is gone, where all the trees start, nothing does.

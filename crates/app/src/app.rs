@@ -1,5 +1,6 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
+use crate::alone;
 use crate::editor::{self, Editor};
 use crate::login;
 use crate::panel::{Change, Panel};
@@ -300,6 +301,10 @@ define_class!(
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
 
+        /// Another Copylatch was opened, and has left again: whoever did it wants this one.
+        #[unsafe(method(showPanel:))]
+        fn show_panel(&self, _: &NSNotification) { self.open_panel(true) }
+
         /// The item says for how long.
         #[unsafe(method(pause:))]
         fn pause(&self, item: &NSMenuItem) {
@@ -498,18 +503,22 @@ pub fn run(mtm: MainThreadMarker) {
     let ns = NSApplication::sharedApplication(mtm);
     ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let dir = data_dir();
+    if let Err(e) = make_folder(&dir) {
+        return give_up(mtm, &e);
+    }
+    // Held until the process ends. Before looking at what is in the folder.
+    let Some(_alone) = alone::alone(&dir, alone::WAIT) else {
+        eprintln!("copylatch: another one is using the history");
+        // At login nobody has asked for anything.
+        if !login::just_now() {
+            alone::call_the_other(&dir);
+        }
+        return;
+    };
     let first_run = !dir.join(HISTORY).exists();
     let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("copylatch: cannot open the history: {e}");
-            // Whoever then opens it, because the icon is not there, will read why.
-            if !login::just_now() {
-                come_forward(mtm);
-                cannot_open(mtm, &e).runModal();
-            }
-            return;
-        }
+        Err(e) => return give_up(mtm, &e),
     };
     app.go_live();
     login::keep_up();
@@ -526,6 +535,23 @@ pub fn run(mtm: MainThreadMarker) {
     ns.run();
 }
 
+/// The history cannot be used, and there is nothing to do without it.
+fn give_up(mtm: MainThreadMarker, why: &str) {
+    eprintln!("copylatch: cannot open the history: {why}");
+    // Whoever then opens it, because the icon is not there, will read why.
+    if !login::just_now() {
+        come_forward(mtm);
+        cannot_open(mtm, why).runModal();
+    }
+}
+
+fn make_folder(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    // Also fixes the permissions of a folder that already existed.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+}
+
 impl App {
     pub fn start(
         mtm: MainThreadMarker,
@@ -533,10 +559,7 @@ impl App {
         board: Retained<NSPasteboard>,
         live: bool,
     ) -> Result<&'static App, String> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
-        // Also fixes the permissions of a folder that already existed.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        make_folder(&dir)?;
         let now = system::now();
         let (store, damaged) =
             Store::open_or_recover(&dir.join(HISTORY), now, || settings_file::kept(&dir)).map_err(|e| e.to_string())?;
@@ -634,6 +657,7 @@ impl App {
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon();
 
+        alone::answer_the_others(self, &self.ivars().dir);
         system::on_hotkey(hotkey_pressed);
         self.set_hotkey_enabled(true);
 

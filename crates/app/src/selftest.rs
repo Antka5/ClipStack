@@ -17,6 +17,7 @@
 //! and `--demo`.
 //! Add `--visible` to see them.
 
+use crate::alone;
 use crate::app::{App, Leaving, app, damage_alert};
 use crate::editor::Editor;
 use crate::images::CgImage;
@@ -293,6 +294,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
+            ("being_alone", &|| being_alone(mtm, &dir)),
             ("clearing", &|| clearing(mtm, &board, &dir)),
             ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
@@ -5650,6 +5652,39 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     drop((prefs, page));
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// Two copies of the app never work on the same history.
+fn being_alone(mtm: MainThreadMarker, dir: &Path) {
+    use std::time::Duration;
+    let first = alone::alone(dir, Duration::ZERO);
+    check!("the history belongs to the first one", first.is_some());
+    check!("not to the second one", alone::alone(dir, Duration::from_millis(100)).is_none());
+    check!("another history is free", {
+        let other = dir.join("another");
+        std::fs::create_dir_all(&other).expect("a folder");
+        let free = alone::alone(&other, Duration::ZERO).is_some();
+        std::fs::remove_dir_all(&other).expect("removed");
+        free
+    });
+    // The programs it starts, such as the one that reads images, must not keep it.
+    let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().expect("a process");
+    let place = dir.to_path_buf();
+    let second = std::thread::spawn(move || alone::alone(&place, Duration::from_secs(10)).is_some());
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    check!("the second one waits for the first to close", second.join().is_ok_and(|got| got));
+    let _ = child.kill().and_then(|()| child.wait());
+
+    alone::answer_the_others(app(), dir);
+    let open = || app().with_panel(|_| ()).is_some();
+    alone::call_the_other(&dir.join("another"));
+    spin(mtm, 0.3);
+    check!("a call about another history is not for us", !open());
+    alone::call_the_other(dir);
+    check!("the one that is running shows its panel", wait(mtm, &open));
+    app().close_panel();
+    spin(mtm, 0.1);
 }
 
 /// A large history is cleared a little at a time, and nobody notices.
