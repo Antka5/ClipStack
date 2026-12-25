@@ -208,12 +208,23 @@ fn mac_accent(dark: bool) -> [u8; 3] {
 
 /// The color of what is selected: the hue the user chose, made readable.
 pub fn color(tint: Tint) -> Retained<NSColor> {
-    dynamic(move |dark| srgb(selection(tint, dark)))
+    dynamic((1, tint_key(tint)), move |dark| srgb(selection(tint, dark)))
 }
 
 /// The color of the text over it: white, unless black is needed to read it.
 pub fn color_over(tint: Tint) -> Retained<NSColor> {
-    dynamic(move |dark| if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() })
+    dynamic(
+        (2, tint_key(tint)),
+        move |dark| {
+            if has_black(tint, dark) { NSColor::blackColor() } else { NSColor::whiteColor() }
+        },
+    )
+}
+
+/// The accent color of the Mac may change while the app runs, and is another color then.
+fn tint_key(tint: Tint) -> [u64; 2] {
+    let pack = |[r, g, b]: [u8; 3]| u64::from_be_bytes([1, 0, 0, 0, 0, r, g, b]);
+    if tint == Tint::Mac { [false, true].map(|dark| pack(mac_accent(dark))) } else { [tint as u64, 0] }
 }
 
 fn has_black(tint: Tint, dark: bool) -> bool {
@@ -560,7 +571,7 @@ pub fn title_text() -> Retained<NSColor> {
 fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
     let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
     // On dark glass macOS lightens the black of the name, so white has to be nearly full.
-    if more_contrast() { (ink(0.55, 0.85), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
+    if more_contrast() { (ink(0.55, 0.85), dynamic((3, [0, 0]), over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
 
 fn is_dark(look: &NSAppearance) -> bool {
@@ -571,11 +582,9 @@ fn is_dark(look: &NSAppearance) -> bool {
 
 /// Black, as opaque as `light`, on light glass. White, as opaque as `dark`, on dark glass.
 fn ink(light: f64, dark: f64) -> Retained<NSColor> {
-    dynamic(
-        move |is_dark| {
-            if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
-        },
-    )
+    dynamic((0, [light.to_bits(), dark.to_bits()]), move |is_dark| {
+        if is_dark { NSColor::colorWithWhite_alpha(1.0, dark) } else { NSColor::colorWithWhite_alpha(0.0, light) }
+    })
 }
 
 /// The same, but `more` on both with Increase Contrast.
@@ -583,15 +592,30 @@ fn ink_or(light: f64, dark: f64, more: f64) -> Retained<NSColor> {
     if more_contrast() { ink(more, more) } else { ink(light, dark) }
 }
 
+/// Which color it is: its kind, and what sets it apart from the others of that kind.
+type Shade = (u8, [u64; 2]);
+
+thread_local! {
+    /// The few colors in use, each made once. AppKit keeps the size of every text it has
+    /// measured, with its color. A new color for each opening, even an equal one, would be
+    /// another text to keep: about 20 KB every time.
+    static SHADES: RefCell<Vec<(Shade, Retained<NSColor>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A color that is chosen when it is drawn, knowing if that is on dark.
-fn dynamic(color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
-    let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
-        // SAFETY: AppKit passes a valid appearance.
-        let color = color(is_dark(unsafe { look.as_ref() }));
-        NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
-    });
-    // SAFETY: the block returns an autoreleased color, as documented.
-    unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
+fn dynamic(shade: Shade, color: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
+    let made = SHADES.with_borrow(|all| all.iter().find(|(s, _)| *s == shade).map(|(_, c)| c.clone()));
+    made.unwrap_or_else(|| {
+        let pick = RcBlock::new(move |look: NonNull<NSAppearance>| -> NonNull<NSColor> {
+            // SAFETY: AppKit passes a valid appearance.
+            let color = color(is_dark(unsafe { look.as_ref() }));
+            NonNull::new(Retained::autorelease_ptr(color)).expect("a color is never null")
+        });
+        // SAFETY: the block returns an autoreleased color, as documented.
+        let new = unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) };
+        SHADES.with_borrow_mut(|all| all.push((shade, new.clone())));
+        new
+    })
 }
 
 pub fn label(mtm: MainThreadMarker, s: &str, size: f64, color: &NSColor) -> Retained<NSTextField> {

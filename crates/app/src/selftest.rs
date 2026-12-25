@@ -83,8 +83,9 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
 const MAX_USED_MB: f64 = 40.0;
-/// In 20 openings: 25 KB for each one.
 const MAX_GROWTH_MB: f64 = 0.5;
+/// In 20 openings: 10 KB for each one. People open the panel all day.
+const MAX_OPENING_GROWTH_MB: f64 = 0.2;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
 /// Reading in the app itself would take more than 100.
@@ -9229,7 +9230,7 @@ fn telling(mtm: MainThreadMarker, board: &NSPasteboard) {
     let table = find::<NSTableView>(&page()).remove(0);
     let label = |row: isize| {
         let cell = table.viewAtColumn_row_makeIfNecessary(0, row, true)?;
-        Some(cell.accessibilityLabel()?.to_string())
+        Some(heard::fresh(cell.accessibilityLabel()?.to_string()))
     };
     let labels: Vec<_> = (0..table.numberOfRows()).filter_map(label).filter(|l| l.contains("Notes")).collect();
     let keys = |n: usize, l: &String| l.ends_with(&format!(", ⌘{}", n + 1));
@@ -10054,7 +10055,7 @@ fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
     if asleep {
         return println!("skip: growth and large panels, which take a display that is on and not locked");
     }
-    check!(format!("no growth over {MAX_GROWTH_MB} MB in 20 openings"), growth < MAX_GROWTH_MB);
+    check!(format!("no growth over {MAX_OPENING_GROWTH_MB} MB in 20 openings"), growth < MAX_OPENING_GROWTH_MB);
     check!("nor in sharing 10 clips", growth_sharing < MAX_GROWTH_MB);
 
     let (found, typing) = search(mtm);
