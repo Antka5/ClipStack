@@ -7,9 +7,9 @@ use crate::voice;
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
+use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl, NSDraggingInfo};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
@@ -1772,6 +1772,14 @@ define_class!(
                 // SAFETY: same signature as the overridden method.
                 None => unsafe { msg_send![super(self), mouseDown: event] },
             }
+        }
+
+        /// What is dragged goes away.
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), draggingExited: info] };
+            app().with_panel(|p| p.drag_left());
         }
 
         /// Never take the keyboard from the search field.

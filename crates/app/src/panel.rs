@@ -519,6 +519,8 @@ pub struct Ivars {
     also_dragged: RefCell<VecDeque<Writer>>,
     /// The clip being dragged. By name and not by row: a new copy may move the rows.
     in_hand: Cell<Option<i64>>,
+    /// The clip whose place it would take now, or itself. Nothing where it cannot land.
+    landing_on: Cell<Option<i64>>,
     opening: Opening,
     /// Without the changes of the user.
     usual_size: Cell<NSSize>,
@@ -556,6 +558,7 @@ define_class!(
         #[unsafe(method(tableView:draggingSession:endedAtPoint:operation:))]
         fn drag_ended(&self, _: &NSTableView, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
             self.ivars().in_hand.set(None);
+            self.ivars().landing_on.set(None);
         }
 
         /// Only called when the row changes, or whether the mouse is on it or between it
@@ -568,7 +571,9 @@ define_class!(
             row: NSInteger,
             how: NSTableViewDropOperation,
         ) -> NSDragOperation {
-            match self.landing(row, how) {
+            let landing = self.landing(row, how);
+            self.feel(landing.map(|(id, _, to)| (id, to)));
+            match landing {
                 Some((_, gap, _)) => {
                     // The line that macOS draws is always between two clips.
                     table.setDropRow_dropOperation(gap as NSInteger, NSTableViewDropOperation::Above);
@@ -930,6 +935,7 @@ impl Panel {
             held: Cell::new(None),
             also_dragged: RefCell::default(),
             in_hand: Cell::new(None),
+            landing_on: Cell::default(),
             // For the self-tests, a corner of the main screen.
             opening: Opening {
                 mouse: if app().live() { NSEvent::mouseLocation() } else { NSPoint::ZERO },
@@ -1892,7 +1898,26 @@ impl Panel {
         let clip = self.entry(row).and_then(|e| e.clip());
         let chosen = self.ivars().chosen.borrow();
         let together = |id: &i64| chosen.len() > 1 && chosen.contains(id);
-        self.ivars().in_hand.set(clip.filter(|id| !together(id)));
+        let clip = clip.filter(|id| !together(id));
+        self.ivars().in_hand.set(clip);
+        self.ivars().landing_on.set(clip);
+    }
+
+    /// The finger feels each new place that the clip in hand finds, going from one to
+    /// another: not when it comes back over the list, nor to where it was.
+    fn feel(&self, landing: Option<(i64, i64)>) {
+        let before = self.ivars().landing_on.replace(landing.map(|(_, to)| to));
+        if let (Some(before), Some((id, to))) = (before, landing)
+            && to != before
+            && to != id
+        {
+            app().tap();
+        }
+    }
+
+    /// The clip in hand has left the list.
+    pub fn drag_left(&self) {
+        self.ivars().landing_on.set(None);
     }
 
     /// The clip being dragged and where it goes if it is dropped there, as in `place`.

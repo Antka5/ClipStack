@@ -53,7 +53,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
-- **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. If something cannot be saved it turns into a warning, and its menu says what. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of short ones, modern or natural.
+- **Quiet.** The menu bar icon blinks when something is saved, or when you choose a clip. If something cannot be saved it turns into a warning, and its menu says what. Sound and notifications are there, off by default. If you like sounds, choose one from a menu of nine, all short. Pasting several clips one by one, another sound tells you that you have reached the last.
 - **Updates.** Once a day it looks for a new version and offers it: install, skip or decide later. You can also check by hand, or turn the daily check off.
 - **VoiceOver.** The arrows read each clip, a search says how many there are, and every row offers what can be done with it.
 - **Ten languages:** English, Italian, German, Spanish, French, Brazilian Portuguese, Dutch, Polish, Japanese and simplified Chinese. Copylatch follows your Mac, or you choose one in the settings.

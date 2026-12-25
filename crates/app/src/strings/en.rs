@@ -186,6 +186,8 @@ pub const STRINGS: Strings = Strings {
     blink: "Blink the menu bar icon",
     play_sound: "Play a sound",
     notify: "Show a notification",
+    // Under it, before the button "Allow…", when macOS said no.
+    may_not_notify: "macOS does not let Copylatch show notifications.",
     startup: "Startup",
     open_at_login: "Open at login",
     change_refused: "macOS refused the change",
@@ -199,25 +201,15 @@ pub const STRINGS: Strings = Strings {
     not_settings: "This file does not contain Copylatch settings",
     settings_not_exported: "The settings were not exported",
 
-    // The sounds, in the menu next to "Play a sound", under two titles.
+    // The sounds, in the menu next to "Play a sound".
     sounds: SoundNames {
-        modern: "Modern",
-        natural: "Natural",
         pulse: "Pulse",
-        dot: "Dot",
-        prism: "Prism",
-        bass: "Bass",
-        glide: "Glide",
-        link: "Link",
-        shimmer: "Shimmer",
-        bloom: "Bloom",
-        maple: "Maple",
-        felt: "Felt",
-        paper: "Paper",
         latch: "Latch",
-        drop: "Drop",
-        glass: "Glass",
+        dot: "Dot",
         bubble: "Bubble",
+        prism: "Prism",
+        shimmer: "Shimmer",
+        glass: "Glass",
         duet: "Duet",
     },
 

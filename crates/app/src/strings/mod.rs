@@ -165,6 +165,7 @@ pub struct Strings {
     pub blink: &'static str,
     pub play_sound: &'static str,
     pub notify: &'static str,
+    pub may_not_notify: &'static str,
     pub startup: &'static str,
     pub open_at_login: &'static str,
     pub change_refused: &'static str,
@@ -265,23 +266,13 @@ pub struct Strings {
 }
 
 pub struct SoundNames {
-    pub modern: &'static str,
-    pub natural: &'static str,
     pub pulse: &'static str,
-    pub dot: &'static str,
-    pub prism: &'static str,
-    pub bass: &'static str,
-    pub glide: &'static str,
-    pub link: &'static str,
-    pub shimmer: &'static str,
-    pub bloom: &'static str,
-    pub maple: &'static str,
-    pub felt: &'static str,
-    pub paper: &'static str,
     pub latch: &'static str,
-    pub drop: &'static str,
-    pub glass: &'static str,
+    pub dot: &'static str,
     pub bubble: &'static str,
+    pub prism: &'static str,
+    pub shimmer: &'static str,
+    pub glass: &'static str,
     pub duet: &'static str,
 }
 

@@ -153,6 +153,10 @@ impl Queue {
             let Some(clip) = next else {
                 // The last one stays: it can be pasted again.
                 self.now.borrow_mut().iter_mut().for_each(|t| t.last = true);
+                // Not if the others were only deleted.
+                if past.clip.is_some() {
+                    app().all_pasted();
+                }
                 break;
             };
             match self.promise(clip, plain, past, 0) {
