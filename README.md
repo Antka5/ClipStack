@@ -49,7 +49,7 @@ In a separate test, with the same history and the same use, [Maccy](https://gith
 - **Colors.** A copied color code, such as `#FF8800`, shows its color in the list, and larger in the preview.
 - **Share** a clip with AirDrop, Messages, Mail and the other apps in the share menu of macOS: right-click it and choose **Share…**
 - **A panel that fits.** Drag it by any empty spot to move it, or by an edge to resize it, and it opens that way from then on. A button takes it back to its usual place and size.
-- **Pinned clips** stay at the top, in the order you like: drag them up or down.
+- **Pinned clips** stay at the top, in the order you like: drag them up or down. Click their title to fold them away.
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.
 - **No permissions.** Choosing a clip copies it, with or without formatting, and you paste it. It can also paste by itself, if you turn that on.
@@ -90,6 +90,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⇧⌘C | Open or close Copylatch. You can change it in the settings |
 | ⇧⌘C, C, C… | As with ⌘Tab: keep ⇧⌘ down and press C again to go back one copy at a time, then let go to choose. ⎋ closes without choosing |
 | ↑ ↓ | Move |
+| ← | On a pinned clip, fold the pinned ones under their title. → or ↩ there shows them again |
 | ↩ | Copy, or paste if you turned that on. With nothing selected, it uses the first clip |
 | ⇧↩ | The same, as plain text |
 | ⌘-click | Choose one more clip, or take it back |

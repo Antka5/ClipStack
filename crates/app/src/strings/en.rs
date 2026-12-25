@@ -37,6 +37,9 @@ pub const STRINGS: Strings = Strings {
     last_month: "Last 30 Days",
     another_day: "Another Day…",
     older: "Older",
+    // The tips of the title "Pinned": a click shows its clips or hides them.
+    show_clips: "Show",
+    hide_clips: "Hide",
     no_results: "No results",
     nothing_yet: "Copy something to get started",
     // Under it, with the real keys in place of ⇧⌘C. One line.
@@ -49,6 +52,8 @@ pub const STRINGS: Strings = Strings {
     key_unpin: "unpin",
     // Up and down the list, before anything is selected: ↩ copy ↑↓ choose.
     key_choose: "choose",
+    // On the title of the pinned clips, when it hides them: ↩ open ↑↓ choose.
+    key_open: "open",
     // With several clips: ↩ copy ⌥↩ one by one ⌘⌫ delete.
     key_one_by_one: "one by one",
     key_delete: "delete",
@@ -161,6 +166,11 @@ pub const STRINGS: Strings = Strings {
     link: "Link",
     file: "File",
     is_pinned: "pinned",
+    // The title "Pinned": "Pinned, 12 clips, folded", or "open". Then, when its clips are
+    // shown, "Open" with the first of them.
+    is_folded: "folded",
+    is_open: "open",
+    did_open: "Open",
     did_copy: "Copied",
     did_paste: "Pasted",
     did_pin: "Pinned",
