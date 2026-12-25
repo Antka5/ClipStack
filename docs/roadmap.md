@@ -6,7 +6,6 @@ Numbers link to similar requests made to Maccy, which are a good hint of what pe
 
 - Groups for pinned clips, now that they fold and that you can write your own texts ([#307](https://github.com/p0deje/Maccy/issues/307), [#1424](https://github.com/p0deje/Maccy/issues/1424)).
 - Remove tracking parameters from links ([#1332](https://github.com/p0deje/Maccy/issues/1332)).
-- Import the history from Maccy.
 
 ## Maybe
 

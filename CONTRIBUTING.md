@@ -9,6 +9,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
 | `crates/core/src/secrets.rs`, `hidden.rs` | Recognizes keys and card numbers, and holds them only in memory |
 | `crates/core/src/rescue.rs`, `erasing.rs` | Takes clips out of a damaged history, and off the disk |
+| `crates/core/src/maccy.rs`, `crates/app/src/maccy.rs` | Imports the history of Maccy: the first reads and stores it, the second does it a step at a time and says how it went |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
 | `crates/app/src/alone.rs` | Lets only one copy of the app use a history |
 | `crates/app/src/pasteboard.rs` | Says what is on the pasteboard, and writes it |
@@ -60,6 +61,7 @@ The self-tests use a private pasteboard and a temporary history, so they never t
 - `--visible`, before the screenshot folder, shows the windows. CI uses it, because only then can the tests tell who has the keyboard. Take screenshots for the README this way too: hidden windows have slightly different colors.
 - `--only editing,naming`, before the folder, runs those steps alone. Their names are in `run`, in `crates/app/src/selftest.rs`. Several of these can run at the same time. `--from commands` and `--until commands` run the steps from that one on, and those before it: CI does each half on its own Mac.
 - `--memory --large` only measures large copies from another app.
+- `--memory --import` only measures an import from Maccy.
 - `-AppleShowScrollBars Always`, before `--self-test`, shows scroll bars all the time and takes room for them, as macOS does with a mouse and as it is on CI.
 - `--keys` and `--share-menu` always need the screen and the keyboard, the first for a few seconds and the second for less than a minute. CI does not run them.
 

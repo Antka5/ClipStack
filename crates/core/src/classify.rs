@@ -19,6 +19,9 @@ pub mod uti {
     /// Chromium browsers write the address of the page here.
     pub const CHROMIUM_SOURCE: &str = "org.chromium.source-url";
 
+    /// Chromium has no longer address. One that is may hide the page of a password manager.
+    pub const MAX_ADDRESS: usize = 2 * 1024 * 1024;
+
     /// Compressed formats first: TIFF is only kept when nothing else is there.
     pub const IMAGES: [&str; 5] = [PNG, JPEG, HEIC, GIF, TIFF];
     /// Everything that is written back when a clip is pasted.

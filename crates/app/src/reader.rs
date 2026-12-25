@@ -101,6 +101,11 @@ impl Reader {
         self.others.set(true);
     }
 
+    /// Images have come that nobody copied.
+    pub fn look_again(&self) {
+        self.others.set(true);
+    }
+
     /// Called all the time: must cost nothing when there is nothing to do.
     pub fn read_others_if_idle(&self) {
         let ready = self.others.get() && !self.busy.get() && system::now() >= self.not_before.get();
