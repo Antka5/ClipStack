@@ -510,7 +510,8 @@ pub fn title_text() -> Retained<NSColor> {
 /// it leaves the color to the selected clip.
 fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
     let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
-    if more_contrast() { (ink(0.55, 0.55), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
+    // On dark glass macOS lightens the black of the name, so white has to be nearly full.
+    if more_contrast() { (ink(0.55, 0.85), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
 
 fn is_dark(look: &NSAppearance) -> bool {
