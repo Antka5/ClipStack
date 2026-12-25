@@ -1,6 +1,7 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
 use crate::editor::{self, Editor};
+use crate::incoming::{self, Answer, Copy, Progress, Reply, Request};
 use crate::login;
 use crate::panel::{Change, Panel};
 use crate::pasteboard::{self, Origin};
@@ -15,7 +16,7 @@ use crate::trouble::{Trouble, Troubles};
 use crate::uninstall;
 use crate::update::Updates;
 use crate::views::MenuIcon;
-use crate::{images, views, voice};
+use crate::{views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
@@ -60,8 +61,10 @@ const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
-/// Pixels per side of the pictures shown in the list, enough for Retina.
-const THUMBNAIL_PIXELS: u32 = 128;
+/// The most apps that may keep us waiting for a copy at the same time.
+const MOST_WAITING: usize = 4;
+/// How long the panel waits for the last copy. An app that is not busy takes much less.
+const LAST_COPY: Duration = Duration::from_millis(30);
 
 /// Its name for macOS.
 const NOTIFICATION: &str = "copy";
@@ -75,13 +78,18 @@ pub fn app() -> &'static App {
     APP.with(|a| *a.get().expect("the app is created before any callback"))
 }
 
-/// A picture prepared off the main thread, ready to be stored.
-struct Prepared {
-    capture: Capture,
-    thumb: Option<Thumbnail>,
-    at: i64,
-    /// The change count of the pasteboard it was read from.
+/// A copy that a thread is reading.
+struct Reading {
+    /// The change count of the pasteboard. No two copies have the same.
     count: isize,
+    /// When it was copied, by the clock.
+    at: i64,
+    since: Instant,
+    progress: Progress,
+    /// It is not to be stored: the question is whether it is the copy to leave out.
+    asks: bool,
+    /// False once the history was cleared, or the question does not matter any more.
+    wanted: bool,
 }
 
 /// Whether to apply the limits, this long after the last time. A clock moved back makes
@@ -141,20 +149,23 @@ pub struct Ivars {
     updates: Updates,
     reader: Reader,
     shares: Shares,
-    prepared: (Sender<Prepared>, Receiver<Prepared>),
-    pending: Cell<u32>,
+    readings: RefCell<Vec<Reading>>,
+    answers: (Sender<Reply>, Receiver<Reply>),
+    /// A copy that has to wait for the answer about the one before: its change count,
+    /// where it came from and when.
+    next: RefCell<Option<(isize, Origin, i64)>>,
     queue: Queue,
     /// The last thing done comes last. Emptied right after the panel closes.
     undo: RefCell<Vec<Undo>>,
     /// Deleted for good, and still on the disk if erasing them did not work.
     to_erase: RefCell<HashSet<i64>>,
     troubles: Troubles,
-    /// The last copy was too large, and the panel has not said it yet.
+    /// The last copy was not saved, by itself, and the panel has not said it yet.
     unsaid: Cell<bool>,
     /// The settings could not be saved, and the alert has still to be shown.
     settings_unsaid: Cell<bool>,
-    /// The change count of the last copy over the limit.
-    too_large_at: Cell<isize>,
+    /// The change count of that copy.
+    unsaved_at: Cell<isize>,
     /// The history was damaged, and nobody knows yet.
     damaged: Cell<bool>,
     /// Another app has our shortcut.
@@ -404,8 +415,14 @@ extern "C" fn may_not_notify(_: *mut c_void) {
     app().told_to_notify(false);
 }
 
-extern "C" fn pictures_ready(_: *mut c_void) {
-    app().store_prepared();
+extern "C" fn copies_ready(_: *mut c_void) {
+    app().take_answers();
+    // It was waiting for one of them. If yet another copy has come, that one is from the
+    // app in front.
+    if app().ivars().next.borrow().is_some() {
+        let front = app().ivars().front.borrow().clone();
+        app().check_pasteboard(front);
+    }
 }
 
 /// Whether the icon is in the menu bar of this screen. Before that, macOS keeps it at the
@@ -527,15 +544,16 @@ impl App {
             updates: Updates::new(),
             reader: Reader::new(),
             shares: Shares::new(),
-            prepared: channel(),
-            pending: Cell::new(0),
+            readings: RefCell::default(),
+            answers: channel(),
+            next: RefCell::default(),
             queue: Queue::default(),
             undo: RefCell::default(),
             to_erase: RefCell::default(),
             troubles: Troubles::default(),
             unsaid: Cell::default(),
             settings_unsaid: Cell::default(),
-            too_large_at: Cell::default(),
+            unsaved_at: Cell::default(),
             damaged: Cell::new(damaged.is_some()),
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
@@ -627,14 +645,17 @@ impl App {
 
     // MARK: Copies
 
+    /// Only looks at the count and the names of the formats. A thread reads the contents.
     pub fn check_pasteboard(&self, origin: Origin) {
         let v = self.ivars();
         v.queue.check();
+        self.take_answers();
         let count = v.board.changeCount();
         // Also when what is there now will not be saved, or not even looked at.
-        if v.too_large_at.get() != count {
-            self.set_trouble(Trouble::TooLarge, false);
+        if v.unsaved_at.get() != count {
+            Trouble::PASSING.into_iter().for_each(|t| self.set_trouble(t, false));
         }
+        self.say_if_late(count);
         let skipping = v.settings.borrow().paused_until == Settings::UNTIL_NEXT_COPY;
         // Resuming takes the count of that moment, so a pause leaves nothing behind.
         if (self.paused() && !skipping) || v.seen.get() == count {
@@ -645,36 +666,136 @@ impl App {
         if types.is_empty() {
             return;
         }
+        let next = v.next.take().filter(|(n, ..)| *n == count);
+        let (_, origin, at) = next.unwrap_or_else(|| (count, origin, system::now()));
+        if self.is_asking() {
+            *v.next.borrow_mut() = Some((count, origin, at));
+            return;
+        }
         v.seen.set(count);
         if skipping {
-            if pasteboard::is_a_copy(&v.board, &types) {
-                self.pause_until(0);
+            match pasteboard::is_a_copy(&types) {
+                Some(true) => self.pause_until(0),
+                Some(false) => {}
+                None => self.start_reading(count, origin, at, &types, true),
+            }
+        } else if !pasteboard::marked(&types) && !origin.id.as_ref().is_some_and(|id| self.ignores(id)) {
+            self.start_reading(count, origin, at, &types, false);
+        }
+    }
+
+    /// Whether the last copy may still be the one to leave out. An app that does not answer
+    /// does not keep the next ones waiting: then the pause goes on, and one of them ends it.
+    fn is_asking(&self) -> bool {
+        let mut readings = self.ivars().readings.borrow_mut();
+        for r in readings.iter_mut().filter(|r| r.asks && r.since.elapsed() >= late_after()) {
+            r.wanted = false;
+        }
+        readings.iter().any(|r| r.asks && r.wanted)
+    }
+
+    fn start_reading(&self, count: isize, mut origin: Origin, at: i64, types: &[String], asks: bool) {
+        let v = self.ivars();
+        if v.readings.borrow().iter().filter(|r| r.progress.waits()).count() >= MOST_WAITING {
+            // Without an answer the pause goes on.
+            if !asks {
+                self.left_out(Trouble::Late, count);
             }
             return;
         }
-        let read = pasteboard::read(&v.board, &v.settings.borrow(), origin);
-        if let Err(pasteboard::Skipped::TooLarge) = read {
-            return self.too_large(count);
+        if pasteboard::is_remote(types) {
+            origin = Origin { id: None, name: Some(tr().another_device.into()) };
         }
-        let Some((capture, kind)) = read.ok().and_then(Capture::normalize) else { return };
-        let at = system::now();
-        if kind != Kind::Image {
-            return self.keep(&capture, kind, None, at, count, false);
-        }
-        // Compressing a large screenshot takes a while: not on the main thread.
-        v.pending.set(v.pending.get() + 1);
-        let send = v.prepared.0.clone();
+        let progress = Progress::default();
+        let settings = v.settings.borrow();
+        let request = Request {
+            board: v.board.name().to_string(),
+            count,
+            origin,
+            pictures: settings.save_images,
+            files: settings.save_files,
+            progress: progress.clone(),
+        };
+        v.readings.borrow_mut().push(Reading { count, at, since: Instant::now(), progress, asks, wanted: true });
+        let send = v.answers.0.clone();
         std::thread::spawn(move || {
-            let _ = send.send(prepare(capture, at, count));
-            system::trim_memory();
-            system::on_main(pictures_ready);
+            let answer = if asks { incoming::ask(&request) } else { incoming::read(&request) };
+            let _ = send.send((count, answer));
+            system::on_main(copies_ready);
         });
     }
 
-    fn store_prepared(&self) {
-        while let Ok(p) = self.ivars().prepared.1.try_recv() {
-            self.ivars().pending.set(self.ivars().pending.get() - 1);
-            self.keep(&p.capture, Kind::Image, p.thumb.as_ref(), p.at, p.count, false);
+    /// The threads end by themselves, and what they bring is thrown away.
+    fn stop_reading(&self, which: impl Fn(&Reading) -> bool) {
+        self.ivars().readings.borrow_mut().iter_mut().filter(|r| which(r)).for_each(|r| r.wanted = false);
+    }
+
+    /// The app that copied is taking its time. What may be private is not worth a word.
+    fn say_if_late(&self, count: isize) {
+        let v = self.ivars();
+        let late = |r: &Reading| {
+            r.count == count
+                && r.wanted
+                && !r.asks
+                && r.progress.waits_for_contents()
+                && r.since.elapsed() >= late_after()
+        };
+        if !v.troubles.has(Trouble::Late)
+            && v.readings.borrow().iter().any(late)
+            && !pasteboard::marked(&pasteboard::types(&v.board))
+        {
+            self.left_out(Trouble::Late, count);
+        }
+    }
+
+    /// The panel opens with the last copy on top, unless its app is slow.
+    fn wait_for_last_copy(&self) {
+        let v = self.ivars();
+        let until = Instant::now() + LAST_COPY;
+        while v.readings.borrow().iter().any(|r| r.count == v.seen.get() && r.wanted) {
+            match v.answers.1.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok((count, answer)) => self.take_answer(count, answer),
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn take_answers(&self) {
+        while let Ok((count, answer)) = self.ivars().answers.1.try_recv() {
+            self.take_answer(count, answer);
+        }
+    }
+
+    /// They come when they are ready, so a text does not wait for the picture before it.
+    /// Each has the time when it was copied, which gives it its place.
+    fn take_answer(&self, count: isize, answer: Answer) {
+        let v = self.ivars();
+        let Some(place) = v.readings.borrow().iter().position(|r| r.count == count) else { return };
+        let reading = v.readings.borrow_mut().remove(place);
+        let is_last = v.board.changeCount() == count;
+        // It has come after all, or it was better not to say anything.
+        if is_last && !matches!(answer, Answer::Nothing) {
+            self.set_trouble(Trouble::Late, false);
+        }
+        match answer {
+            Answer::Copy(copy) => {
+                // The marker may have come after the last look of the thread.
+                let private = is_last && pasteboard::marked(&pasteboard::types(&v.board));
+                if reading.wanted && !private {
+                    let Copy { capture, kind, thumb } = &*copy;
+                    self.keep(capture, *kind, thumb.as_ref(), reading.at, count, false);
+                }
+                copy.free();
+            }
+            Answer::TooLarge if reading.wanted && is_last => self.left_out(Trouble::TooLarge, count),
+            Answer::IsACopy(true) if reading.wanted => {
+                let next = v.next.take();
+                self.pause_until(0);
+                // What was copied after it is to be saved.
+                v.seen.set(count);
+                *v.next.borrow_mut() = next;
+            }
+            _ => {}
         }
     }
 
@@ -855,7 +976,7 @@ impl App {
         if !v.troubles.set(what, on) {
             return;
         }
-        if what == Trouble::TooLarge {
+        if !what.is_fault() {
             v.unsaid.set(on);
             if !on {
                 self.with_panel(|p| p.stop_saying(&what.text()));
@@ -876,18 +997,21 @@ impl App {
 
     /// The bottom of the panel says it for a moment, now or when it opens. It is about the
     /// copy with this change count, and ends with any other.
-    fn too_large(&self, count: isize) {
-        self.ivars().too_large_at.set(count);
-        self.set_trouble(Trouble::TooLarge, true);
-        self.with_panel(|p| self.say_too_large(p));
+    fn left_out(&self, why: Trouble, count: isize) {
+        self.ivars().unsaved_at.set(count);
+        self.set_trouble(why, true);
+        self.with_panel(|p| self.say_left_out(p));
     }
 
-    fn say_too_large(&self, panel: &Panel) {
-        if self.ivars().unsaid.take() {
-            panel.show_passing(&Trouble::TooLarge.text());
+    fn say_left_out(&self, panel: &Panel) {
+        let v = self.ivars();
+        if let Some(why) = Trouble::PASSING.into_iter().find(|t| v.troubles.has(*t))
+            && v.unsaid.take()
+        {
+            panel.show_passing(&why.text());
             voice::say(|| {
                 panel.forget_results();
-                Trouble::TooLarge.text()
+                why.text()
             });
         }
     }
@@ -1025,10 +1149,11 @@ impl App {
         self.look_at_permission();
         let front = self.ivars().front.borrow().clone();
         self.check_pasteboard(front);
+        self.wait_for_last_copy();
         let panel = Panel::new(self.mtm(), self.icon_frame(), from_icon);
         *self.ivars().panel.borrow_mut() = Some(panel.clone());
         panel.show();
-        self.say_too_large(&panel);
+        self.say_left_out(&panel);
     }
 
     /// The first time ever, the panel shows where Copylatch lives and what to do.
@@ -1148,12 +1273,10 @@ impl App {
         matches!(clip.kind, Kind::Text | Kind::Link) && (1..=editor::MAX_BYTES).contains(&long())
     }
 
-    /// Whether pasting it as plain text would make a difference. Not without a plain text
-    /// of its own: then the format is all there is, and it is pasted as it is.
+    /// Whether pasting it as plain text would make a difference.
     pub fn has_format(&self, clip: &Clip) -> bool {
         matches!(clip.kind, Kind::Text | Kind::Link)
             && check("cannot read a clip", self.store().is_formatted(clip.id)).unwrap_or(false)
-            && check("cannot read a clip", self.store().text_bytes(clip.id)).unwrap_or(0) > 0
     }
 
     /// Opens a text in a window of its own, where the panel was.
@@ -1397,7 +1520,7 @@ impl App {
     fn plain_text(&self, id: i64) -> Option<String> {
         let store = self.store();
         let text = check("cannot read a clip", store.text(id, pasteboard::MAX_BYTES as u32))?;
-        text.or_else(|| pasteboard::unformatted(check("cannot read a clip", store.representations(id))?))
+        text.or_else(|| pasteboard::unformatted(&check("cannot read a clip", store.representations(id))?))
     }
 
     /// Pastes what was just copied, for those who want so.
@@ -1569,6 +1692,7 @@ impl App {
         self.finish_deleting();
         self.ivars().queue.stop();
         self.end_notification();
+        self.stop_reading(|r| !r.asks);
         let cleared = self.ivars().store.borrow().clear();
         self.remove_dragged(|_| true);
         if let Err(why) = cleared {
@@ -2007,6 +2131,8 @@ impl App {
             voice::say(|| pause_text(until).unwrap_or_else(|| tr().did_resume.into()));
         }
         self.with_panel(Panel::forget_opening);
+        self.stop_reading(|r| r.asks);
+        self.ivars().next.take();
         self.apply(Settings { paused_until: until, ..self.settings() });
         // Whatever was copied while paused stays out for good.
         self.ivars().seen.set(self.ivars().board.changeCount());
@@ -2274,10 +2400,24 @@ impl App {
         self.ivars().damaged.set(true);
     }
 
+    /// How many apps keep us waiting.
     #[cfg(feature = "self-test")]
-    pub fn pending(&self) -> u32 {
-        self.ivars().pending.get()
+    pub fn waiting(&self) -> usize {
+        self.ivars().readings.borrow().iter().filter(|r| r.progress.waits()).count()
     }
+
+    #[cfg(feature = "self-test")]
+    pub fn pending(&self) -> usize {
+        self.ivars().readings.borrow().len()
+    }
+}
+
+/// After this long without the contents of a copy, it is said that it was not saved.
+fn late_after() -> Duration {
+    #[cfg(feature = "self-test")]
+    return Duration::from_secs_f64(crate::selftest::patience());
+    #[cfg(not(feature = "self-test"))]
+    Duration::from_secs(3)
 }
 
 /// What is said of a pause with this end. Nothing without one.
@@ -2367,21 +2507,6 @@ pub fn clear_question(mtm: MainThreadMarker) -> Retained<NSAlert> {
     alert.setInformativeText(&NSString::from_str(tr().clear_detail));
     add_answers(&alert, tr().clear, tr().cancel, true);
     alert
-}
-
-/// Runs on a background thread: converts to PNG when needed, makes the thumbnail.
-fn prepare(mut capture: Capture, at: i64, count: isize) -> Prepared {
-    for r in capture.reps.iter_mut().filter(|r| r.uti == uti::TIFF) {
-        if let Some(png) = images::to_png(&r.data) {
-            *r = Representation { item: r.item, uti: uti::PNG.into(), data: png };
-        }
-    }
-    let thumb = capture.image().and_then(|r| images::scaled(&r.data, THUMBNAIL_PIXELS)).map(|s| Thumbnail {
-        png: s.png,
-        width: s.width,
-        height: s.height,
-    });
-    Prepared { capture, thumb, at, count }
 }
 
 /// An item of the pasteboard with a file, as Finder makes them: apps that only take

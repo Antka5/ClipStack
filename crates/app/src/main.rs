@@ -5,6 +5,7 @@ mod app;
 mod demo;
 mod editor;
 mod images;
+mod incoming;
 mod login;
 mod panel;
 mod pasteboard;

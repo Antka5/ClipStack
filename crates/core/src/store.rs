@@ -214,7 +214,10 @@ impl Store {
         let id = match old {
             Some(id) => {
                 tx.execute(
-                    "UPDATE clips SET last_at = ?2, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
+                    // A picture may be stored after a copy made later. It does not take back
+                    // the same clip, which has moved on.
+                    "UPDATE clips SET last_at = CASE WHEN ?2 BETWEEN last_at - 60000 AND last_at THEN last_at
+                     ELSE ?2 END, copies = copies + 1, bytes = ?3, app_id = ?4, app_name = ?5,
                      app_folded = ?6, source_url = COALESCE(?7, source_url) WHERE id = ?1",
                     params![
                         id,

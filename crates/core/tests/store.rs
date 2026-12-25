@@ -995,3 +995,18 @@ fn ten_thousand_clips_stay_fast() {
     // Generous: debug builds on a busy CI machine.
     assert!(ms < 1_500, "{ms} ms");
 }
+
+#[test]
+fn a_copy_stored_late_does_not_move_a_clip_back() {
+    let mut s = Store::in_memory().unwrap();
+    let (one, two) = (clip(uti::TEXT, b"uno", "A"), clip(uti::TEXT, b"due", "A"));
+    s.insert(&one.0, one.1, None, 10_000).unwrap();
+    s.insert(&two.0, two.1, None, 9_000).unwrap();
+    s.insert(&one.0, one.1, None, 8_000).unwrap();
+    let ids = |s: &Store| s.rows(&Query::default(), None).unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(&s), [1, 2]);
+    // A clock that was years ahead and has been put right.
+    s.insert(&one.0, one.1, None, 100_000_000).unwrap();
+    s.insert(&one.0, one.1, None, 11_000).unwrap();
+    assert_eq!(s.clip(1).unwrap().unwrap().last_at, 11_000);
+}

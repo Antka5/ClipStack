@@ -88,6 +88,8 @@ const MAX_GROWTH_MB: f64 = 0.5;
 const MAX_OPENING_GROWTH_MB: f64 = 0.2;
 /// On top of what the usual panel takes while it is open.
 const MAX_LARGE_MB: f64 = 25.0;
+/// Of 56 and 86 MB. What `NSPasteboard` has read stays for as long as it can be pasted.
+const MAX_LARGE_COPY_MB: f64 = 10.0;
 /// Reading in the app itself would take more than 100.
 const MAX_READING_MB: f64 = 10.0;
 
@@ -115,6 +117,8 @@ thread_local! {
     /// Rows take a while to move, as in real life. Only for those who look at how they do.
     static MOTION: Cell<bool> = const { Cell::new(false) };
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// Seconds before an app is late to give what was copied.
+    static PATIENCE: Cell<f64> = const { Cell::new(3.0) };
     /// Seconds that a passing notice stays in the footer.
     static PASSING: Cell<f64> = const { Cell::new(4.0) };
     /// The titles of the alerts there would have been.
@@ -168,6 +172,10 @@ pub fn refuses() -> bool {
     times > 0
 }
 
+pub fn patience() -> f64 {
+    PATIENCE.get()
+}
+
 pub fn passing() -> f64 {
     PASSING.get()
 }
@@ -207,6 +215,9 @@ pub fn run(mtm: MainThreadMarker) {
     if has("--target") {
         return target(mtm);
     }
+    if let Some(at) = args.iter().position(|a| a == GIVER) {
+        return give(mtm, &args[at + 1..]);
+    }
     if has("--login") {
         return login_item(args.last().expect("what to do"));
     }
@@ -229,8 +240,11 @@ pub fn run(mtm: MainThreadMarker) {
         std::fs::create_dir_all(shots).expect("screenshot folder");
     }
     if memory {
-        measure(mtm, &board);
-        measure_reading(mtm, &board);
+        if !has("--large") {
+            measure(mtm, &board);
+            measure_reading(mtm, &board);
+        }
+        measure_large(mtm, &board);
     } else if has("--demo") {
         crate::demo::record(mtm, &board, Path::new(args.last().expect("folder")));
     } else if keys {
@@ -247,6 +261,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("notifying", &|| notifying(mtm, &board)),
             ("menu_bar", &|| menu_bar(mtm, &board, shots.as_deref())),
             ("odd_copies", &|| odd_copies(mtm, &board)),
+            ("slow_apps", &|| slow_apps(mtm, &board)),
             ("pausing", &|| pausing(mtm, &board)),
             ("skipping", &|| skipping(mtm, &board)),
             ("ordering", &|| by_hand(|| ordering(mtm, &board, &dir))),
@@ -367,6 +382,11 @@ pub fn copy(mtm: MainThreadMarker, board: &NSPasteboard, from: &str, items: &[It
     std::thread::sleep(std::time::Duration::from_millis(2));
     // The run loop drains a pool after every event. Do the same here.
     autoreleasepool(|_| write_items(board, items));
+    look_at_board(mtm, from);
+}
+
+/// Looks at the pasteboard, as the timer does, and waits for what is there to be stored.
+fn look_at_board(mtm: MainThreadMarker, from: &str) {
     autoreleasepool(|_| app().check_pasteboard(origin(from)));
     for _ in 0..500 {
         if app().pending() == 0 {
@@ -562,7 +582,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     pause(true);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"in pausa")]]);
     pause(false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("nothing is stored while paused, nor right after", titles("").len() == 1);
 
     let tiff = painting(1600, 1000, 1, NSBitmapImageFileType::TIFF);
@@ -638,7 +658,7 @@ fn behaviour(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         types.iter().any(|t| t == uti::TEXT) && !types.iter().any(|t| t == uti::HTML)
     );
     check!("choosing closes the panel and pastes", app().with_panel(|_| ()).is_none() && app().times_pasted() == 1);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("our own copy is not stored again", titles("").len() == 4);
 
     app().open_panel(false);
@@ -727,7 +747,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CopylatchSlowApp"]
-    /// Hands over a password when asked, and only then says that it is one: with the
+    /// Hands over a password when asked, and says only then that it is one: with the
     /// marker for a text, with the address of the page for HTML. Asked for an address, it
     /// gives nothing. For RTF, another copy takes the place of its own.
     struct SlowApp;
@@ -742,13 +762,15 @@ define_class!(
                 uti::HTML => (uti::CHROMIUM_SOURCE, PASSWORD_PAGE),
                 _ => ("org.nspasteboard.ConcealedType", &b""[..]),
             };
-            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
             if kind.to_string() == uti::RTF {
+                item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
                 return write_items(board.expect("a pasteboard"), &[&[(uti::TEXT, b"arrivata dopo")]]);
             }
+            // Whoever is reading goes on as soon as it has the contents.
             if let Some(b) = board {
                 b.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(marker));
             }
+            item.setData_forType(&NSData::with_bytes(b"hunter3"), kind);
         }
     }
 );
@@ -767,16 +789,16 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
 
     // Only the first step changes the count of the pasteboard.
     board.clearContents();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     board.setString_forType(ns_string!("in due tempi"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("a copy still being written is not missed", titles("") == ["in due tempi"]);
     board.clearContents();
     pause(true);
     board.setString_forType(ns_string!("in pausa"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     pause(false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("unless Copylatch is paused", titles("pausa").is_empty());
 
     // SAFETY: plain initializer.
@@ -793,7 +815,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
         }
         board.clearContents();
         board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
-        app().check_pasteboard(origin("Safari"));
+        look_at_board(mtm, "Safari");
     };
     promise(&[uti::TEXT], &[]);
     let read = board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
@@ -808,7 +830,7 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     let before = titles("").len();
     promise(&[uti::RTF], &[(uti::TEXT, b"arrivata prima")]);
     check!("a copy replaced while it is read is thrown away", titles("").len() == before);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("and the one that took its place is stored", titles("")[0] == "arrivata dopo");
 
     let page = |url: &'static [u8]| (uti::CHROMIUM_SOURCE, url);
@@ -892,6 +914,256 @@ fn odd_copies(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and a title gives nothing", dragged(0) == Some(0));
     app().close_panel();
     spin(mtm, 0.05);
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and Giver has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchGiver"]
+    #[ivars = (f64, String)]
+    /// Hands over what it promised after so many seconds.
+    struct Giver;
+
+    unsafe impl NSObjectProtocol for Giver {}
+
+    unsafe impl NSPasteboardItemDataProvider for Giver {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            let (seconds, text) = self.ivars();
+            std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
+            item.setData_forType(&NSData::with_bytes(text.as_bytes()), kind);
+        }
+    }
+);
+
+/// Another app that copies something, in a process of its own. It ends with this value.
+struct OtherApp(std::process::Child);
+
+const GIVER: &str = "--giver";
+
+impl OtherApp {
+    /// `promised` comes after so many seconds. What it is made of depends on `kind`.
+    fn copies(board: &NSPasteboard, kind: &str, seconds: f64, text: &str) -> OtherApp {
+        use std::io::Read;
+        let mut child = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--self-test", GIVER, &board.name().to_string(), kind, &seconds.to_string(), text])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("another app");
+        child.stdout.as_mut().expect("a pipe").read_exact(&mut [0]).expect("it has copied");
+        OtherApp(child)
+    }
+}
+
+impl Drop for OtherApp {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The other app. It stays until whoever started it ends it, or ends.
+fn give(mtm: MainThreadMarker, args: &[String]) {
+    use std::io::{Read, Write};
+    let [name, kind, seconds, text] = args else { panic!("four arguments") };
+    NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+    let item = NSPasteboardItem::new();
+    let giver = Giver::alloc(mtm).set_ivars((seconds.parse().expect("a number"), text.clone()));
+    // SAFETY: NSObject's designated initializer.
+    let giver: Retained<Giver> = unsafe { msg_send![super(giver), init] };
+    let promise = |kinds: &[&str]| {
+        let kinds: Vec<_> = kinds.iter().map(|k| NSString::from_str(k)).collect();
+        item.setDataProvider_forTypes(
+            objc2::runtime::ProtocolObject::from_ref(&*giver),
+            &NSArray::from_retained_slice(&kinds),
+        );
+    };
+    let set = |kind: &str, data: &[u8]| {
+        item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(kind));
+    };
+    match kind.as_str() {
+        "text" => promise(&[uti::TEXT]),
+        // The page comes late, and the text is there.
+        "page" => {
+            promise(&[uti::CHROMIUM_SOURCE]);
+            set(uti::TEXT, b"hunter6");
+        }
+        "large text" => set(uti::TEXT, "Testo di prova. ".repeat(90_000_000 / 16).as_bytes()),
+        "large picture" => set(uti::TIFF, &painting(5120, 2880, 3, NSBitmapImageFileType::TIFF)),
+        _ => panic!("nothing to copy"),
+    };
+    board.clearContents();
+    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+    print!(".");
+    std::io::stdout().flush().expect("a pipe");
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(0);
+    });
+    loop {
+        spin(mtm, 1.0);
+    }
+}
+
+/// Apps that take their time to hand over what they have copied, or never do.
+fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let text = |s: &str| copy_only(board, &[&[(uti::TEXT, s.as_bytes())]]);
+    let look = || autoreleasepool(|_| app().check_pasteboard(origin("Excel")));
+    // As the timer does, until something happens.
+    let soon = |what: &dyn Fn() -> bool| {
+        (0..200).any(|_| {
+            look();
+            what() || {
+                spin(mtm, 0.05);
+                false
+            }
+        })
+    };
+    let late = || app().troubles().has(Trouble::Late);
+    let footer = || app().with_panel(|p| p.footer_text()).unwrap_or_default();
+    let quiet = || soon(&|| app().pending() == 0);
+    text("prima");
+    check!("a copy is stored by itself", soon(&|| titles("") == ["prima"]));
+
+    PATIENCE.set(0.5);
+    let beeps = app().beeps();
+    let slow = OtherApp::copies(board, "text", 3.0, "lenta");
+    let start = std::time::Instant::now();
+    look();
+    app().open_panel(false);
+    let took = start.elapsed().as_secs_f64();
+    let open = app().with_panel(|_| ()).is_some() && app().pending() == 1;
+    check!(format!("an app that takes 3 s does not stop the panel, which opened in {:.0} ms", took * 1000.0), {
+        open && took < 2.0 && titles("") == ["prima"]
+    });
+    check!("nothing is said at once", !late() && footer() != tr().copy_not_saved);
+    check!("then that the copy was not saved", soon(&late) && footer() == tr().copy_not_saved);
+    check!("in the tip too, without a warning or a sound", {
+        app().tip().contains(tr().copy_not_saved) && app().icon() != MenuIcon::NotSaved && app().beeps() == beeps
+    });
+    check!("when it comes it is stored", soon(&|| titles("") == ["lenta", "prima"]));
+    check!("and nothing is said any more", !late() && footer() != tr().copy_not_saved && quiet());
+    app().close_panel();
+    spin(mtm, 0.05);
+    drop(slow);
+
+    let mut stuck = vec![OtherApp::copies(board, "text", 1000.0, "mai")];
+    look();
+    text("dopo");
+    check!(
+        "another copy does not wait for an app that hangs",
+        soon(&|| titles("")[0] == "dopo") && app().pending() == 1
+    );
+    for _ in 0..3 {
+        stuck.push(OtherApp::copies(board, "text", 1000.0, "mai"));
+        look();
+    }
+    check!("up to four of them are waited for", app().waiting() == 4 && !late());
+    text("quinta");
+    look();
+    check!("with those, the next copy is not saved, and one can tell", late() && app().waiting() == 4);
+    stuck.clear();
+    check!("once they have quit nobody waits for them", wait_long(mtm, &|| app().pending() == 0));
+    text("sesta");
+    check!("and copies are saved again", soon(&|| titles("")[0] == "sesta") && !late());
+
+    let page = OtherApp::copies(board, "page", 1.5, std::str::from_utf8(PASSWORD_PAGE).expect("an address"));
+    let said = Cell::new(false);
+    let read = soon(&|| {
+        said.set(said.get() || late());
+        app().pending() == 0
+    });
+    check!("of what may be a password nothing is said, nor stored", read && !said.get() && titles("hunter").is_empty());
+    drop(page);
+
+    let slow = OtherApp::copies(board, "text", 1.0, "cancellata");
+    look();
+    app().clear();
+    check!("what was being read when the history was cleared is not stored", quiet() && titles("").is_empty());
+    drop(slow);
+
+    // "Skip the next copy", with a text that one has to read to know whether it is empty.
+    let skip = || app().pause_until(Settings::UNTIL_NEXT_COPY);
+    PATIENCE.set(3.0);
+    text("da saltare");
+    skip();
+    text("da saltare davvero");
+    look();
+    text("da salvare");
+    look();
+    check!(
+        "the copy after the one left out is not lost",
+        soon(&|| !app().paused() && app().pending() == 0) && {
+            // Whether the first one was read before the second took its place is a matter of luck.
+            titles("").is_empty() || titles("") == ["da salvare"]
+        }
+    );
+    PATIENCE.set(0.5);
+    skip();
+    let slow = OtherApp::copies(board, "text", 1.0, "da saltare piano");
+    look();
+    app().clear();
+    check!("also a slow one, and after the history was cleared", soon(&|| !app().paused()) && titles("").is_empty());
+    drop(slow);
+    skip();
+    let slow = OtherApp::copies(board, "text", 1000.0, "mai");
+    look();
+    check!("without an answer the pause goes on", app().paused() && app().pending() == 1);
+    text("segreto");
+    look();
+    check!("and the next copy waits", app().paused() && titles("segreto").is_empty());
+    check!("then it is the one left out", soon(&|| !app().paused()) && titles("segreto").is_empty());
+    text("ultima");
+    check!("and the one after it is stored", soon(&|| titles("") == ["ultima"]) && titles("segreto").is_empty());
+    drop(slow);
+    check!("nobody waits any more", wait_long(mtm, &|| app().pending() == 0));
+    PATIENCE.set(3.0);
+
+    let old: Vec<u8> =
+        [0xff, 0xfe].into_iter().chain("in UTF-16, però".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    copy(mtm, board, "Notes", &[&[("public.utf16-external-plain-text", &old)]]);
+    check!("a text that only comes in UTF-16 is stored", titles("")[0] == "in UTF-16, però");
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
+/// Puts something on the pasteboard and does not look at it.
+fn copy_only(board: &NSPasteboard, items: &[Item]) {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    autoreleasepool(|_| write_items(board, items));
+}
+
+/// Large copies from another app. Nothing of them may stay, although they are still on the
+/// pasteboard.
+fn measure_large(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"piccola")]]);
+    let mut before = settled(mtm);
+    for kind in ["large picture", "large text"] {
+        let other = OtherApp::copies(board, kind, 0.0, "");
+        let count = app().store().usage().expect("usage").0;
+        let mut most = 0.0f64;
+        let start = std::time::Instant::now();
+        app().check_pasteboard(origin("Preview"));
+        let asked = start.elapsed().as_secs_f64() * 1000.0;
+        while app().pending() > 0 && start.elapsed().as_secs() < 60 {
+            most = most.max(footprint());
+            spin(mtm, 0.01);
+        }
+        let took = start.elapsed().as_secs_f64();
+        let after = settled(mtm);
+        println!("     {kind}: {before:.1} MB before, {most:.1} MB at most, then {after:.1} MB, in {took:.1} s");
+        println!("     the main thread took {asked:.1} ms to look at it");
+        check!(format!("a {kind} is stored"), app().store().usage().expect("usage").0 == count + 1);
+        check!(format!("and leaves no more than {MAX_LARGE_COPY_MB} MB behind"), after - before < MAX_LARGE_COPY_MB);
+        drop(other);
+        before = after.min(before);
+    }
 }
 
 /// An empty history. Clearing it would keep the pinned clips.
@@ -1019,10 +1291,10 @@ fn pausing(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a pause lasts until its end", app().paused());
     // The time passes, and the panel opens just before the timer notices.
     app().apply(Settings { paused_until: system::now(), ..app().settings() });
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("then nothing copied meanwhile gets in", titles("") == ["prima"]);
     app().resume_if_due();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("not even once it is over", !app().paused() && titles("") == ["prima"]);
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"dopo")]]);
     check!("and what comes next does", titles("") == ["dopo", "prima"]);
@@ -1054,13 +1326,13 @@ fn skipping(mtm: MainThreadMarker, board: &NSPasteboard) {
     let kept = app().store().settings().expect("settings").paused_until;
     check!("also after a restart", kept == Settings::UNTIL_NEXT_COPY);
     app().use_clip(first, false, false);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("choosing a clip is not a copy", waiting());
     board.clearContents();
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("nor is emptying the pasteboard", waiting());
     board.setString_forType(ns_string!("segreto"), &NSString::from_str(uti::TEXT));
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("filling it is, and ends the pause", !app().paused() && titles("") == ["prima"]);
     check!("opening the panel does not bring the copy back", !waiting() && titles("") == ["prima"]);
     text("Notes", "dopo");
@@ -2869,7 +3141,7 @@ fn reading(mtm: MainThreadMarker, board: &NSPasteboard) {
         text.as_ref() == Some(&text_of(bill)) && !types.iter().any(|t| t == uti::PNG)
     );
     check!("and closes the panel, without pasting", app().with_panel(|_| ()).is_none());
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("the text does not become another clip", found("").len() == 3 && found("")[0] == bill);
 
     // From here on, what is copied is read by itself.
@@ -4491,7 +4763,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
             && board.changeCount() == changes + 1
     });
     check!("and closes the panel without pasting", !is_open() && app().times_pasted() == pastes);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     let after = titles("");
     check!("they are not a new clip", after.len() == before.len());
     check!("but all move to the top, in that order", after[..3] == ["nota 2", "nota 3", "ricco"]);
@@ -4692,7 +4964,7 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let [a, b] = [0, 1].map(|i| Path::new(&paths[i]).file_name());
         folders.iter().all(|f| f.starts_with(dir)) && a != b
     });
-    app().check_pasteboard(origin("Finder"));
+    look_at_board(mtm, "Finder");
     check!("they are not a new clip either", titles("").len() == count);
     let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     for f in &folders {
@@ -4750,10 +5022,19 @@ fn choosing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let formatted = app().store().is_formatted(id).expect("an answer");
         (formatted, in_menu, offered().iter().any(|b| b == tr().copy_plain))
     };
-    check!("alone, one with only HTML is not offered as plain text", plain(1) == (true, false, false));
-    check!("one with only RTF is, because macOS adds the text", plain(2) == (true, true, true));
+    check!("alone, one with only HTML is offered as plain text too", plain(1) == (true, true, true));
     enter(shift);
-    check!("and has no format then", pasted() == "solo RTF" && !offers(uti::RTF));
+    check!("and has no format then", pasted() == "solo HTML" && !offers(uti::HTML));
+    reopen();
+    check!("so is one with only RTF", plain(2) == (true, true, true));
+    enter(shift);
+    check!("which has none either", pasted() == "solo RTF" && !offers(uti::RTF));
+    let word = Representation { item: 0, uti: uti::RTF.into(), data: rtf.to_vec() };
+    check!("nor does it need the text that macOS adds", {
+        crate::pasteboard::write(board, std::slice::from_ref(&word), true)
+            && pasted() == "solo RTF"
+            && !offers(uti::RTF)
+    });
     app().close_panel();
     app().apply(Settings::default());
 }
@@ -5339,12 +5620,13 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"segreto"), ("org.nspasteboard.ConcealedType", b"")]]);
     check!("a private copy is the end of it too, everywhere", !line() && footer() != too_large);
     // A picture takes longer than the copy after it.
-    let picture = painting(1600, 1200, 7, NSBitmapImageFileType::TIFF);
+    let picture = painting(5000, 4000, 7, NSBitmapImageFileType::TIFF);
     write_items(board, &[&[(uti::TIFF, &picture)]]);
     app().check_pasteboard(origin("Preview"));
+    let read = wait(mtm, &|| app().waiting() == 0);
     write_items(board, &[&[(uti::TEXT, large.as_bytes())]]);
     app().check_pasteboard(origin("Notes"));
-    let slower = app().pending() == 1 && line();
+    let slower = read && wait(mtm, &line) && app().pending() == 1;
     check!("one from before is not", slower && wait(mtm, &|| app().pending() == 0) && line());
 
     // It is not there for good, and it leaves what can be undone where it was.
@@ -5550,7 +5832,8 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let and_then_works = || {
         fail();
         allow();
-        text("nove");
+        // As the next copy would do, but without waiting for a thread.
+        app().purge();
     };
     check!("nor when it has worked in the meantime", alerts(true, &and_then_works).is_empty() && !warns());
     alerts(false, &fail);
@@ -6470,7 +6753,7 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("each paste gives the next one", paste_all(3) == ["uno", "due", "tre"] && left() == 0);
     check!("without sounds it ends in silence", app().last_sound() != Some("done"));
     check!("the last one can be pasted again", paste_all(1) == ["tre"]);
-    app().check_pasteboard(origin("Notes"));
+    look_at_board(mtm, "Notes");
     check!("they are used like any other clip", titles("")[..3] == ["tre", "due", "uno"]);
     check!("and nothing is saved twice", titles("").len() == before.len());
     open();
@@ -10198,7 +10481,7 @@ fn choose_many(mtm: MainThreadMarker, board: &NSPasteboard, open: f64) {
     println!("     100 pictures copied together: {pasted:.1} MB, in {time:.0} ms");
     check!("a hundred pictures are copied", whole && board.pasteboardItems().is_some_and(|i| i.len() == 100));
     check!("without having them all in memory", pasted - open < 5.0);
-    app().check_pasteboard(origin("Finder"));
+    look_at_board(mtm, "Finder");
 
     // More than once: the first time macOS also gets ready to draw the numbers next to
     // the icon, and keeps that. On CI it also has about 1 MB that comes and goes. Something
