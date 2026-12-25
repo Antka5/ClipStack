@@ -160,7 +160,12 @@ pub const STRINGS: Strings = Strings {
     settings: "设置",
     export: "导出…",
     import: "导入…",
-    import_note: "文件中的设置将替换当前设置。历史记录的新限制会在几分钟后生效。",
+    import_note: "文件中的设置将替换当前设置，其中不存储的 App 会添加到你的列表中。历史记录的新限制会在几分钟后生效。",
+    import_question: "要导入此文件中的所有设置吗？",
+    turns_off: |name| format!("此文件会关闭“{name}”。"),
+    turns_on: |name| format!("此文件会打开“{name}”。"),
+    import_rest: "导入其余设置",
+    import_all: "全部导入",
     not_settings: "此文件不包含 Copylatch 的设置",
     settings_not_exported: "设置未能导出",
     sounds: SoundNames {

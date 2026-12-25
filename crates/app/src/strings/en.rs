@@ -218,7 +218,14 @@ pub const STRINGS: Strings = Strings {
     settings: "Settings",
     export: "Export…",
     import: "Import…",
-    import_note: "The settings in the file replace the current ones. New limits for the history apply after a few minutes.",
+    import_note: "The settings in the file replace the current ones, and the apps it never saves from are added to yours. New limits for the history apply after a few minutes.",
+    // When the file turns off the updates or turns on pasting: what it does, with the name of
+    // the setting, and two buttons. The first leaves those changes out.
+    import_question: "Import everything in this file?",
+    turns_off: |name| format!("The file turns off “{name}”."),
+    turns_on: |name| format!("The file turns on “{name}”."),
+    import_rest: "Import the Rest",
+    import_all: "Import All",
     not_settings: "This file does not contain Copylatch settings",
     settings_not_exported: "The settings were not exported",
 
