@@ -1691,6 +1691,9 @@ fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Opt
         STEPS.store(u32::MAX, Relaxed);
         check!("a second time brings nothing", over(&[t.nothing_new]) && titles("").len() == 249);
         check!("and the button can be used again", row(t.import).is_some_and(|b| b.isEnabled()));
+        // Whoever opens them next finds the first page.
+        p.select_tab(0);
+        spin(mtm, 0.4);
         p.window().close();
     }
     check!("the panel stays closed", app().with_panel(|_| ()).is_none());
@@ -1821,6 +1824,8 @@ fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Opt
 
     MACCY.set(None);
     app().apply(Settings::default());
+    // The steps after this one need a clip.
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"dopo Maccy")]]);
     spin(mtm, 0.05);
 }
 
