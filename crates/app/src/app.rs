@@ -8,7 +8,7 @@ use crate::prefs::Prefs;
 use crate::queue::Queue;
 use crate::reader::Reader;
 use crate::share::{self, Contents, Shares};
-use crate::sounds;
+use crate::sounds::{self, Sound};
 use crate::strings::{self, Language, tr};
 use crate::system::{self, Moment, RegisteredHotkey};
 use crate::trouble::{Trouble, Troubles};
@@ -29,7 +29,8 @@ use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep, NSCellImagePosition, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard,
     NSRunningApplication, NSSavePanel, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow,
     NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
 };
@@ -51,6 +52,9 @@ const CHECK_EVERY: f64 = 0.5;
 /// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
 /// two copies are two signs.
 const SHOW_COPIED: f64 = 0.45;
+/// Seconds. A notification has the beginning of what was copied, and would stay in
+/// Notification Center for everybody to read.
+const SHOW_NOTIFICATION: f64 = 5.0;
 /// Seconds. By then the app behind has got what we pasted.
 const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
@@ -58,6 +62,9 @@ const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Pixels per side of the pictures shown in the list, enough for Retina.
 const THUMBNAIL_PIXELS: u32 = 128;
+
+/// Its name for macOS.
+const NOTIFICATION: &str = "copy";
 
 thread_local! {
     static APP: OnceCell<&'static App> = const { OnceCell::new() };
@@ -150,6 +157,13 @@ pub struct Ivars {
     /// A new version is in place and waits for this one to quit.
     restarting: Cell<bool>,
     beeps: Cell<u32>,
+    taps: Cell<u32>,
+    /// The clip in the notification on show.
+    notified: Cell<Option<i64>>,
+    /// macOS has been asked whether we may show them, and has not answered.
+    asking_to_notify: Cell<bool>,
+    /// The user wants them and macOS does not.
+    may_not_notify: Cell<bool>,
     /// When to try again, if nothing closes before.
     erase_after: Cell<Instant>,
     /// Since when the app in front is there.
@@ -287,6 +301,7 @@ define_class!(
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
             self.ivars().queue.stop();
+            self.end_notification();
         }
 
         /// Every changed text has had its answer.
@@ -331,12 +346,23 @@ define_class!(
             self.ivars().copied.set(false);
             self.draw_icon();
         }
+
+        #[unsafe(method(unnotify:))]
+        fn unnotify(&self, _: Option<&AnyObject>) { self.end_notification() }
     }
 );
 
 extern "C" fn hotkey_pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
     app().press_shortcut();
     0
+}
+
+extern "C" fn may_notify(_: *mut c_void) {
+    app().told_to_notify(true);
+}
+
+extern "C" fn may_not_notify(_: *mut c_void) {
+    app().told_to_notify(false);
 }
 
 extern "C" fn pictures_ready(_: *mut c_void) {
@@ -464,6 +490,10 @@ impl App {
             leaving: Cell::default(),
             restarting: Cell::default(),
             beeps: Cell::default(),
+            taps: Cell::default(),
+            notified: Cell::default(),
+            asking_to_notify: Cell::default(),
+            may_not_notify: Cell::default(),
             erase_after: Cell::new(Instant::now()),
             in_front: Cell::new(Moment::now()),
             pressed: Cell::new(None),
@@ -638,20 +668,116 @@ impl App {
                 self.performSelector_withObject_afterDelay_inModes(sel!(unflash:), None, SHOW_COPIED, &modes);
             }
         }
-        if !self.ivars().live {
-            return;
-        }
         if s.notify
             && !pasted
             && let Some(clip) = check("cannot read a clip", self.ivars().store.borrow().clip(id)).flatten()
         {
-            notify(tr().copied, text::prefix(&views::clip_title(&clip), 100));
+            self.notify(&clip);
         }
+    }
+
+    // MARK: Notifications
+
+    /// macOS has none for programs that are not in an app bundle.
+    fn notifications(&self) -> Option<Retained<UNUserNotificationCenter>> {
+        let ours = self.ivars().live && NSBundle::mainBundle().bundleIdentifier().is_some();
+        ours.then(UNUserNotificationCenter::currentNotificationCenter)
+    }
+
+    /// One at a time: each takes the place of the one before.
+    fn notify(&self, clip: &Clip) {
+        self.ivars().notified.set(Some(clip.id));
+        if let Some(center) = self.notifications() {
+            let content = UNMutableNotificationContent::new();
+            content.setTitle(&NSString::from_str(tr().copied));
+            content.setBody(&NSString::from_str(text::prefix(&views::clip_title(clip), 100)));
+            let id = ns_string!(NOTIFICATION);
+            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(id, &content, None);
+            center.addNotificationRequest_withCompletionHandler(&request, None);
+        }
+        // SAFETY: the selector exists and takes one object argument.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(unnotify:), None);
+            let modes = NSArray::from_slice(&[NSRunLoopCommonModes]);
+            self.performSelector_withObject_afterDelay_inModes(sel!(unnotify:), None, SHOW_NOTIFICATION, &modes);
+        }
+    }
+
+    /// Takes the text of a clip away from Notification Center.
+    fn end_notification(&self) {
+        if self.ivars().notified.take().is_none() {
+            return;
+        }
+        if let Some(center) = self.notifications() {
+            let ids = NSArray::from_slice(&[ns_string!(NOTIFICATION)]);
+            // It may not have been shown yet.
+            center.removePendingNotificationRequestsWithIdentifiers(&ids);
+            center.removeDeliveredNotificationsWithIdentifiers(&ids);
+        }
+    }
+
+    /// Asks macOS whether we may show them. Only the first time ever does the user see a
+    /// question, and after that the answer is the one in System Settings.
+    pub fn ask_to_notify(&self) {
+        let v = self.ivars();
+        let wanted = v.settings.borrow().notify || v.may_not_notify.get();
+        let Some(center) = self.notifications().filter(|_| wanted) else { return };
+        if v.asking_to_notify.replace(true) {
+            return;
+        }
+        // It is not called on the main thread.
+        let done = block2::RcBlock::new(|granted: objc2::runtime::Bool, _: *mut NSError| {
+            system::on_main(if granted.as_bool() { may_notify } else { may_not_notify });
+        });
+        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+    }
+
+    /// Without the permission the setting goes off, or it would promise what never comes. It
+    /// goes back on by itself if the user then allows it.
+    pub fn told_to_notify(&self, allowed: bool) {
+        let v = self.ivars();
+        v.asking_to_notify.set(false);
+        let on = v.settings.borrow().notify;
+        // Turned off in the meantime.
+        if !on && !v.may_not_notify.get() {
+            return;
+        }
+        let news = !v.may_not_notify.replace(!allowed) && !allowed;
+        if on != allowed {
+            self.apply(Settings { notify: allowed, ..self.settings() });
+        }
+        let prefs = v.prefs.borrow().clone();
+        if let Some(p) = prefs {
+            p.refresh();
+            if news {
+                voice::say(|| tr().may_not_notify.into());
+            }
+        }
+    }
+
+    pub fn may_not_notify(&self) -> bool {
+        self.ivars().may_not_notify.get()
+    }
+
+    /// The user has just turned them on or off: what macOS said before does not count.
+    pub fn forget_refusal(&self) {
+        self.ivars().may_not_notify.set(false);
     }
 
     /// Plays the chosen sound, from the start if it was already playing.
     pub fn play_sound(&self) {
-        let wanted = &sounds::ALL[sounds::position(&self.ivars().settings.borrow().sound_name)];
+        self.play(&sounds::ALL[sounds::position(&self.ivars().settings.borrow().sound_name)]);
+    }
+
+    /// The last clip of "one by one" was pasted. Eyes are on a form and not on the number in
+    /// the menu bar, and one more ⌘V would paste the same clip again.
+    pub fn all_pasted(&self) {
+        if self.ivars().settings.borrow().sound {
+            self.play(sounds::DONE);
+        }
+    }
+
+    fn play(&self, wanted: &'static Sound) {
         let mut playing = self.ivars().playing.borrow_mut();
         if let Some((_, old)) = playing.as_ref() {
             old.stop();
@@ -659,9 +785,12 @@ impl App {
         if playing.as_ref().is_none_or(|(id, _)| *id != wanted.id) {
             *playing = wanted.load().map(|s| (wanted.id, s));
         }
-        if let Some((_, sound)) = playing.as_ref()
-            && self.ivars().live
-        {
+        let Some((_, sound)) = playing.as_ref() else { return };
+        // Each time: headphones come and go.
+        sound.setPlaybackDeviceIdentifier(sounds::effects_device().as_deref());
+        if self.ivars().live && !sound.play() {
+            // That device does not want it. The usual one is better than silence.
+            sound.setPlaybackDeviceIdentifier(None);
             sound.play();
         }
     }
@@ -721,6 +850,17 @@ impl App {
         self.ivars().beeps.set(self.ivars().beeps.get() + 1);
         if self.ivars().live {
             NSBeep();
+        }
+    }
+
+    /// Under the finger, on a trackpad that can and if macOS is set to do it.
+    pub fn tap(&self) {
+        self.ivars().taps.set(self.ivars().taps.get() + 1);
+        if self.ivars().live {
+            NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+                NSHapticFeedbackPattern::Alignment,
+                NSHapticFeedbackPerformanceTime::DrawCompleted,
+            );
         }
     }
 
@@ -1178,6 +1318,9 @@ impl App {
     /// Takes clips out of the list. They are erased once the panel has closed, and until
     /// then they can come back.
     pub fn delete(&self, ids: &[i64]) {
+        if self.ivars().notified.get().is_some_and(|id| ids.contains(&id)) {
+            self.end_notification();
+        }
         if self.with_panel(|_| ()).is_none() {
             // Nowhere to undo it from.
             self.ivars().to_erase.borrow_mut().extend(ids);
@@ -1293,6 +1436,7 @@ impl App {
         // Those that were pinned would stay.
         self.finish_deleting();
         self.ivars().queue.stop();
+        self.end_notification();
         check("cannot clear the history", self.ivars().store.borrow().clear());
         self.remove_dragged(|_| true);
     }
@@ -1907,6 +2051,24 @@ impl App {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn taps(&self) -> u32 {
+        self.ivars().taps.get()
+    }
+
+    /// The clip in the notification on show, which the self-tests never make.
+    #[cfg(feature = "self-test")]
+    pub fn notified(&self) -> Option<i64> {
+        self.ivars().notified.get()
+    }
+
+    /// Where the last sound would be heard.
+    #[cfg(feature = "self-test")]
+    pub fn last_device(&self) -> Option<String> {
+        let playing = self.ivars().playing.borrow();
+        playing.as_ref().and_then(|(_, s)| s.playbackDeviceIdentifier()).map(|d| d.to_string())
+    }
+
+    #[cfg(feature = "self-test")]
     pub fn times_pasted(&self) -> u32 {
         self.ivars().pastes.get()
     }
@@ -2075,29 +2237,6 @@ fn image_name(image: &Representation, nth: usize) -> String {
     };
     let several = if nth > 0 { format!(" {}", nth + 1) } else { String::new() };
     format!("{} {}{several}.{ext}", tr().image, views::file_stamp(system::now()))
-}
-
-/// macOS refuses notifications from programs that are not in an app bundle.
-fn notify(title: &str, body: &str) {
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
-        return;
-    }
-    let center = UNUserNotificationCenter::currentNotificationCenter();
-    let content = UNMutableNotificationContent::new();
-    content.setTitle(&NSString::from_str(title));
-    content.setBody(&NSString::from_str(body));
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(ns_string!("copy"), &content, None);
-    center.addNotificationRequest_withCompletionHandler(&request, None);
-}
-
-/// Shows the system permission dialog the first time notifications are enabled.
-pub fn ask_for_notifications() {
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
-        return;
-    }
-    let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
-    UNUserNotificationCenter::currentNotificationCenter()
-        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
 }
 
 #[cfg(test)]

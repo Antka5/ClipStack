@@ -190,6 +190,7 @@ pub fn run(mtm: MainThreadMarker) {
     } else {
         behaviour(mtm, &board, &dir);
         confirming(mtm, &board);
+        notifying(mtm, &board);
         menu_bar(mtm, &board, shots.as_deref());
         odd_copies(mtm, &board);
         pausing(mtm, &board);
@@ -1225,6 +1226,32 @@ fn ordering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let hand = pull_row(mtm, TODAY + 1, 12.0).expect("a drag");
         !(0..=TODAY + 2).any(|r| hand.over(down_row(r, 0.5))) && !hand.release() && is([4, 5, 2, 0, 3, 1])
     });
+
+    // What the finger feels.
+    let hand = pull_row(mtm, 2, 12.0).expect("a drag");
+    let felt = |to: NSPoint| {
+        let before = app().taps();
+        hand.over(to);
+        app().taps() - before
+    };
+    check!("nothing is felt where the clip already is", felt(down_row(2, 0.4)) == 0);
+    check!("a new place is felt", felt(down_row(4, 0.4)) == 1);
+    check!("once", felt(down_row(4, 0.4)) == 0);
+    check!("and so is the next", felt(down_row(5, 0.4)) == 1);
+    check!("not where it was", felt(down_row(2, 0.4)) == 0);
+    check!("nor where it cannot go, or coming back from there", {
+        felt(down_row(TODAY + 1, 0.5)) == 0 && felt(down_row(4, 0.4)) == 0 && felt(down_row(5, 0.4)) == 1
+    });
+    list().draggingExited(Some(ProtocolObject::from_ref(&*hand)));
+    check!("nor coming back over the list", felt(down_row(3, 0.8)) == 0 && felt(down_row(2, 0.4)) == 0);
+    let before = app().taps();
+    hand.release();
+    check!("letting it go is not felt", app().taps() == before && is([4, 5, 2, 0, 3, 1]));
+    let hand = pull_row(mtm, TODAY + 1, 12.0).expect("a drag");
+    check!("other clips are never felt", {
+        (0..=TODAY + 2).for_each(|r| _ = hand.over(down_row(r, 0.5)));
+        !hand.release() && app().taps() == before
+    });
     let late = pull_row(mtm, 1, 12.0).expect("a drag");
     app().toggle_pin(&[v[5]]);
     late.over(down_row(3, 0.8));
@@ -1389,16 +1416,24 @@ fn other_keyboards(mtm: MainThreadMarker, board: &NSPasteboard) {
 
 /// Nothing is heard: the self-tests stop just before playing.
 fn sounds(prefs: &Prefs) {
-    for (i, s) in sounds::ALL.iter().enumerate() {
+    for s in sounds::ALL.iter().chain([sounds::DONE]) {
         let seconds = s.load().map_or(0.0, |s| s.duration());
         check!(format!("sound {}: {seconds:.2} s", s.id), seconds > 0.02 && seconds < 2.0);
-        check!("its name is its own", sounds::position(s.id) == i);
     }
+    check!("their names are their own", sounds::ALL.iter().enumerate().all(|(i, s)| sounds::position(s.id) == i));
+    let nearest = |id| sounds::ALL[sounds::position(id)].id;
+    check!("those that are gone become the nearest", {
+        ["maple", "drop", "paper", "glide", "bass", "felt", "bloom", "link"].map(nearest)
+            == ["bubble", "dot", "latch", "latch", "pulse", "pulse", "pop", "pop"]
+    });
     check!("an unknown sound becomes the first", sounds::position("from the future") == 0);
 
     check!("no sound to choose while they are off", !prefs.can_choose_sound() && app().last_sound().is_none());
     prefs.click_sound(true);
     check!("turning sounds on plays the current one", app().settings().sound && app().last_sound() == Some("pop"));
+    let device = sounds::effects_device().map(|d| d.to_string());
+    check!("on the device of the sound effects", app().last_device() == device);
+    println!("     which this Mac {}", if device.is_some() { "has" } else { "does not have" });
     let mut id = "";
     let chosen = sounds::ALL.iter().enumerate().all(|(i, s)| {
         prefs.choose_sound(i);
@@ -1420,25 +1455,98 @@ fn confirming(mtm: MainThreadMarker, board: &NSPasteboard) {
         press(mtm, 36, "\r", flags);
     };
     let before = app().last_sound();
-    set(false, "drop");
+    set(false, "dot");
     choose(NSEventModifierFlags::empty());
-    check!("with sounds off, choosing a clip is silent", before != Some("drop") && app().last_sound() == before);
-    set(true, "drop");
+    check!("with sounds off, choosing a clip is silent", before != Some("dot") && app().last_sound() == before);
+    set(true, "dot");
     choose(NSEventModifierFlags::empty());
-    check!("choosing a clip plays the sound", app().last_sound() == Some("drop"));
+    check!("choosing a clip plays the sound", app().last_sound() == Some("dot"));
     set(true, "glass");
     choose(NSEventModifierFlags::Shift);
     check!("and so does its plain text", app().last_sound() == Some("glass"));
-    set(true, "drop");
+    set(true, "dot");
     (0..2).for_each(|_| app().press_shortcut());
     keyboard(mtm, NSEventType::FlagsChanged, 55, "", NSEventModifierFlags::empty(), false);
-    check!("and letting go of the shortcut", app().last_sound() == Some("drop"));
-    set(true, "paper");
+    check!("and letting go of the shortcut", app().last_sound() == Some("dot"));
+    set(true, "latch");
     app().use_clip(-1, false, false);
-    check!("a clip that is gone plays nothing", app().last_sound() == Some("drop"));
+    check!("a clip that is gone plays nothing", app().last_sound() == Some("dot"));
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"con un suono")]]);
-    check!("a new copy plays the sound", app().last_sound() == Some("paper"));
+    check!("a new copy plays the sound", app().last_sound() == Some("latch"));
     set(false, "pop");
+}
+
+/// Notifications: when there is one, for how long, and what if macOS does not want them.
+/// None is ever shown here.
+fn notifying(mtm: MainThreadMarker, board: &NSPasteboard) {
+    use std::time::Instant;
+    let text = |s: &str| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]);
+    let last = || app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).max();
+    let set = |notify| app().apply(Settings { notify, ..Settings::default() });
+    set(false);
+    text("senza avviso");
+    check!("nothing is shown to those who did not ask", app().notified().is_none());
+    set(true);
+    text("segreto uno");
+    let first = Instant::now();
+    check!("a copy has a notification", app().notified().is_some() && app().notified() == last());
+    spin(mtm, 1.5);
+    text("segreto due");
+    let second = Instant::now();
+    check!("the next one takes its place", app().notified() == last());
+    while app().notified().is_some() && second.elapsed().as_secs_f64() < 8.0 {
+        spin(mtm, 0.05);
+    }
+    let seconds = second.elapsed().as_secs_f64();
+    let whole = first.elapsed().as_secs_f64() > 6.0;
+    check!(format!("its text does not stay: {seconds:.1} s"), whole && (4.9..7.0).contains(&seconds));
+
+    let clip = |s: &str| {
+        text(s);
+        last().expect("a clip")
+    };
+    let id = clip("segreto tre");
+    app().open_panel(false);
+    app().delete(&[id - 1]);
+    let kept = app().notified() == Some(id);
+    app().delete(&[id]);
+    check!("it goes at once with its clip, and not with another", kept && app().notified().is_none());
+    app().close_panel();
+    spin(mtm, 0.05);
+    clip("segreto quattro");
+    app().clear();
+    check!("and with the history", app().notified().is_none());
+
+    // What macOS answers.
+    set(false);
+    app().open_settings();
+    let prefs = app().prefs().expect("the settings are open");
+    prefs.select_tab(0);
+    let height = || prefs.window().frame().size.height;
+    let usual = height();
+    check!("the settings say nothing of it", prefs.notifying() == (false, false));
+    prefs.click_notify();
+    check!("one can ask for them", prefs.notifying() == (true, false) && app().settings().notify);
+    heard::listen(true);
+    app().told_to_notify(false);
+    check!("if macOS refuses, the box goes off and says why", {
+        prefs.notifying() == (false, true) && !app().settings().notify && height() > usual
+    });
+    check!("also to those who cannot see it", heard::take() == [tr().may_not_notify]);
+    app().told_to_notify(false);
+    check!("once", heard::take().is_empty() && prefs.notifying() == (false, true));
+    app().told_to_notify(true);
+    check!("allowed later, it comes back on by itself", {
+        prefs.notifying() == (true, false) && app().settings().notify && height() == usual
+    });
+    heard::listen(false);
+    prefs.click_notify();
+    app().told_to_notify(true);
+    check!("a late answer does not turn it on again", prefs.notifying() == (false, false) && !app().settings().notify);
+    prefs.window().close();
+    drop(prefs);
+    set(false);
+    spin(mtm, 0.6);
 }
 
 /// The menu bar icon as macOS shows it at this scale: how opaque each pixel is, from the
@@ -1946,6 +2054,14 @@ fn moving(mtm: MainThreadMarker, dir: &Path) {
     let page = window.as_ref().filter(|w| w.isVisible()).and_then(|w| w.contentView());
     let shown = page.is_some_and(|p| find::<NSButton>(&p).iter().any(|b| b.title().to_string() == "⌃⌥V"));
     check!("and the open window shows them", shown && before != window);
+
+    // One that is gone since then.
+    let old = settings_file::Pairs::from([("sound_name".into(), "paper".into())]);
+    let taken = settings_file::apply(&old).is_ok();
+    let chosen = app().prefs().and_then(|p| p.chosen_sound());
+    check!("a sound of an older version becomes the nearest", taken && chosen.as_deref() == Some(tr().sounds.latch));
+    let window = app().prefs().map(|p| p.window());
+    let here = app().settings();
 
     let refused = |contents: &str| {
         std::fs::write(&other, contents).expect("a file");
@@ -4545,7 +4661,7 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     choose();
     check!("only the first", !is_open() && app().prefs().is_none());
     app().set_may_paste(true);
-    app().apply(Settings { sound: true, sound_name: "drop".into(), ..app().settings() });
+    app().apply(Settings { sound: true, sound_name: "dot".into(), ..app().settings() });
     choose();
     check!("one that is pasted is only seen", {
         app().times_pasted() == pasted + 1 && app().last_sound() == Some("glass")
@@ -4767,6 +4883,7 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the panel says how many are left", footer() == (tr().still_to_paste)(3));
     app().close_panel();
     check!("each paste gives the next one", paste_all(3) == ["uno", "due", "tre"] && left() == 0);
+    check!("without sounds it ends in silence", app().last_sound() != Some("done"));
     check!("the last one can be pasted again", paste_all(1) == ["tre"]);
     app().check_pasteboard(origin("Notes"));
     check!("they are used like any other clip", titles("")[..3] == ["tre", "due", "uno"]);
@@ -4789,6 +4906,8 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     late.sort_by(f64::total_cmp);
     check!("the next clip is never late", (0.0..0.015).contains(&late[2]));
 
+    let id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
+
     // Who only looks at the pasteboard.
     start(&["uno", "due"], none);
     let looks = |n: usize| {
@@ -4810,6 +4929,25 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("whoever reads all that is copied is left alone", board.changeCount() == count && left() == 1);
     check!("and the clip is still there", read(uti::TEXT) == b"due");
 
+    // The end is heard, because nobody is looking at the number next to the icon.
+    let sounds = |sound| app().apply(Settings { sound, sound_name: "glass".into(), ..app().settings() });
+    sounds(true);
+    start(&["uno", "due"], none);
+    check!("the first one sounds like a copy", app().last_sound() == Some("glass"));
+    check!("one in the middle is silent", paste_all(1) == ["uno"] && app().last_sound() == Some("glass"));
+    check!("the last one has a sound of its own", paste_all(1) == ["due"] && app().last_sound() == Some("done"));
+    app().play_sound();
+    check!("heard once", paste_all(1) == ["due"] && app().last_sound() == Some("glass"));
+    start(&["uno", "due"], none);
+    app().queue().stop();
+    check!("stopped by hand it ends in silence", left() == 0 && app().last_sound() == Some("glass"));
+    start(&["uno", "due"], none);
+    app().delete(&[id("due")]);
+    app().queue().forget(&[id("uno")]);
+    check!("and so when they are deleted", left() == 0 && app().last_sound() == Some("glass"));
+    ["uno", "due"].into_iter().for_each(text);
+    sounds(false);
+
     // What ends it.
     start(&["uno", "due", "tre"], none);
     let menu = app().icon_menu();
@@ -4822,7 +4960,6 @@ fn in_turn(mtm: MainThreadMarker, board: &NSPasteboard) {
     paste(uti::TEXT);
     text("copiato intanto");
     check!("another copy ends it", left() == 0 && titles("")[0] == "copiato intanto");
-    let id = |t: &str| app().store().rows(&Query::parse(t), None).expect("rows")[0].id;
     start(&["uno", "due", "tre"], none);
     app().use_clip(id("quattro"), false, true);
     check!("and so does another clip", left() == 0 && !temporary() && read(uti::TEXT) == b"quattro");
@@ -7252,6 +7389,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             if let Some(p) = app().prefs() {
                 p.select_tab(tab as isize);
                 if tab == 0 {
+                    app().apply(Settings { notify: true, ..app().settings() });
+                    app().told_to_notify(false);
                     app().set_shortcut_refused(true);
                     p.show_refusal();
                     p.show_not_allowed();
@@ -7271,6 +7410,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             p.window().close();
         }
         app().set_shortcut_refused(false);
+        app().forget_refusal();
         app().apply(Settings::default());
 
         for place in [None, Some(Place::trusting(Path::new("/Applications/Copylatch.app"), ""))] {

@@ -4,7 +4,7 @@
 //! alone, and two things that macOS keeps for us: the language and opening at login.
 //! Never anything about the clips.
 
-use crate::app::{app, ask_for_notifications};
+use crate::app::app;
 use crate::login;
 use crate::strings::{self, Language, tr};
 use copylatch_core::Settings;
@@ -78,7 +78,8 @@ pub fn apply(pairs: &Pairs) -> Result<(), (&'static str, String)> {
         app().apply(Settings { hotkey: old.hotkey, ..new.clone() });
     }
     if new.notify && !old.notify {
-        ask_for_notifications();
+        app().forget_refusal();
+        app().ask_to_notify();
     }
     let login = match pairs.get(LOGIN).map(String::as_str) {
         Some("1") => Some(true),
