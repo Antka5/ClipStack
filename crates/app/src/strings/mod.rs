@@ -269,7 +269,9 @@ pub struct Strings {
     pub copy_refused: &'static str,
     pub text_not_saved: &'static str,
     pub history_damaged: &'static str,
-    pub history_damaged_detail: &'static str,
+    pub history_recovered: fn(&str) -> String,
+    pub history_partly: fn(&str, &str) -> String,
+    pub delete_now: &'static str,
     pub cannot_open_detail: &'static str,
 }
 

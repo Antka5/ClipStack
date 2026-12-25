@@ -706,6 +706,11 @@ pub fn full_date(at: i64) -> String {
     format_date(at, NSDateFormatterStyle::MediumStyle, NSDateFormatterStyle::ShortStyle)
 }
 
+/// The day alone, always with its year.
+pub fn date(at: i64) -> String {
+    format_date(at, NSDateFormatterStyle::LongStyle, NSDateFormatterStyle::NoStyle)
+}
+
 /// Safe in file names, and the same year for every calendar of the Mac.
 pub fn file_stamp(at: i64) -> String {
     let f = NSDateFormatter::new();

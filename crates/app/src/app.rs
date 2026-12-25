@@ -19,20 +19,21 @@ use crate::{images, views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
-    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Representation, Retention, Settings, Store, Sum, Together,
-    several, text, uti,
+    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Recovered, Representation, Retention, Settings, Store, Sum,
+    Together, several, text, uti,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep, NSCellImagePosition, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSHapticFeedbackManager, NSHapticFeedbackPattern,
-    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard,
-    NSRunningApplication, NSSavePanel, NSScreen, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep,
+    NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSHapticFeedbackManager,
+    NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSScreen, NSSound, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
@@ -48,6 +49,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+/// The file with clips and settings, in the folder of the app.
+const HISTORY: &str = "history.sqlite";
 const CHECK_EVERY: f64 = 0.5;
 /// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
 /// two copies are two signs.
@@ -155,8 +158,10 @@ pub struct Ivars {
     settings_unsaid: Cell<bool>,
     /// The change count of the last copy over the limit.
     too_large_at: Cell<isize>,
-    /// The history was damaged, and nobody knows yet.
-    damaged: Cell<bool>,
+    /// The history was damaged, and nobody knows yet. With what became of it, and when.
+    damaged: RefCell<Option<(Recovered, i64)>>,
+    /// It is done once: if it does not help, it would not the next time either.
+    has_recovered: Cell<bool>,
     /// Another app has our shortcut.
     shortcut_refused: Cell<bool>,
     /// macOS lets us paste, as far as we know.
@@ -225,6 +230,7 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
             self.resume_if_due();
+            self.recover_if_damaged();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
             // The oldest clips may be waiting to be pasted one by one. Those just deleted
@@ -354,7 +360,20 @@ define_class!(
 
         #[unsafe(method(sayDamaged:))]
         fn say_damaged(&self, _: Option<&AnyObject>) {
-            uninstall::explain(tr().history_damaged, tr().history_damaged_detail);
+            let Some((what, at)) = self.ivars().damaged.take() else { return };
+            let alert = damage_alert(self.mtm(), &what, at);
+            if !self.ivars().live {
+                return self.alert(&alert);
+            }
+            let answer = in_front_while(self.mtm(), || alert.runModal());
+            if what.kept.is_none() {
+                return;
+            }
+            if answer == NSAlertFirstButtonReturn {
+                uninstall::show_folder();
+            } else if answer == NSAlertSecondButtonReturn {
+                self.delete_damaged();
+            }
         }
 
         #[unsafe(method(saySettings:))]
@@ -457,7 +476,7 @@ pub fn run(mtm: MainThreadMarker) {
     let ns = NSApplication::sharedApplication(mtm);
     ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let dir = data_dir();
-    let first_run = !dir.join("history.sqlite").exists();
+    let first_run = !dir.join(HISTORY).exists();
     let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
         Ok(a) => a,
         Err(e) => {
@@ -496,10 +515,10 @@ impl App {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
         // Also fixes the permissions of a folder that already existed.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-        let (store, damaged) =
-            Store::open_or_recover(&dir.join("history.sqlite"), system::now()).map_err(|e| e.to_string())?;
-        if let Some(p) = &damaged {
-            eprintln!("copylatch: damaged history moved to {}", p.display());
+        let now = system::now();
+        let (store, damaged) = Store::open_or_recover(&dir.join(HISTORY), now).map_err(|e| e.to_string())?;
+        if damaged.is_some() {
+            eprintln!("copylatch: the history was damaged");
         }
         let settings = store.settings().map_err(|e| e.to_string())?;
         let seen = board.changeCount();
@@ -536,7 +555,8 @@ impl App {
             unsaid: Cell::default(),
             settings_unsaid: Cell::default(),
             too_large_at: Cell::default(),
-            damaged: Cell::new(damaged.is_some()),
+            has_recovered: Cell::new(damaged.is_some()),
+            damaged: RefCell::new(damaged.map(|what| (what, now))),
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
             leaving: Cell::default(),
@@ -933,15 +953,62 @@ impl App {
         }
     }
 
-    /// Says that a new history has begun, in a window. Returns whether there was
+    /// Says what became of a damaged history, in a window. Returns whether there was
     /// something to say.
     fn explain_damage(&self) -> bool {
-        let damaged = self.ivars().damaged.take();
+        let damaged = self.ivars().damaged.borrow().is_some();
         if damaged {
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(sayDamaged:), None, 0.0) };
         }
         damaged
+    }
+
+    /// Damage in the middle of the file is only noticed on the way there. Then it is done
+    /// what is done at launch, and clips keep their identifiers: all the rest goes on.
+    pub fn recover_if_damaged(&self) {
+        let v = self.ivars();
+        if !v.store.borrow().is_damaged() || v.has_recovered.replace(true) {
+            return;
+        }
+        eprintln!("copylatch: the history is damaged");
+        let (path, now) = (v.dir.join(HISTORY), system::now());
+        let Some(nowhere) = check("cannot recover the history", Store::in_memory()) else { return };
+        // Closed first: nobody else may be using the file.
+        drop(v.store.replace(nowhere));
+        let store = match Store::recover(&path, now) {
+            Ok((store, what)) => {
+                *v.damaged.borrow_mut() = Some((what, now));
+                Ok(store)
+            }
+            // As it was before, with what still works.
+            Err(e) => {
+                eprintln!("copylatch: cannot recover the history: {e}");
+                Store::open(&path)
+            }
+        };
+        match store {
+            Ok(store) => drop(v.store.replace(store)),
+            Err(e) => {
+                // What is copied from now on would be lost, and nobody would know.
+                self.alert(&cannot_open(self.mtm(), &e.to_string()));
+                return NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+        // The ones in use are the good ones.
+        self.save_settings();
+        // Whoever is looking at the list is told now, the others when they come.
+        if v.damaged.borrow().is_some() && v.panel.borrow().is_some() {
+            self.close_panel();
+            self.explain_damage();
+        }
+    }
+
+    /// The damaged history that was set aside, for those who do not want to wait.
+    fn delete_damaged(&self) {
+        if let Err(why) = self.store().delete_damaged(i64::MAX) {
+            self.alert(&not_cleared(self.mtm(), &why.to_string()));
+        }
     }
 
     pub fn purge(&self) {
@@ -2271,7 +2338,8 @@ impl App {
 
     #[cfg(feature = "self-test")]
     pub fn set_damaged(&self) {
-        self.ivars().damaged.set(true);
+        let what = Recovered { clips: 3, kept: None, settings: true };
+        *self.ivars().damaged.borrow_mut() = Some((what, system::now()));
     }
 
     #[cfg(feature = "self-test")]
@@ -2344,6 +2412,26 @@ pub fn cannot_open(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(tr().cannot_open_history));
     alert.setInformativeText(&NSString::from_str(&format!("{}\n({why})", tr().cannot_open_detail)));
+    alert
+}
+
+/// With nothing left aside there is only something to know.
+pub fn damage_alert(mtm: MainThreadMarker, what: &Recovered, at: i64) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().history_damaged));
+    let clips = (tr().found)(what.clips);
+    let detail = match what.kept {
+        Some(_) => (tr().history_partly)(&clips, &views::date(Recovered::until(at))),
+        None => (tr().history_recovered)(&clips),
+    };
+    alert.setInformativeText(&NSString::from_str(&detail));
+    if what.kept.is_some() {
+        alert.addButtonWithTitle(&NSString::from_str(tr().show_folder));
+        let delete = alert.addButtonWithTitle(&NSString::from_str(tr().delete_now));
+        delete.setHasDestructiveAction(true);
+        delete.setKeyEquivalent(ns_string!(""));
+    }
+    alert.addButtonWithTitle(&NSString::from_str(tr().close)).setKeyEquivalent(ns_string!("\u{1b}"));
     alert
 }
 

@@ -17,7 +17,7 @@
 //! and `--demo`.
 //! Add `--visible` to see them.
 
-use crate::app::{App, Leaving, app};
+use crate::app::{App, Leaving, app, damage_alert};
 use crate::editor::Editor;
 use crate::images::CgImage;
 use crate::login;
@@ -35,8 +35,8 @@ use crate::views::{self, ClipCell, ClipRow, Flipped, HoverTable, IconButton, Men
 use crate::voice::{self, heard};
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{
-    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
-    Version, settings::modifier, text, uti,
+    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Recovered, Representation, Settings, Store,
+    Theme, Tint, Version, settings::modifier, text, uti,
 };
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, Weak, autoreleasepool};
@@ -293,6 +293,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
+            ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
             ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
         ];
@@ -5649,6 +5650,61 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().apply(Settings::default());
 }
 
+/// Puts noise where a table or an index of the history begins, as a bad disk would.
+fn damage(dir: &Path, name: &str) {
+    use std::os::unix::fs::FileExt;
+    let history = dir.join("history.sqlite");
+    // Everything has to be in the file, and nothing in the log or in memory.
+    let sql = format!("PRAGMA wal_checkpoint(TRUNCATE); SELECT rootpage FROM sqlite_master WHERE name = '{name}'");
+    let found = std::process::Command::new("/usr/bin/sqlite3").arg(&history).arg(sql).output().expect("a page");
+    app().store().release_memory();
+    let page: u64 = String::from_utf8_lossy(&found.stdout).lines().last().and_then(|l| l.parse().ok()).expect("a page");
+    let file = std::fs::OpenOptions::new().write(true).open(&history).expect("the history");
+    file.write_all_at(&[0xA5; 4096], (page - 1) * 4096).expect("damaged");
+}
+
+/// A history that turns out to be damaged while the app is in use.
+fn recovering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, max_mb: 250, ..Settings::default() };
+    app().apply(usual.clone());
+    let clips = ["tre", "due", "uno"];
+    clips.iter().rev().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let ids = || -> HashSet<i64> {
+        app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect()
+    };
+    let aside = || {
+        let files = std::fs::read_dir(dir).expect("folder").flatten();
+        files.filter(|f| f.file_name().to_string_lossy().starts_with("history.damaged-")).count()
+    };
+    let before = ids();
+    app().recover_if_damaged();
+    check!("a good history is left alone", titles("") == clips && aside() == 0);
+    damage(dir, "clips");
+    ALERTS.take();
+    app().open_panel(false);
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    check!("a list that cannot be read does not look empty", says(&page, tr().cannot_open_history));
+    drop(page);
+    app().recover_if_damaged();
+    check!("then the panel gives way to what happened", app().with_panel(|_| ()).is_none());
+    check!("which is said", wait(mtm, &|| ALERTS.take() == [tr().history_damaged]));
+    let mut back = titles("");
+    back.sort();
+    check!("the clips are there again, the same ones", back == ["due", "tre", "uno"] && ids() == before);
+    check!("the damaged file is kept, because their dates are lost", aside() == 1);
+    check!("the settings are those in use", app().store().settings().is_ok_and(|s| s == usual));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"quattro")]]);
+    check!("and copies are saved again", titles("quattro").len() == 1);
+    app().open_panel(false);
+    check!("it is said once", app().with_panel(|_| ()).is_some());
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().clear();
+    check!("clearing the history deletes the damaged file", aside() == 0);
+}
+
 /// Quitting, in any way, does not throw away a text that was changed.
 fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     let command = NSEventModifierFlags::Command;
@@ -10564,6 +10620,7 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let damaged = |clips, kept| damage_alert(mtm, &Recovered { clips, kept, settings: true }, AUGUST_30);
         let question = Question::new(mtm);
         let alerts = [
             (question.alert.clone(), "uninstall"),
@@ -10573,7 +10630,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error", Keep::default())),
                 "uninstall-left",
             ),
-            (uninstall::by_hand(mtm, tr().history_damaged, tr().history_damaged_detail), "history-damaged"),
+            (damaged(961, Some("history".into())), "history-damaged"),
+            (damaged(1000, None), "history-recovered"),
         ];
         // With one button there is nothing to choose, and any key will do.
         for (alert, name) in [

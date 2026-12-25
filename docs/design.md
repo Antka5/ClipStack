@@ -14,7 +14,15 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 
 **A clock can be wrong.** After a flat battery, or in a virtual machine, a date years ahead would make every clip too old, and there is no way back. So the settings keep the time of the last check of the limits. If it is in the future, more than 30 days ago or not there yet, limits by age wait until the new date has held for a day, also from one launch to the next. If the date is put right meanwhile, nothing was lost. After a month of holiday, old clips stay a day longer. The limit on space does not wait.
 
-**A damaged history is kept for 30 days.** It is set aside, because something may still be recovered from it. But it is full of clips, so clearing the history deletes it as well. All the files of the history can be read only by the user, whatever happens to the folder around them.
+**A damaged history gives back what can be read.** Nobody should have to know what a database is on the worst day, so Copylatch makes a new history by itself and says it afterwards.
+
+- **One clip at a time, from wherever it is.** Each table and each index is a tree of its own. With one broken, the others still tell which clips there are and where their contents begin. With 80 KB of noise in the middle of 300 clips, 276 to 295 come back. When the beginning of the file is gone, where all the trees start, nothing does.
+- **The fingerprint decides.** SQLite does not notice noise inside a text. A clip whose contents do not match its fingerprint is left out: pasting a wrong word is worse than not having it. Contents that have lost everything else come back without app, name and pin.
+- **The damaged file stays for 30 days only if something is missing**, because it is full of clips. The alert says until when, and can delete it at once. Clearing the history deletes it too.
+- **Damage is also noticed later.** Opening a history reads very little of it. When the list, a clip or a new copy meets the damage, the same is done within half a second, once for each launch. The clips keep their identifiers, so everything else goes on.
+- **The old file is in its place until the new one is whole.** With the disk full, or if the app is killed halfway, nothing has changed.
+
+All the files of the history can be read only by the user, whatever happens to the folder around them.
 
 **What is written is on the disk.** macOS may leave a write in the memory of the disk, and a power cut while SQLite moves its log into the history could damage it. `checkpoint_fullfsync` waits for the disk itself: a few milliseconds, at a deletion and every few MB of copies.
 
@@ -165,7 +173,7 @@ A decoded 2560 × 1440 image takes about 14 MB, whatever the size of the file. T
 - **What was not done leaves the footer after four seconds.** There is nothing to press, and until then it covers the notice of what can be undone, which comes back.
 - **A history that cannot be cleared is an alert**, and nothing more: Copylatch does not clear it later by itself.
 - **Settings that cannot be saved are used all the same**, and written as soon as the disk takes them. If somebody is in the settings window, an alert says it there. Otherwise it waits for them to come back, unless it has worked by then.
-- **An empty panel must not look like a lost history.** One that cannot be read says so. A damaged one is set aside, and an alert shows its folder.
+- **An empty panel must not look like a lost history.** One that cannot be read says so. An alert says what became of a damaged one.
 - **At login no window opens by itself.** Somebody may already be typing. A login less than three minutes ago is taken for one of those, because macOS opens the app in the same way in every case. The damaged history is then explained in place of the first panel, and a shortcut that belongs to another app is only written in the settings. With a history that cannot be opened Copylatch quits in silence, and whoever opens it by hand because the icon is not there reads why.
 
 **The number next to the icon keeps its width.** While clips are pasted one by one, all digits are as wide, and spaces take the place of those that go. Otherwise each ⌘V would move every icon on its left.

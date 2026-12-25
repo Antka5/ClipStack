@@ -1,7 +1,9 @@
 //! The history on disk. The app only ever keeps row identifiers in memory and
 //! asks for the rest when a row becomes visible.
 
-use crate::{Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, text};
+use crate::{
+    Capture, Kind, Query, Representation, Settings, Sum, classify::is_image, query::Days, rescue::rescue, text,
+};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -24,7 +26,7 @@ const MAX_TRIES: u32 = 3;
 /// Those already released never change. The versions before must be able to use what
 /// a new one leaves, for whoever goes back: they fill `reps`, `search` and `thumbs`
 /// without naming the columns, so only `clips` can have more of them.
-const STEPS: [&str; 3] = [
+pub(crate) const STEPS: [&str; 3] = [
     "
 CREATE TABLE clips(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -78,6 +80,8 @@ pub struct Store {
     /// Whether what was deleted may still be in the log, because somebody was reading,
     /// now or in the last run.
     log_left: Cell<bool>,
+    /// Something could not be read or written because the file is damaged.
+    damaged: Cell<bool>,
 }
 
 /// Small preview made when the image was copied.
@@ -143,6 +147,25 @@ impl From<&Settings> for Retention {
     }
 }
 
+/// What became of a damaged history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovered {
+    /// How many clips are in the new one.
+    pub clips: u64,
+    /// The damaged file, kept for a while because something in it could not be read. With
+    /// nothing missing it is gone.
+    pub kept: Option<PathBuf>,
+    /// Whether the settings could be read.
+    pub settings: bool,
+}
+
+impl Recovered {
+    /// Until when the damaged file stays, if it was set aside at this moment.
+    pub fn until(at: i64) -> i64 {
+        at + DAMAGED_MS
+    }
+}
+
 /// What stays on the disk when the app is removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Keep {
@@ -165,25 +188,56 @@ impl Store {
         Store::prepare(Connection::open_in_memory()?)
     }
 
-    /// Opens the history. A damaged file is set aside, never deleted, and a new
-    /// one is started. Returns where the damaged file went.
-    pub fn open_or_recover(path: &Path, now: i64) -> Result<(Store, Option<PathBuf>)> {
-        let error = match Store::open(path) {
-            Ok(s) => return Ok((s, None)),
-            Err(e) => e,
-        };
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-        if !matches!(error.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)) {
-            return Err(error);
+    /// Opens the history. From a damaged one it takes what can be read.
+    pub fn open_or_recover(path: &Path, now: i64) -> Result<(Store, Option<Recovered>)> {
+        if path.with_extension(READY).exists() {
+            // Stopped just before the end, the last time.
+            put_in_place(path)?;
         }
-        let aside = path.with_extension(format!("damaged-{now}.sqlite"));
-        std::fs::rename(path, &aside).map_err(|_| error)?;
-        for suffix in ["-wal", "-shm"] {
-            let mut extra = path.as_os_str().to_owned();
-            extra.push(suffix);
-            let _ = std::fs::remove_file(PathBuf::from(extra));
+        // Without the settings the app cannot begin.
+        match Store::open(path).and_then(|s| s.settings().map(|_| s)) {
+            Err(e) if is_damage(&e) => Store::recover(path, now).map(|(s, r)| (s, Some(r))),
+            other => other.map(|s| (s, None)),
         }
-        Ok((Store::open(path)?, Some(aside)))
+    }
+
+    /// Makes a new history with what can be read of a damaged one, which nobody must have
+    /// open. The old file stays aside only if something is missing. After an error, or if
+    /// the app is stopped halfway, it is still in its place.
+    pub fn recover(path: &Path, now: i64) -> Result<(Store, Recovered)> {
+        let partial = path.with_extension("recovering.sqlite");
+        let found = remove_with_log(&partial).and_then(|()| {
+            let mut new = Store::open(&partial)?;
+            let found = rescue(path, &mut new.db, now)?;
+            // All of it in one file, which can be moved.
+            new.empty_log_left()?;
+            new.db.close().map_err(|(_, e)| e)?;
+            Ok(found)
+        });
+        let found = found.inspect_err(|_| drop(remove_with_log(&partial)))?;
+        let kept = (!found.all).then(|| path.with_extension(format!("damaged-{now}.sqlite")));
+        if let Some(aside) = &kept {
+            let used = |file: &Path| std::fs::metadata(file).is_ok_and(|m| m.len() > 0);
+            for end in ["", "-wal"].iter().filter(|end| used(&with_end(path, end))) {
+                let (from, to) = (with_end(path, end), with_end(aside, end));
+                std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(drop)).map_err(disk_error)?;
+            }
+        }
+        // From here on the new one is the good one.
+        std::fs::rename(&partial, path.with_extension(READY)).map_err(disk_error)?;
+        put_in_place(path)?;
+        Ok((Store::open(path)?, Recovered { clips: found.clips, kept, settings: found.settings }))
+    }
+
+    /// Whether the file turned out to be damaged since it was opened. It can be only a part
+    /// of it, so nothing says so before that part is needed.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged.get()
+    }
+
+    /// Remembers that the file is damaged, if that is the error.
+    fn noting<T>(&self, r: Result<T>) -> Result<T> {
+        r.inspect_err(|e| self.damaged.set(self.damaged.get() || is_damage(e)))
     }
 
     fn prepare(mut db: Connection) -> Result<Store> {
@@ -199,13 +253,18 @@ impl Store {
         )?;
         upgrade(&mut db)?;
         db.set_prepared_statement_cache_capacity(12);
-        Ok(Store { db, log_left: Cell::new(true) })
+        Ok(Store { db, log_left: Cell::new(true), damaged: Cell::default() })
     }
 
     /// Stores a normalized capture. Copying the same thing again moves the clip
     /// to the top, counts the copy and keeps the pin, the name and the text read in an
     /// image.
     pub fn insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
+        let r = self.try_insert(c, kind, thumb, now);
+        self.noting(r)
+    }
+
+    fn try_insert(&mut self, c: &Capture, kind: Kind, thumb: Option<&Thumbnail>, now: i64) -> Result<Inserted> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.map_or(0, |t| t.png.len());
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -270,6 +329,11 @@ impl Store {
     /// Puts another text in a clip, which keeps its place, its pin and where it came
     /// from. False when the clip is not there any more. An error means that nothing changed.
     pub fn rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
+        let r = self.try_rewrite(id, c, kind);
+        self.noting(r)
+    }
+
+    fn try_rewrite(&mut self, id: i64, c: &Capture, kind: Kind) -> Result<bool> {
         let print = c.fingerprint(kind);
         let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -301,6 +365,11 @@ impl Store {
     /// Clips matching the search, pinned first, then most recent. `kind` is the
     /// filter chosen with the mouse and wins over the one typed in the query.
     pub fn rows(&self, q: &Query, kind: Option<Kind>) -> Result<Vec<Row>> {
+        let r = self.read_rows(q, kind);
+        self.noting(r)
+    }
+
+    fn read_rows(&self, q: &Query, kind: Option<Kind>) -> Result<Vec<Row>> {
         let mut sql = String::from("SELECT c.id, c.last_at, c.pin IS NOT NULL FROM clips c");
         let mut args: Vec<Box<dyn ToSql>> = Vec::new();
         if !q.terms.is_empty() {
@@ -342,6 +411,11 @@ impl Store {
     }
 
     pub fn clip(&self, id: i64) -> Result<Option<Clip>> {
+        let r = self.read_clip(id);
+        self.noting(r)
+    }
+
+    fn read_clip(&self, id: i64) -> Result<Option<Clip>> {
         self.db
             .prepare_cached(
                 "SELECT id, kind, title, app_id, app_name, source_url, first_at, last_at, copies,
@@ -387,6 +461,11 @@ impl Store {
 
     /// Everything needed to put the clip back on the pasteboard.
     pub fn representations(&self, id: i64) -> Result<Vec<Representation>> {
+        let r = self.read_representations(id);
+        self.noting(r)
+    }
+
+    fn read_representations(&self, id: i64) -> Result<Vec<Representation>> {
         self.db
             .prepare_cached("SELECT item, uti, data FROM reps WHERE clip = ?1 ORDER BY item, seq")?
             .query_map([id], |r| Ok(Representation { item: r.get(0)?, uti: r.get(1)?, data: r.get(2)? }))?
@@ -549,8 +628,8 @@ impl Store {
     }
 
     pub fn delete_all(&self, ids: &[i64]) -> Result<()> {
-        self.each(ids, |id| self.db.execute("DELETE FROM clips WHERE id = ?1", [id]).map(drop))?;
-        self.reclaim()
+        let deleted = self.each(ids, |id| self.db.execute("DELETE FROM clips WHERE id = ?1", [id]).map(drop));
+        self.noting(deleted.and_then(|()| self.reclaim()))
     }
 
     /// Changes several clips at once: all of them, or none if something goes wrong.
@@ -570,15 +649,14 @@ impl Store {
     }
 
     /// Deletes the histories set aside before a moment, with their `-wal` and `-shm`.
-    fn delete_damaged(&self, before: i64) -> Result<()> {
+    pub fn delete_damaged(&self, before: i64) -> Result<()> {
         let mut failed = None;
         for (at, file) in files(Path::new(self.db.path().unwrap_or_default())) {
             if at.is_some_and(|at| at < before) {
                 failed = failed.or(std::fs::remove_file(file).err());
             }
         }
-        let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_DELETE);
-        failed.map_or(Ok(()), |e| Err(rusqlite::Error::SqliteFailure(code, Some(e.to_string()))))
+        failed.map_or(Ok(()), |e| Err(disk_error(e)))
     }
 
     /// Whether to believe the clock when it says that something is old. After a jump, or
@@ -611,6 +689,11 @@ impl Store {
 
     /// Applies the limits and returns how many clips were removed.
     pub fn enforce(&self, r: &Retention, now: i64) -> Result<usize> {
+        let r = self.try_enforce(r, now);
+        self.noting(r)
+    }
+
+    fn try_enforce(&self, r: &Retention, now: i64) -> Result<usize> {
         let mut n = 0;
         let trusted = self.trusts_clock(now)?;
         let ages = [
@@ -739,6 +822,56 @@ impl Store {
     }
 }
 
+/// The end of the name of a recovered history that has still to take its place.
+const READY: &str = "recovered.sqlite";
+
+/// The last step of a recovery. The log is that of the damaged one, and must not be put
+/// in the new one.
+fn put_in_place(path: &Path) -> Result<()> {
+    for end in ["-wal", "-shm"] {
+        remove_if_there(&with_end(path, end))?;
+    }
+    std::fs::rename(path.with_extension(READY), path).map_err(disk_error)
+}
+
+fn remove_with_log(path: &Path) -> Result<()> {
+    ["", "-wal", "-shm"].iter().try_for_each(|end| remove_if_there(&with_end(path, end)))
+}
+
+fn remove_if_there(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(disk_error(e)),
+        _ => Ok(()),
+    }
+}
+
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// SQLite does not notice everything: noise can also be read as a number in the place of a
+/// text, which nobody has ever written there.
+fn is_damage(e: &rusqlite::Error) -> bool {
+    use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error};
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+        || matches!(
+            e,
+            FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) | Utf8Error(..)
+        )
+}
+
+/// What macOS says about a file, as one of the errors of the history.
+fn disk_error(e: std::io::Error) -> rusqlite::Error {
+    let code = match e.kind() {
+        std::io::ErrorKind::StorageFull => rusqlite::ffi::SQLITE_FULL,
+        _ => rusqlite::ffi::SQLITE_IOERR,
+    };
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some(e.to_string()))
+}
+
 /// The files of a history with their `-wal` and `-shm`: its own, and the damaged ones
 /// with the time when they were set aside. No folders, no links, no other names.
 fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
@@ -760,7 +893,7 @@ fn files(history: &Path) -> Vec<(Option<i64>, PathBuf)> {
 }
 
 /// Writes the contents of a clip.
-fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
+pub(crate) fn fill(db: &Connection, id: i64, c: &Capture) -> Result<()> {
     let mut row = db.prepare_cached("INSERT INTO reps VALUES(?1,?2,?3,?4,?5)")?;
     for (seq, r) in c.reps.iter().enumerate() {
         row.execute(params![id, r.item, seq as i64, r.uti, r.data])?;

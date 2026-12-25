@@ -278,6 +278,12 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS nie przyjął tej kopii",
     text_not_saved: "Tekst nie został zachowany",
     history_damaged: "Historia była uszkodzona",
-    history_damaged_detail: "Copylatch rozpoczął nową. Stary plik jest nadal w swoim folderze.",
+    history_recovered: |clips| format!("Copylatch odzyskał wszystko: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch rozpoczął nową z tym, co udało się odczytać: {clips}. Uszkodzony plik pozostanie w swoim folderze do {day}."
+        )
+    },
+    delete_now: "Usuń teraz",
     cannot_open_detail: "Copylatch musi zakończyć działanie. Upewnij się, że dysk nie jest pełny, i otwórz go ponownie.",
 };

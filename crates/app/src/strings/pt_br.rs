@@ -270,6 +270,12 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "O macOS não aceitou esta cópia",
     text_not_saved: "O texto não foi salvo",
     history_damaged: "O histórico estava danificado",
-    history_damaged_detail: "O Copylatch começou um novo. O arquivo antigo ainda está na pasta dele.",
+    history_recovered: |clips| format!("O Copylatch recuperou tudo: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "O Copylatch começou um novo com o que foi possível ler: {clips}. O arquivo danificado fica na pasta dele até {day}."
+        )
+    },
+    delete_now: "Apagar Agora",
     cannot_open_detail: "O Copylatch precisa encerrar. Verifique se o disco não está cheio e abra-o novamente.",
 };

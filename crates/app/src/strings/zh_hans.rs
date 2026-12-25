@@ -266,6 +266,10 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS 未接受此拷贝",
     text_not_saved: "文本未能存储",
     history_damaged: "历史记录已损坏",
-    history_damaged_detail: "Copylatch 已新建历史记录。旧文件仍在其文件夹中。",
+    history_recovered: |clips| format!("Copylatch 已全部恢复：{clips}。"),
+    history_partly: |clips, day| {
+        format!("Copylatch 已用可读取的内容新建历史记录：{clips}。损坏的文件会在其文件夹中保留至 {day}。")
+    },
+    delete_now: "立即删除",
     cannot_open_detail: "Copylatch 需要退出。请确认磁盘未满，然后重新打开。",
 };

@@ -1,0 +1,262 @@
+//! Takes what can still be read out of a damaged history, one clip at a time.
+//!
+//! Every table and index of SQLite is a tree of its own, so what one has lost is often
+//! still in another. The fingerprint of a clip tells whether its contents are the ones
+//! that were copied: SQLite itself does not notice when only those have changed.
+
+use crate::{Capture, Kind, Representation, store::STEPS, text};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// How much goes into the new history at once.
+const CLIPS: usize = 100;
+const BYTES: usize = 8_000_000;
+/// A damaged tree can go round in circles.
+const MOST_ROWS: usize = 10_000_000;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Rescued {
+    pub clips: u64,
+    /// Nothing is missing: no clip, and no part of one.
+    pub all: bool,
+    /// Whether the settings could be read.
+    pub settings: bool,
+}
+
+/// What the history says of a clip, besides its contents.
+struct Facts {
+    kind: Kind,
+    title: String,
+    print: Vec<u8>,
+    app_id: Option<String>,
+    app_name: Option<String>,
+    source_url: Option<String>,
+    first_at: i64,
+    last_at: i64,
+    copies: i64,
+    pin: Option<i64>,
+    bytes: i64,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+impl Facts {
+    fn read(r: &Row) -> Result<Facts> {
+        Ok(Facts {
+            kind: Kind::from_i64(r.get(0)?),
+            title: r.get(1)?,
+            print: r.get(2)?,
+            app_id: r.get(3)?,
+            app_name: r.get(4)?,
+            source_url: r.get(5)?,
+            first_at: r.get(6)?,
+            last_at: r.get(7)?,
+            copies: r.get(8)?,
+            pin: r.get(9)?,
+            bytes: r.get(10)?,
+            width: r.get(11)?,
+            height: r.get(12)?,
+        })
+    }
+}
+
+/// Copies clips and settings into a new history. What cannot be read is left out, and an
+/// error means that the new one cannot be written. Nothing changes in the damaged one.
+pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<Rescued> {
+    let Ok(old) = Connection::open_with_flags(damaged, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return Ok(Rescued::default());
+    };
+    let settings = settings(&old, new)?;
+
+    let (mut ids, known) = clips(&old);
+    let reps = representations(&old);
+    ids.extend(reps.keys());
+    // What a later version of the app has added stays behind.
+    let version: i64 = old.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+    let mut done = Rescued { clips: 0, all: known && version <= STEPS.len() as i64, settings };
+
+    let none = BTreeSet::new();
+    // For the clips that have lost their date: that of the one before.
+    let mut at = now;
+    let mut ids = ids.into_iter().peekable();
+    while ids.peek().is_some() {
+        let tx = new.transaction()?;
+        let mut bytes = 0;
+        for id in ids.by_ref().take(CLIPS) {
+            let (size, whole) = clip(&old, &tx, id, reps.get(&id).unwrap_or(&none), &mut at)?;
+            done.clips += u64::from(size.is_some());
+            done.all &= whole;
+            bytes += size.unwrap_or(0);
+            if bytes > BYTES {
+                break;
+            }
+        }
+        tx.commit()?;
+    }
+    Ok(done)
+}
+
+/// Copies one clip. Returns how large it is, if it was saved, and whether all of it was.
+fn clip(
+    old: &Connection,
+    new: &Connection,
+    id: i64,
+    reps: &BTreeSet<i64>,
+    at: &mut i64,
+) -> Result<(Option<usize>, bool)> {
+    let facts = old
+        .prepare_cached(
+            "SELECT kind, title, fingerprint, app_id, app_name, source_url, first_at, last_at, copies, pin, bytes,
+             width, height FROM clips NOT INDEXED WHERE id = ?1",
+        )
+        .and_then(|mut st| st.query_row([id], Facts::read));
+    let mut parts: Vec<(i64, Representation)> = Vec::new();
+    for rep in reps {
+        let part = old.prepare_cached("SELECT seq, item, uti, data FROM reps WHERE rowid = ?1").and_then(|mut st| {
+            st.query_row([rep], |r| {
+                Ok((r.get(0)?, Representation { item: r.get(1)?, uti: r.get(2)?, data: r.get(3)? }))
+            })
+        });
+        parts.extend(part.ok());
+    }
+    let mut whole = parts.len() == reps.len();
+    parts.sort_by_key(|(seq, _)| *seq);
+    let mut c = Capture { reps: parts.into_iter().map(|(_, r)| r).collect(), ..Capture::default() };
+
+    let Ok(f) = facts else {
+        // Only the contents are left. They are the better half.
+        let Some((c, kind)) = c.normalize() else { return Ok((None, false)) };
+        let bytes: usize = c.reps.iter().map(|r| r.data.len()).sum();
+        let added = new.execute(
+            "INSERT OR IGNORE INTO clips(id, kind, title, fingerprint, source_url, first_at, last_at, bytes)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            params![id, kind as i64, c.title(kind), &c.fingerprint(kind)[..], c.source_url, *at, bytes as i64],
+        )?;
+        if added == 0 {
+            return Ok((None, false));
+        }
+        new.execute("INSERT INTO search VALUES(?1, ?2)", params![id, c.search_text(kind)])?;
+        crate::store::fill(new, id, &c)?;
+        return Ok((Some(bytes), false));
+    };
+    // Up to 0.3.0 the fingerprint of several items was made in another way.
+    if c.reps.is_empty() || f.print != c.fingerprint(f.kind) && c.reps.iter().all(|r| r.item == 0) {
+        return Ok((None, false));
+    }
+    *at = f.first_at;
+    (c.app_id, c.app_name, c.source_url) = (f.app_id, f.app_name, f.source_url);
+
+    let thumb: Option<Vec<u8>> = one(old, "SELECT png FROM thumbs WHERE clip = ?1", id);
+    let bytes = c.reps.iter().map(|r| r.data.len()).sum::<usize>() + thumb.as_ref().map_or(0, Vec::len);
+    // Something else was there, and nothing else says so.
+    whole &= bytes as i64 == f.bytes;
+    // Versions up to 0.4.0 have no names.
+    let name: Option<String> = one(old, "SELECT name FROM clips WHERE id = ?1", id);
+    let added = new.execute(
+        "INSERT OR IGNORE INTO clips(id, kind, title, fingerprint, app_id, app_name, app_folded, source_url, first_at,
+         last_at, copies, pin, bytes, width, height, name, name_folded)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+        params![
+            id,
+            f.kind as i64,
+            f.title,
+            f.print,
+            c.app_id,
+            c.app_name,
+            c.app_name.as_deref().map(text::fold),
+            c.source_url,
+            f.first_at,
+            f.last_at,
+            f.copies,
+            f.pin,
+            bytes as i64,
+            f.width,
+            f.height,
+            name,
+            name.as_deref().map(text::fold),
+        ],
+    )?;
+    if added == 0 {
+        return Ok((None, false));
+    }
+    // An image is also found by every page it came from, and only this knows them.
+    let folded = one(old, "SELECT folded FROM search WHERE clip = ?1", id).filter(|_| f.kind == Kind::Image);
+    new.execute("INSERT INTO search VALUES(?1, ?2)", params![id, folded.unwrap_or_else(|| c.search_text(f.kind))])?;
+    if let Some(png) = thumb {
+        new.execute("INSERT INTO thumbs VALUES(?1, ?2)", params![id, png])?;
+    }
+    // One that is missing is read again.
+    if let Some(found) = one::<String>(old, "SELECT text FROM texts WHERE clip = ?1", id) {
+        let folded = text::fold(text::prefix(&found, text::SEARCH_CHARS));
+        new.execute("INSERT INTO texts VALUES(?1, 1, ?2, ?3)", params![id, folded, found])?;
+    }
+    crate::store::fill(new, id, &c)?;
+    Ok((Some(bytes), whole))
+}
+
+/// A value of a clip, if it is there and can be read.
+fn one<T: rusqlite::types::FromSql>(old: &Connection, sql: &str, id: i64) -> Option<T> {
+    let found = old.prepare_cached(sql).and_then(|mut st| st.query_row([id], |r| r.get::<_, Option<T>>(0)).optional());
+    found.ok().flatten().flatten()
+}
+
+/// Every clip that something still knows of, and whether that must be all of them.
+fn clips(old: &Connection) -> (BTreeSet<i64>, bool) {
+    let (mut ids, mut known) = (BTreeSet::new(), false);
+    for from in ["NOT INDEXED ORDER BY id", "INDEXED BY clips_by_time ORDER BY last_at"] {
+        for order in ["", " DESC"] {
+            known |= scan(old, &format!("SELECT id FROM clips {from}{order}"), |r| {
+                ids.insert(r.get(0)?);
+                Ok(())
+            });
+        }
+    }
+    (ids, known)
+}
+
+/// Where the contents of each clip are.
+fn representations(old: &Connection) -> BTreeMap<i64, BTreeSet<i64>> {
+    let mut all: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for from in ["NOT INDEXED ORDER BY rowid", "INDEXED BY sqlite_autoindex_reps_1 ORDER BY clip"] {
+        for order in ["", " DESC"] {
+            scan(old, &format!("SELECT clip, rowid FROM reps {from}{order}"), |r| {
+                all.entry(r.get(0)?).or_default().insert(r.get(1)?);
+                Ok(())
+            });
+        }
+    }
+    all
+}
+
+/// Copies the settings, with what the storage keeps next to them. Returns whether all
+/// of them were there.
+fn settings(old: &Connection, new: &Connection) -> Result<bool> {
+    let (mut pairs, mut all) = (BTreeMap::<String, String>::new(), false);
+    for order in ["", " DESC"] {
+        all |= scan(old, &format!("SELECT key, value FROM settings ORDER BY key{order}"), |r| {
+            pairs.insert(r.get(0)?, r.get(1)?);
+            Ok(())
+        });
+    }
+    for (key, value) in pairs {
+        new.execute("INSERT OR REPLACE INTO settings VALUES(?1, ?2)", [key, value])?;
+    }
+    Ok(all)
+}
+
+/// Goes through the rows up to the first that cannot be read. Returns whether there was
+/// none. A row that makes no sense is skipped.
+fn scan(old: &Connection, sql: &str, mut row: impl FnMut(&Row) -> Result<()>) -> bool {
+    let Ok(mut st) = old.prepare(sql) else { return false };
+    let Ok(mut rows) = st.query([]) else { return false };
+    let mut all = true;
+    for _ in 0..MOST_ROWS {
+        match rows.next() {
+            Ok(Some(r)) => all &= row(r).is_ok(),
+            Ok(None) => return all,
+            Err(_) => return false,
+        }
+    }
+    false
+}
