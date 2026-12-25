@@ -28,7 +28,7 @@
 
 ## Keeping
 
-- **Pinned clips** stay at the top, in the order you like: drag them up or down.
+- **Pinned clips** stay at the top, in the order you like: drag them up or down. Click their title to fold them away.
 - **Limits by time and space.** You choose how many days to keep text, images and files, each on its own, and one maximum size for all of them. Pinned clips never expire.
 - **Deleted by mistake?** ⌫ deletes the selected clips without asking, and ⌘Z brings them back, one deletion after the other, until the panel closes.
 - **Pause.** For the next copy only, for 15 minutes, for an hour, until tomorrow morning or until you resume. Unless you chose the last one, it starts saving again by itself.

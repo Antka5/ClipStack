@@ -2000,7 +2000,12 @@ impl App {
         let done = check("cannot pin a clip", self.ivars().store.borrow().pin_all(ids, !pinned));
         self.with_panel(|p| p.change(Change::Done));
         if done.is_some() {
-            voice::say(|| several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len()));
+            voice::say(|| {
+                let what = several_clips(if pinned { tr().did_unpin } else { tr().did_pin }, ids.len());
+                // Pinned clips may be folded, and then another one is selected.
+                let next = self.with_panel(|p| p.next_if_gone(ids)).flatten();
+                [Some(what), next].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            });
         }
     }
 
@@ -2258,6 +2263,20 @@ impl App {
     /// Without copying the rest, for those who ask at every row.
     pub fn look(&self) -> Look {
         self.ivars().settings.borrow().look
+    }
+
+    /// Whether only the title of the pinned clips is in the list.
+    pub fn folds_pinned(&self) -> bool {
+        self.ivars().settings.borrow().folded.iter().any(String::is_empty)
+    }
+
+    pub fn fold_pinned(&self, on: bool) {
+        let mut s = self.settings();
+        s.folded.retain(|name| !name.is_empty());
+        if on {
+            s.folded.push(String::new());
+        }
+        self.apply(s);
     }
 
     /// Light or dark for all of our windows. The menu bar icon follows the menu bar.

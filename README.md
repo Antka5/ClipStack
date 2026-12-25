@@ -69,6 +69,7 @@ If you drag Copylatch to the Trash yourself, both stay in `~/Library/Application
 | ⌘P | Pin or unpin, also several clips |
 | ⌘R | Rename. Return keeps the name, Escape does not, and an empty one brings the title back |
 | ⌥⌘↑ ⌥⌘↓ | Move a pinned clip up or down |
+| ← | On a pinned clip, fold the pinned ones under their title. → or ↩ there shows them again |
 | ⌘S | Save the image |
 | ⌘O | Open the link or the source page |
 | ⌫ or ⌘⌫ | Delete the selected clip or clips. With text in the search, ⌫ always deletes the text, and so does ⌘⌫ while you type |

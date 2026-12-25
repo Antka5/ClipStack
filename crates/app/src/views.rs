@@ -9,9 +9,13 @@ use copylatch_core::{Clip, Kind, Theme, Tint, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, available, class, define_class, msg_send, sel,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, available, class, define_class,
+    msg_send, sel,
 };
-use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl, NSDraggingInfo};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityCustomAction, NSControl, NSDraggingInfo, NSEventMask,
+    NSEventTrackingRunLoopMode, NSEventType,
+};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
@@ -1759,6 +1763,11 @@ impl ClipRow {
 pub fn section_title(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f64, first: bool) -> Retained<NSView> {
     let frame = rect(0.0, 0.0, width, sizes.section(first));
     let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
+    cell.addSubview(&section_name(mtm, name, sizes, width));
+    Retained::into_super(cell)
+}
+
+fn section_name(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f64) -> Retained<NSTextField> {
     let l = label(mtm, name, 0.0, &small_text());
     // SAFETY: AppKit font weight constant.
     let weight = unsafe { NSFontWeightSemibold };
@@ -1767,8 +1776,135 @@ pub fn section_title(mtm: MainThreadMarker, name: &str, sizes: &Sizes, width: f6
     // on each side, which `intrinsicContentSize` leaves out.
     let wide = l.cell().map_or(0.0, |c| c.cellSize().width).ceil().min(width - Sizes::LEFT);
     l.setFrame(rect(Sizes::LEFT - 2.0, 3.0, wide, sizes.detail));
-    cell.addSubview(&l);
-    Retained::into_super(cell)
+    l
+}
+
+pub struct FoldIvars {
+    sizes: Sizes,
+    /// What the selection colors: all but the space above the title.
+    back: Retained<NSView>,
+    name: Retained<NSTextField>,
+    count: Retained<NSTextField>,
+    arrow: Retained<NSImageView>,
+}
+
+define_class!(
+    // SAFETY: NSTableCellView may be subclassed and FoldTitle has no Drop.
+    #[unsafe(super(NSTableCellView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchFoldTitle"]
+    #[ivars = FoldIvars]
+    /// The title of a section that can be folded. Then it can be selected like a clip, and
+    /// says how many clips it hides.
+    pub struct FoldTitle;
+
+    unsafe impl NSObjectProtocol for FoldTitle {}
+
+    impl FoldTitle {
+        #[unsafe(method(setBackgroundStyle:))]
+        fn set_background_style(&self, style: NSBackgroundStyle) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
+            self.recolor();
+        }
+
+        // As in the clips, the selection is the color of a layer.
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let color = self.is_selected().then(|| color(app().look().tint));
+            fill_selected(&self.ivars().back, color.as_deref(), 7.0);
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn spoken_role(&self) -> Option<Retained<NSString>> {
+            // SAFETY: the constant is AppKit's own.
+            Some(unsafe { NSAccessibilityButtonRole }.retain())
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn spoken(&self) -> Option<Retained<NSString>> {
+            app().with_panel(|p| NSString::from_str(&p.title_words()))
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn spoken_parts(&self) -> Option<Retained<NSArray>> { Some(NSArray::new()) }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn pressed(&self) -> bool { app().with_panel(|p| p.press_title()).is_some() }
+    }
+);
+
+impl FoldTitle {
+    /// `hidden` is how many clips it has, when it is folded.
+    pub fn new(
+        mtm: MainThreadMarker,
+        name: &str,
+        sizes: &Sizes,
+        width: f64,
+        first: bool,
+        hidden: Option<u32>,
+    ) -> Retained<FoldTitle> {
+        let arrow = NSImageView::new(mtm);
+        arrow.setImageScaling(NSImageScaling::ScaleNone);
+        // SAFETY: AppKit font weight constant.
+        let weight = unsafe { NSFontWeightSemibold };
+        let look = NSImageSymbolConfiguration::configurationWithPointSize_weight(9.0 * sizes.scale, weight);
+        let symbol = symbol(if hidden.is_some() { "chevron.right" } else { "chevron.down" }, "");
+        arrow.setImage(symbol.and_then(|s| s.imageWithSymbolConfiguration(&look)).as_deref());
+        let this = Self::alloc(mtm).set_ivars(FoldIvars {
+            sizes: *sizes,
+            back: NSView::new(mtm),
+            name: section_name(mtm, name, sizes, width),
+            count: label(mtm, "", 11.0 * sizes.scale, &small_text()),
+            arrow,
+        });
+        let frame = rect(0.0, 0.0, width, sizes.section(first));
+        // SAFETY: NSView's designated initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        let v = this.ivars();
+        v.back.setFrame(rect(0.0, 0.0, width, sizes.header));
+        v.back.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        for part in [&*v.back, &v.name, &v.count, &v.arrow] {
+            this.addSubview(part);
+        }
+        this.setToolTip(Some(&NSString::from_str(if hidden.is_some() { tr().show_clips } else { tr().hide_clips })));
+        this.set_hidden_clips(hidden);
+        this.recolor();
+        this
+    }
+
+    fn is_selected(&self) -> bool {
+        self.backgroundStyle() == NSBackgroundStyle::Emphasized
+    }
+
+    /// Writes how many clips it hides, and puts the arrow after that.
+    pub fn set_hidden_clips(&self, hidden: Option<u32>) {
+        let v = self.ivars();
+        let text = hidden.map(|n| n.to_string()).unwrap_or_default();
+        v.count.setHidden(hidden.is_none());
+        v.count.setStringValue(&NSString::from_str(&text));
+        // Labels keep two points free on each side.
+        let mut end = v.name.frame().max().x - 2.0;
+        if hidden.is_some() {
+            let wide = v.count.cell().map_or(0.0, |c| c.cellSize().width).ceil();
+            v.count.setFrame(rect(end + 5.0, 3.0, wide, v.sizes.detail));
+            end += 5.0 + wide - 2.0;
+        }
+        let arrow = v.arrow.image().map_or(NSSize::ZERO, |i| i.size());
+        v.arrow.setFrame(rect(end + 8.0, 3.0, arrow.width.ceil(), v.sizes.detail));
+    }
+
+    pub fn recolor(&self) {
+        let v = self.ivars();
+        let color = if self.is_selected() { color_over(app().look().tint) } else { small_text() };
+        v.name.setTextColor(Some(&color));
+        v.count.setTextColor(Some(&color));
+        v.arrow.setContentTintColor(Some(&color));
+        self.setNeedsDisplay(true);
+    }
 }
 
 define_class!(
@@ -1910,7 +2046,8 @@ define_class!(
         fn mouse_exited(&self, _: &NSEvent) { app().with_panel(|p| p.hover(-1)); }
 
         /// Clips are there to be clicked and dragged. The titles and the space
-        /// under the last clip move the panel, like its other empty spots.
+        /// under the last clip move the panel, like its other empty spots. A click on the
+        /// title of the pinned clips folds them or shows them.
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
@@ -1920,6 +2057,10 @@ define_class!(
                 return;
             }
             if clip && app().with_panel(|p| p.pick(row, event.modifierFlags())) == Some(true) {
+                return;
+            }
+            if app().with_panel(|p| p.can_fold(row)) == Some(true) && self.is_click(event) {
+                app().with_panel(|p| if !p.finish_naming() { p.turn_title() });
                 return;
             }
             match self.window().filter(|_| !clip) {
@@ -1944,6 +2085,30 @@ define_class!(
 );
 
 impl HoverTable {
+    /// Waits to know whether the mouse that was pressed is let go where it is, or takes
+    /// the panel somewhere else.
+    fn is_click(&self, press: &NSEvent) -> bool {
+        /// The same that any click may slip by.
+        const SLIP: f64 = 5.0;
+        let (Some(window), from) = (self.window(), press.locationInWindow()) else { return false };
+        let (mask, end) = (NSEventMask::LeftMouseUp | NSEventMask::LeftMouseDragged, NSDate::distantFuture());
+        // SAFETY: a constant.
+        let mode = unsafe { NSEventTrackingRunLoopMode };
+        let next = |take| window.nextEventMatchingMask_untilDate_inMode_dequeue(mask, Some(&end), mode, take);
+        while let Some(e) = next(false) {
+            let to = e.locationInWindow();
+            // Left in the queue: moving the panel begins with it.
+            if (to.x - from.x).hypot(to.y - from.y) > SLIP {
+                return false;
+            }
+            next(true);
+            if e.r#type() == NSEventType::LeftMouseUp {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn new(mtm: MainThreadMarker) -> Retained<HoverTable> {
         // SAFETY: plain initializer.
         unsafe { msg_send![Self::alloc(mtm), init] }
