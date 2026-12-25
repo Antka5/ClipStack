@@ -8,6 +8,7 @@ mod editor;
 mod images;
 mod incoming;
 mod login;
+mod maccy;
 mod panel;
 mod pasteboard;
 mod prefs;
