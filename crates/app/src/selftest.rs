@@ -6570,8 +6570,8 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     let real = increase_contrast(true);
     app().open_panel(false);
-    app().with_panel(|p| p.point_at_row(6));
-    [7, 8].iter().for_each(|r| _ = click(*r));
+    app().with_panel(|p| p.point_at_row(2));
+    [3, 4].iter().for_each(|r| _ = click(*r));
     spin(mtm, 0.2);
     // How far the edge of a row goes beyond it, above and below, where the row cuts it.
     let beyond = |row: isize| {
@@ -6580,7 +6580,7 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         let shown = !edge.isHidden() && border(&edge) == 1.0 && cell.clipsToBounds();
         shown.then(|| (edge.frame().max().y - all.max().y, all.origin.y - edge.frame().origin.y))
     };
-    let around = [5, 6, 7, 8].map(beyond);
+    let around = [1, 2, 3, 4].map(beyond);
     let one = around == [None, Some((0.0, 14.0)), Some((14.0, 14.0)), Some((14.0, 0.0))];
     check!("with Increase Contrast a block has one edge around it", one);
     if !one {
@@ -6648,6 +6648,9 @@ fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     app().with_panel(|p| p.step(3));
     check!("with Reduce Motion they come at once", shown() == [true, true] && !moving());
     app().close_panel();
+    // What is pinned would stay for the other checks.
+    let rows = app().store().rows(&Query::default(), None).expect("rows");
+    rows.iter().filter(|r| r.pinned).for_each(|r| app().toggle_pin(&[r.id]));
     answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     app().apply(Settings::default());
 }
@@ -8927,7 +8930,14 @@ fn shoot(windows: &[Retained<NSWindow>], path: &Path) -> bool {
         let array = CFArrayCreate(std::ptr::null(), ids.as_ptr(), ids.len() as isize, std::ptr::null());
         let infinite = f64::INFINITY;
         let null_rect = NSRect::new(NSPoint::new(infinite, infinite), NSSize::new(0.0, 0.0));
-        let image = create(null_rect, array, BEST_RESOLUTION);
+        // Now and then macOS has no picture to give, and a moment later it has.
+        let mut image = create(null_rect, array, BEST_RESOLUTION);
+        for _ in 0..3 {
+            if image.is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                image = create(null_rect, array, BEST_RESOLUTION);
+            }
+        }
         CFRelease(array.cast_mut());
         if image.is_null() {
             return false;
