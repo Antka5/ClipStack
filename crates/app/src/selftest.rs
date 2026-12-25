@@ -17,7 +17,8 @@
 //! and `--demo`.
 //! Add `--visible` to see them.
 
-use crate::app::{App, Leaving, app};
+use crate::alone;
+use crate::app::{App, Leaving, app, damage_alert};
 use crate::editor::Editor;
 use crate::images::CgImage;
 use crate::login;
@@ -35,8 +36,8 @@ use crate::views::{self, ClipCell, ClipRow, Flipped, HoverTable, IconButton, Men
 use crate::voice::{self, heard};
 use block2::{RcBlock, StackBlock};
 use copylatch_core::{
-    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Representation, Settings, Store, Theme, Tint,
-    Version, settings::modifier, text, uti,
+    Arrangement, Capture, Hotkey, Keep, Kind, Look, PanelPosition, Query, Recovered, Representation, Settings, Store,
+    Theme, Tint, Version, settings::modifier, text, uti,
 };
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, Weak, autoreleasepool};
@@ -363,6 +364,9 @@ pub fn run(mtm: MainThreadMarker) {
             ("settings_pages", &|| settings_pages(mtm)),
             ("screenshots", &|| shots.iter().for_each(|dir| screenshots(mtm, &board, dir))),
             ("giving_back", &|| giving_back(mtm)),
+            ("being_alone", &|| being_alone(mtm, &dir)),
+            ("clearing", &|| clearing(mtm, &board, &dir)),
+            ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
             ("uninstalling", &|| uninstalling(mtm, &board, &dir)),
         ];
@@ -3452,6 +3456,7 @@ fn uninstalling(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         std::fs::remove_dir_all(p).expect("out of the Trash");
     }
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"PRIVATISSIMO, troppo tardi")]]);
+    app().apply(Settings::default());
     let left: Vec<_> = std::fs::read_dir(dir).expect("folder").flatten().map(|f| f.path()).collect();
     check!("only the settings are left", left == [history.as_path()]);
     let data = std::fs::read(&history).unwrap_or_default();
@@ -6431,6 +6436,173 @@ fn failing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     drop((prefs, page));
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// Two copies of the app never work on the same history.
+fn being_alone(mtm: MainThreadMarker, dir: &Path) {
+    use std::time::Duration;
+    let first = alone::alone(dir, Duration::ZERO);
+    check!("the history belongs to the first one", first.is_some());
+    check!("not to the second one", alone::alone(dir, Duration::from_millis(100)).is_none());
+    check!("another history is free", {
+        let other = dir.join("another");
+        std::fs::create_dir_all(&other).expect("a folder");
+        let free = alone::alone(&other, Duration::ZERO).is_some();
+        std::fs::remove_dir_all(&other).expect("removed");
+        free
+    });
+    // The programs it starts, such as the one that reads images, must not keep it.
+    let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().expect("a process");
+    let place = dir.to_path_buf();
+    let second = std::thread::spawn(move || alone::alone(&place, Duration::from_secs(10)).is_some());
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    check!("the second one waits for the first to close", second.join().is_ok_and(|got| got));
+    let _ = child.kill().and_then(|()| child.wait());
+
+    alone::answer_the_others(app(), dir);
+    let open = || app().with_panel(|_| ()).is_some();
+    alone::call_the_other(&dir.join("another"));
+    spin(mtm, 0.3);
+    check!("a call about another history is not for us", !open());
+    alone::call_the_other(dir);
+    check!("the one that is running shows its panel", wait(mtm, &open));
+    app().close_panel();
+    spin(mtm, 0.1);
+}
+
+/// A large history is cleared a little at a time, and nobody notices.
+fn clearing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    unpin_all();
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let history = dir.join("history.sqlite");
+    // From outside, or it would take a thousand looks at the pasteboard.
+    let fill = |many: usize, size: usize| {
+        let mut store = Store::open(&history).expect("the history");
+        for i in 0..many {
+            let data = format!("riga {i} {}", "parola ".repeat(size / 7)).into_bytes();
+            let c =
+                Capture { reps: vec![Representation { item: 0, uti: uti::TEXT.into(), data }], ..Capture::default() };
+            let (c, kind) = c.normalize().expect("a text");
+            store.insert(&c, kind, None, system::now()).expect("stored");
+        }
+    };
+    let on_disk = || {
+        let count = std::process::Command::new("/usr/bin/sqlite3")
+            .arg(&history)
+            .arg("PRAGMA busy_timeout = 5000; SELECT COUNT(*) FROM clips")
+            .output()
+            .expect("a number");
+        String::from_utf8_lossy(&count.stdout).lines().last().and_then(|l| l.parse::<usize>().ok()).expect("a number")
+    };
+    fill(3000, 5000);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"fissato")]]);
+    app().toggle_pin(&[newest()]);
+    let start = std::time::Instant::now();
+    app().clear();
+    let took = start.elapsed().as_millis();
+    let left = on_disk();
+    check!("a cleared history is empty at once", titles("") == ["fissato"]);
+    check!(format!("without erasing all of it before going on ({took} ms, {left} left)"), left > 1);
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nuovo")]]);
+    app().open_panel(false);
+    spin(mtm, 0.2);
+    let before = on_disk();
+    spin(mtm, 0.3);
+    check!("it waits for who is at the panel", on_disk() == before && before > 2);
+    check!("who sees only what is there", app().with_panel(|p| p.count()) == Some(2));
+    app().close_panel();
+    let done = (0..20).any(|_| wait(mtm, &|| !app().store().is_clearing()));
+    check!("then it goes on to the end by itself", done && on_disk() == 2);
+    check!("and what was copied meanwhile stays", titles("") == ["fissato", "nuovo"]);
+
+    // Something stops it halfway.
+    let warns = || app().troubles().fault().is_some();
+    fill(300, 100);
+    app().store().start_clearing().expect("started");
+    meddle(dir, "CREATE TRIGGER refuse BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'a test'); END");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    check!("what cannot be erased is said, and does not come back", warns() && titles("") == ["fissato"]);
+    meddle(dir, "DROP TRIGGER refuse");
+    app().set_erase_due();
+    app().erase_if_due(std::time::Instant::now());
+    let done = wait(mtm, &|| !app().store().is_clearing());
+    check!("then it is tried again", done && !warns() && on_disk() == 1);
+
+    // A lower limit.
+    fill(1500, 5000);
+    app().apply(Settings { max_mb: 1, ..app().settings() });
+    app().purge();
+    let done = (0..20).any(|_| wait(mtm, &|| app().store().usage().is_ok_and(|u| u.1 <= 1_005_000)));
+    check!("a lower limit is applied in the same way", done && titles("").len() > 150);
+    app().apply(Settings::default());
+    unpin_all();
+    app().clear();
+}
+
+/// Puts noise where a table or an index of the history begins, as a bad disk would.
+fn damage(dir: &Path, name: &str) {
+    use std::os::unix::fs::FileExt;
+    let history = dir.join("history.sqlite");
+    // Everything has to be in the file, and nothing in the log or in memory.
+    let sql = format!("PRAGMA wal_checkpoint(TRUNCATE); SELECT rootpage FROM sqlite_master WHERE name = '{name}'");
+    let found = std::process::Command::new("/usr/bin/sqlite3").arg(&history).arg(sql).output().expect("a page");
+    app().store().release_memory();
+    let page: u64 = String::from_utf8_lossy(&found.stdout).lines().last().and_then(|l| l.parse().ok()).expect("a page");
+    let file = std::fs::OpenOptions::new().write(true).open(&history).expect("the history");
+    file.write_all_at(&[0xA5; 4096], (page - 1) * 4096).expect("damaged");
+}
+
+/// A history that turns out to be damaged while the app is in use.
+fn recovering(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    unpin_all();
+    app().store().clear().expect("cleared");
+    let usual = Settings { position: PanelPosition::Center, max_mb: 250, ..Settings::default() };
+    app().apply(usual.clone());
+    let clips = ["tre", "due", "uno"];
+    clips.iter().rev().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    let ids = || -> HashSet<i64> {
+        app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect()
+    };
+    let aside = || {
+        let files = std::fs::read_dir(dir).expect("folder").flatten();
+        files.filter(|f| f.file_name().to_string_lossy().starts_with("history.damaged-")).count()
+    };
+    let before = ids();
+    app().recover_if_damaged();
+    check!("a good history is left alone", titles("") == clips && aside() == 0);
+    damage(dir, "clips");
+    ALERTS.take();
+    app().open_panel(false);
+    let page = app().with_panel(|p| p.windows().0.contentView()).flatten().expect("contents");
+    check!("a list that cannot be read does not look empty", says(&page, tr().cannot_open_history));
+    drop(page);
+    app().recover_if_damaged();
+    check!("then the panel gives way to what happened", app().with_panel(|_| ()).is_none());
+    check!("which is said", wait(mtm, &|| ALERTS.take() == [tr().history_damaged]));
+    let mut back = titles("");
+    back.sort();
+    check!("the clips are there again, the same ones", back == ["due", "tre", "uno"] && ids() == before);
+    check!("the damaged file is kept, because their dates are lost", aside() == 1);
+    check!("the settings are those in use", app().store().settings().is_ok_and(|s| s == usual));
+    let mode = std::fs::metadata(dir.join("settings.json")).expect("a file").permissions().mode() & 0o777;
+    let kept = settings_file::kept(dir);
+    check!("which are also in a file of their own, only for the user", kept == Some(usual.clone()) && mode == 0o600);
+    app().pause_until(Settings::UNTIL_RESUMED);
+    let paused = settings_file::kept(dir).is_some_and(|s| s.paused_until == Settings::UNTIL_RESUMED);
+    app().pause_until(0);
+    check!("a pause too", paused && settings_file::kept(dir) == Some(usual.clone()));
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"quattro")]]);
+    check!("and copies are saved again", titles("quattro").len() == 1);
+    app().open_panel(false);
+    check!("it is said once", app().with_panel(|_| ()).is_some());
+    app().close_panel();
+    spin(mtm, 0.1);
+    app().clear();
+    check!("clearing the history deletes the damaged file", aside() == 0);
 }
 
 /// Quitting, in any way, does not throw away a text that was changed.
@@ -11310,6 +11482,10 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
             app().updates().close();
         }
         let by_hand = |title| uninstall::by_hand(mtm, title, tr().by_hand_detail);
+        let damaged = |clips, kept: Option<PathBuf>| {
+            let settings = kept.is_none();
+            damage_alert(mtm, &Recovered { clips, kept, settings }, AUGUST_30)
+        };
         let question = Question::new(mtm);
         let alerts = [
             (question.alert.clone(), "uninstall"),
@@ -11320,7 +11496,8 @@ fn languages(mtm: MainThreadMarker, data: &Path, dir: Option<&Path>) {
                 uninstall::by_hand(mtm, tr().not_all_deleted, &uninstall::left("disk I/O error", Keep::default())),
                 "uninstall-left",
             ),
-            (uninstall::by_hand(mtm, tr().history_damaged, tr().history_damaged_detail), "history-damaged"),
+            (damaged(961, Some("history".into())), "history-damaged"),
+            (damaged(1000, None), "history-recovered"),
         ];
         // With one button there is nothing to choose, and any key will do.
         for (alert, name) in [

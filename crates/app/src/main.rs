@@ -1,5 +1,6 @@
 //! Copylatch: a light clipboard manager living in the macOS menu bar.
 
+mod alone;
 mod app;
 #[cfg(feature = "self-test")]
 mod demo;

@@ -1,5 +1,6 @@
 //! Owns the history and connects pasteboard, menu bar icon, panel and settings.
 
+use crate::alone;
 use crate::editor::{self, Editor};
 use crate::incoming::{self, Answer, Copy, Progress, Reply, Request};
 use crate::login;
@@ -8,6 +9,7 @@ use crate::pasteboard::{self, Origin};
 use crate::prefs::Prefs;
 use crate::queue::Queue;
 use crate::reader::Reader;
+use crate::settings_file;
 use crate::share::{self, Contents, Shares};
 use crate::sounds::{self, Sound};
 use crate::strings::{self, Language, tr};
@@ -20,20 +22,21 @@ use crate::{views, voice};
 use copylatch_core::classify::is_image;
 use copylatch_core::store::Thumbnail;
 use copylatch_core::{
-    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Representation, Retention, Settings, Store, Sum, Together,
-    several, text, uti,
+    Arrangement, Capture, Clip, Hotkey, Keep, Kind, Look, Recovered, Representation, Retention, Settings, Store, Sum,
+    Together, several, text, uti,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep, NSCellImagePosition, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSHapticFeedbackManager, NSHapticFeedbackPattern,
-    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSMenu, NSMenuItem, NSModalResponseOK, NSPasteboard,
-    NSRunningApplication, NSSavePanel, NSScreen, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWindow, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationWillTerminateNotification, NSBeep,
+    NSCellImagePosition, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSHapticFeedbackManager,
+    NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSPasteboard, NSRunningApplication, NSSavePanel, NSScreen, NSSound, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength, NSWindow, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
@@ -49,6 +52,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+/// The file with clips and settings, in the folder of the app.
+const HISTORY: &str = "history.sqlite";
 const CHECK_EVERY: f64 = 0.5;
 /// Seconds the icon shows a copy. Less than between two looks at the pasteboard, so that
 /// two copies are two signs.
@@ -60,6 +65,12 @@ const SHOW_NOTIFICATION: f64 = 5.0;
 const PASTED_AFTER: f64 = 0.5;
 const PURGE_EVERY_MS: i64 = 10 * 60 * 1000;
 const ERASE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long erasing may keep the app busy at once. One or two clips take less.
+const ERASE_FOR: Duration = Duration::from_millis(50);
+/// Seconds left to everything else before it goes on.
+const ERASE_PAUSE: f64 = 0.02;
+/// How long quitting waits for a history that is being cleared. The next launch goes on.
+const ERASE_LAST: Duration = Duration::from_secs(5);
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// The most apps that may keep us waiting for a copy at the same time.
 const MOST_WAITING: usize = 4;
@@ -167,8 +178,10 @@ pub struct Ivars {
     settings_unsaid: Cell<bool>,
     /// The change count of that copy.
     unsaved_at: Cell<isize>,
-    /// The history was damaged, and nobody knows yet.
-    damaged: Cell<bool>,
+    /// The history was damaged, and nobody knows yet. With what became of it, and when.
+    damaged: RefCell<Option<(Recovered, i64)>>,
+    /// It is done once: if it does not help, it would not the next time either.
+    has_recovered: Cell<bool>,
     /// Another app has our shortcut.
     shortcut_refused: Cell<bool>,
     /// macOS lets us paste, as far as we know.
@@ -195,6 +208,8 @@ pub struct Ivars {
     /// How many times we pressed ⌘V, and when. In the self-tests, when somebody did.
     pressed: Cell<Option<(u32, Instant)>>,
     purged: Cell<i64>,
+    /// The limits are being applied, one step at a time.
+    purging: Cell<bool>,
     asked: Cell<bool>,
     pastes: Cell<u32>,
     permission_requests: Cell<u32>,
@@ -239,6 +254,7 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
             self.resume_if_due();
+            self.recover_if_damaged();
             let front = self.ivars().front.borrow().clone();
             self.check_pasteboard(front);
             // The oldest clips may be waiting to be pasted one by one. Those just deleted
@@ -247,7 +263,10 @@ define_class!(
             if purge_due(system::now() - self.ivars().purged.get()) && !waiting {
                 self.purge();
             }
-            self.erase_if_due(Instant::now());
+            // The panel is not to be slowed down. Closing it goes on.
+            if self.ivars().panel.borrow().is_none() {
+                self.erase_if_due(Instant::now());
+            }
             self.ivars().updates.check_if_due();
             self.ivars().reader.read_others_if_idle();
         }
@@ -295,6 +314,10 @@ define_class!(
 
         #[unsafe(method(openFromMenu:))]
         fn open_from_menu(&self, _: Option<&AnyObject>) { self.open_panel(true) }
+
+        /// Another Copylatch was opened, and has left again: whoever did it wants this one.
+        #[unsafe(method(showPanel:))]
+        fn show_panel(&self, _: &NSNotification) { self.open_panel(true) }
 
         /// The item says for how long.
         #[unsafe(method(pause:))]
@@ -359,6 +382,7 @@ define_class!(
         #[unsafe(method(leaving:))]
         fn leaving(&self, _: &NSNotification) {
             self.finish_deleting();
+            self.finish_erasing();
             self.ivars().queue.stop();
             self.end_notification();
             self.ivars().updates.leave();
@@ -376,7 +400,20 @@ define_class!(
 
         #[unsafe(method(sayDamaged:))]
         fn say_damaged(&self, _: Option<&AnyObject>) {
-            uninstall::explain(tr().history_damaged, tr().history_damaged_detail);
+            let Some((what, at)) = self.ivars().damaged.take() else { return };
+            let alert = damage_alert(self.mtm(), &what, at);
+            if !self.ivars().live {
+                return self.alert(&alert);
+            }
+            let answer = in_front_while(self.mtm(), || alert.runModal());
+            if what.kept.is_none() {
+                return;
+            }
+            if answer == NSAlertFirstButtonReturn {
+                uninstall::show_folder();
+            } else if answer == NSAlertSecondButtonReturn {
+                self.delete_damaged();
+            }
         }
 
         #[unsafe(method(saySettings:))]
@@ -397,9 +434,18 @@ define_class!(
             // Something else may have closed, with the panel still open.
             if self.ivars().panel.borrow().is_none() {
                 self.finish_deleting();
+                self.erase_if_due(Instant::now());
             }
             self.ivars().store.borrow().release_memory();
             system::trim_memory();
+        }
+
+        #[unsafe(method(eraseMore:))]
+        fn erase_more(&self, _: Option<&AnyObject>) {
+            // While somebody is at the panel nothing must slow it down: closing it goes on.
+            if self.ivars().panel.borrow().is_none() {
+                self.erase_if_due(Instant::now());
+            }
         }
 
         #[unsafe(method(unflash:))]
@@ -486,18 +532,22 @@ pub fn run(mtm: MainThreadMarker) {
     let ns = NSApplication::sharedApplication(mtm);
     ns.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let dir = data_dir();
-    let first_run = !dir.join("history.sqlite").exists();
+    if let Err(e) = make_folder(&dir) {
+        return give_up(mtm, &e);
+    }
+    // Held until the process ends. Before looking at what is in the folder.
+    let Some(_alone) = alone::alone(&dir, alone::WAIT) else {
+        eprintln!("copylatch: another one is using the history");
+        // At login nobody has asked for anything.
+        if !login::just_now() {
+            alone::call_the_other(&dir);
+        }
+        return;
+    };
+    let first_run = !dir.join(HISTORY).exists();
     let app = match App::start(mtm, dir, NSPasteboard::generalPasteboard(), true) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("copylatch: cannot open the history: {e}");
-            // Whoever then opens it, because the icon is not there, will read why.
-            if !login::just_now() {
-                come_forward(mtm);
-                cannot_open(mtm, &e).runModal();
-            }
-            return;
-        }
+        Err(e) => return give_up(mtm, &e),
     };
     app.go_live();
     login::keep_up();
@@ -514,6 +564,23 @@ pub fn run(mtm: MainThreadMarker) {
     ns.run();
 }
 
+/// The history cannot be used, and there is nothing to do without it.
+fn give_up(mtm: MainThreadMarker, why: &str) {
+    eprintln!("copylatch: cannot open the history: {why}");
+    // Whoever then opens it, because the icon is not there, will read why.
+    if !login::just_now() {
+        come_forward(mtm);
+        cannot_open(mtm, why).runModal();
+    }
+}
+
+fn make_folder(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    // Also fixes the permissions of a folder that already existed.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+}
+
 impl App {
     pub fn start(
         mtm: MainThreadMarker,
@@ -521,16 +588,16 @@ impl App {
         board: Retained<NSPasteboard>,
         live: bool,
     ) -> Result<&'static App, String> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
-        // Also fixes the permissions of a folder that already existed.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        make_folder(&dir)?;
+        let now = system::now();
         let (store, damaged) =
-            Store::open_or_recover(&dir.join("history.sqlite"), system::now()).map_err(|e| e.to_string())?;
-        if let Some(p) = &damaged {
-            eprintln!("copylatch: damaged history moved to {}", p.display());
+            Store::open_or_recover(&dir.join(HISTORY), now, || settings_file::kept(&dir)).map_err(|e| e.to_string())?;
+        if damaged.is_some() {
+            eprintln!("copylatch: the history was damaged");
         }
         let settings = store.settings().map_err(|e| e.to_string())?;
+        // An older version of the app may have changed them without telling this file.
+        check("cannot write the settings again", settings_file::keep(&dir, &settings));
         let seen = board.changeCount();
         let this = App::alloc(mtm).set_ivars(Ivars {
             store: RefCell::new(store),
@@ -566,7 +633,8 @@ impl App {
             unsaid: Cell::default(),
             settings_unsaid: Cell::default(),
             unsaved_at: Cell::default(),
-            damaged: Cell::new(damaged.is_some()),
+            has_recovered: Cell::new(damaged.is_some()),
+            damaged: RefCell::new(damaged.map(|what| (what, now))),
             shortcut_refused: Cell::default(),
             may_paste: Cell::new(true),
             leaving: Cell::default(),
@@ -582,6 +650,7 @@ impl App {
             pressed: Cell::new(None),
             chosen_in: Cell::new(None),
             purged: Cell::new(0),
+            purging: Cell::default(),
             asked: Cell::new(false),
             pastes: Cell::new(0),
             permission_requests: Cell::new(0),
@@ -619,6 +688,7 @@ impl App {
         *self.ivars().status.borrow_mut() = Some(status);
         self.draw_icon();
 
+        alone::answer_the_others(self, &self.ivars().dir);
         system::on_hotkey(hotkey_pressed);
         self.set_hotkey_enabled(true);
 
@@ -1098,15 +1168,62 @@ impl App {
         }
     }
 
-    /// Says that a new history has begun, in a window. Returns whether there was
+    /// Says what became of a damaged history, in a window. Returns whether there was
     /// something to say.
     fn explain_damage(&self) -> bool {
-        let damaged = self.ivars().damaged.take();
+        let damaged = self.ivars().damaged.borrow().is_some();
         if damaged {
             // SAFETY: the selector exists and takes one object argument.
             unsafe { self.performSelector_withObject_afterDelay(sel!(sayDamaged:), None, 0.0) };
         }
         damaged
+    }
+
+    /// Damage in the middle of the file is only noticed on the way there. Then it is done
+    /// what is done at launch, and clips keep their identifiers: all the rest goes on.
+    pub fn recover_if_damaged(&self) {
+        let v = self.ivars();
+        if !v.store.borrow().is_damaged() || v.has_recovered.replace(true) {
+            return;
+        }
+        eprintln!("copylatch: the history is damaged");
+        let (path, now) = (v.dir.join(HISTORY), system::now());
+        let Some(nowhere) = check("cannot recover the history", Store::in_memory()) else { return };
+        // Closed first: nobody else may be using the file.
+        drop(v.store.replace(nowhere));
+        // The settings in use are the good ones.
+        let recovered = Store::recover(&path, now, Some(&v.settings.borrow()));
+        let store = match recovered {
+            Ok((store, what)) => {
+                *v.damaged.borrow_mut() = Some((what, now));
+                Ok(store)
+            }
+            // As it was before, with what still works.
+            Err(e) => {
+                eprintln!("copylatch: cannot recover the history: {e}");
+                Store::open(&path)
+            }
+        };
+        match store {
+            Ok(store) => drop(v.store.replace(store)),
+            Err(e) => {
+                // What is copied from now on would be lost, and nobody would know.
+                self.alert(&cannot_open(self.mtm(), &e.to_string()));
+                return NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+        // Whoever is looking at the list is told now, the others when they come.
+        if v.damaged.borrow().is_some() && v.panel.borrow().is_some() {
+            self.close_panel();
+            self.explain_damage();
+        }
+    }
+
+    /// The damaged history that was set aside, for those who do not want to wait.
+    fn delete_damaged(&self) {
+        if let Err(why) = self.store().delete_damaged(i64::MAX) {
+            self.alert(&not_cleared(self.mtm(), &why.to_string()));
+        }
     }
 
     pub fn purge(&self) {
@@ -1115,8 +1232,8 @@ impl App {
         if self.ivars().troubles.has(Trouble::Settings) {
             self.save_settings();
         }
-        let limits = Retention::from(&*self.ivars().settings.borrow());
-        check("cannot apply the limits", self.ivars().store.borrow().enforce(&limits, now));
+        self.ivars().purging.set(true);
+        self.erase();
         // Files made for the other apps are only needed for a moment. Those on the
         // pasteboard may be pasted at any time.
         let lent = self.ivars().lent.get() == Some(self.ivars().board.changeCount());
@@ -1660,7 +1777,7 @@ impl App {
         if self.with_panel(|_| ()).is_none() {
             // Nowhere to undo it from.
             self.ivars().to_erase.borrow_mut().extend(ids);
-            return self.erase_deleted();
+            return self.erase();
         }
         self.ivars().undo.borrow_mut().push(Undo::Deleted(ids.to_vec()));
         self.with_panel(|p| {
@@ -1674,29 +1791,86 @@ impl App {
         });
     }
 
-    /// Those that cannot be erased stay out of the list, and it tries again later: with
-    /// the next panel that closes, or after a while.
-    fn erase_deleted(&self) {
-        let ids: Vec<i64> = self.ivars().to_erase.borrow().iter().copied().collect();
+    /// Erases what was deleted, cleared or is over the limits, for a moment. What is left
+    /// goes on by itself, with room in between for everything else.
+    fn erase(&self) {
+        if self.erase_for(ERASE_FOR) {
+            // SAFETY: the selector exists and takes one object argument. It cancels only a
+            // request made by this object.
+            unsafe {
+                NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(eraseMore:), None);
+                self.performSelector_withObject_afterDelay(sel!(eraseMore:), None, ERASE_PAUSE);
+            }
+        }
+    }
+
+    /// Nobody will be there later. What is deleted would come back, so it is waited for.
+    fn finish_erasing(&self) {
+        // The limits can wait.
+        self.ivars().purging.set(false);
+        let start = Instant::now();
+        while self.erase_for(Duration::ZERO)
+            && (!self.ivars().to_erase.borrow().is_empty() || start.elapsed() < ERASE_LAST)
+        {}
+    }
+
+    /// One step at least. Returns whether there is more. What cannot be erased stays out of
+    /// the list, and it tries again later: with the next panel that closes, or after a while.
+    fn erase_for(&self, longest: Duration) -> bool {
+        let v = self.ivars();
+        let start = Instant::now();
+        loop {
+            let deleting = !v.to_erase.borrow().is_empty() || v.store.borrow().is_clearing();
+            let more = if deleting { self.erase_step() } else { self.purge_step() };
+            if deleting {
+                self.set_trouble(Trouble::Erasing, more.is_none());
+                if more.is_none() {
+                    v.erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
+                }
+            }
+            if more != Some(true) || start.elapsed() >= longest {
+                return more == Some(true);
+            }
+        }
+    }
+
+    /// Nothing if it did not work.
+    fn erase_step(&self) -> Option<bool> {
+        let v = self.ivars();
+        let mut ids: Vec<i64> = v.to_erase.borrow().iter().copied().collect();
+        // Always the same one first, or two large ones would take turns and never end.
+        ids.sort_unstable_by(|a, b| b.cmp(a));
         if ids.is_empty() {
-            return;
+            let more = check("cannot clear the history", v.store.borrow().clear_some())?;
+            return Some(more || v.purging.get());
         }
-        self.ivars().queue.forget(&ids);
-        let erased = check("cannot delete a clip", self.ivars().store.borrow().delete_all(&ids)).is_some();
-        if erased {
-            self.ivars().to_erase.borrow_mut().clear();
-        } else {
-            self.ivars().erase_after.set(Instant::now() + ERASE_AGAIN_AFTER);
+        v.queue.forget(&ids);
+        let gone = check("cannot delete a clip", v.store.borrow().erase_some(&ids))?;
+        v.to_erase.borrow_mut().retain(|id| !ids[..gone].contains(id));
+        let gone: HashSet<String> = ids[..gone].iter().map(i64::to_string).collect();
+        self.remove_dragged(|f| gone.contains(&*f.file_name().to_string_lossy()));
+        Some(gone.len() < ids.len() || v.store.borrow().is_clearing() || v.purging.get())
+    }
+
+    fn purge_step(&self) -> Option<bool> {
+        let v = self.ivars();
+        // The oldest clips may be waiting to be pasted, or room may be made by an undo.
+        if !v.purging.get() || v.queue.left() > 0 || self.can_undo() {
+            return Some(false);
         }
-        self.set_trouble(Trouble::Erasing, !erased);
-        let ids: HashSet<String> = ids.iter().map(i64::to_string).collect();
-        self.remove_dragged(|f| ids.contains(&*f.file_name().to_string_lossy()));
+        let limits = Retention::from(&*v.settings.borrow());
+        let step = check("cannot apply the limits", v.store.borrow().enforce_some(&limits, system::now()));
+        let more = step.is_some_and(|s| s.is_some());
+        v.purging.set(more);
+        Some(more)
     }
 
     /// Not every time: with a locked file each try can take seconds.
     pub fn erase_if_due(&self, now: Instant) {
-        if now >= self.ivars().erase_after.get() {
-            self.erase_deleted();
+        let v = self.ivars();
+        let busy = !v.to_erase.borrow().is_empty() || v.store.borrow().is_clearing() || v.purging.get();
+        if busy && now >= v.erase_after.get() {
+            self.erase();
         }
     }
 
@@ -1764,7 +1938,9 @@ impl App {
         let deleted = self.deleted();
         self.ivars().undo.borrow_mut().clear();
         self.ivars().to_erase.replace(deleted);
-        self.erase_deleted();
+        if !self.ivars().to_erase.borrow().is_empty() {
+            self.erase();
+        }
     }
 
     /// Empties the history, keeping what is pinned.
@@ -1774,9 +1950,16 @@ impl App {
         self.ivars().queue.stop();
         self.end_notification();
         self.stop_reading(|r| !r.asks);
-        let cleared = self.ivars().store.borrow().clear();
+        // It can fail for the damaged files alone.
+        let started = self.store().start_clearing();
+        // If the first step works, the others will.
+        let first = self.store().clear_some();
+        if first.is_err() {
+            check("cannot stop clearing the history", self.store().stop_clearing());
+        }
         self.remove_dragged(|_| true);
-        if let Err(why) = cleared {
+        self.erase();
+        if let Err(why) = started.and(first.map(drop)) {
             eprintln!("copylatch: cannot clear the history: {why}");
             self.alert(&not_cleared(self.mtm(), &why.to_string()));
         }
@@ -2075,6 +2258,10 @@ impl App {
     fn save_settings(&self) {
         let v = self.ivars();
         let saved = v.store.borrow_mut().save_settings(&v.settings.borrow());
+        // Nobody needs to know: it only matters if the history is damaged one day.
+        if v.store.borrow().is_on_disk() {
+            check("cannot write the settings again", settings_file::keep(&v.dir, &v.settings.borrow()));
+        }
         let saved = check("cannot save the settings", saved).is_some();
         let news = !saved && !v.troubles.has(Trouble::Settings);
         v.settings_unsaid.set(!saved && (news || v.settings_unsaid.get()));
@@ -2246,10 +2433,11 @@ impl App {
 
     /// Closes the history and deletes what is not to be kept, just before quitting
     /// for good. From here on nothing is written to the disk.
-    pub fn erase(&self, keep: Keep) -> Result<(), String> {
+    pub fn erase_data(&self, keep: Keep) -> Result<(), String> {
         // Closing is when the panel saves where it was just moved.
         self.close_panel();
         self.finish_deleting();
+        self.finish_erasing();
         let nowhere = Store::in_memory().map_err(|e| e.to_string())?;
         self.ivars().store.replace(nowhere).remove(&self.ivars().dir, keep)
     }
@@ -2482,7 +2670,8 @@ impl App {
 
     #[cfg(feature = "self-test")]
     pub fn set_damaged(&self) {
-        self.ivars().damaged.set(true);
+        let what = Recovered { clips: 3, kept: None, settings: true };
+        *self.ivars().damaged.borrow_mut() = Some((what, system::now()));
     }
 
     /// How many apps keep us waiting.
@@ -2569,6 +2758,27 @@ pub fn cannot_open(mtm: MainThreadMarker, why: &str) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(tr().cannot_open_history));
     alert.setInformativeText(&NSString::from_str(&format!("{}\n({why})", tr().cannot_open_detail)));
+    alert
+}
+
+/// With nothing left aside there is only something to know.
+pub fn damage_alert(mtm: MainThreadMarker, what: &Recovered, at: i64) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(tr().history_damaged));
+    let clips = (tr().found)(what.clips);
+    let detail = match what.kept {
+        Some(_) => (tr().history_partly)(&clips, &views::date(Recovered::until(at))),
+        None => (tr().history_recovered)(&clips),
+    };
+    let detail = if what.settings { detail } else { format!("{detail}\n\n{}", tr().settings_started_over) };
+    alert.setInformativeText(&NSString::from_str(&detail));
+    if what.kept.is_some() {
+        alert.addButtonWithTitle(&NSString::from_str(tr().show_folder));
+        let delete = alert.addButtonWithTitle(&NSString::from_str(tr().delete_now));
+        delete.setHasDestructiveAction(true);
+        delete.setKeyEquivalent(ns_string!(""));
+    }
+    alert.addButtonWithTitle(&NSString::from_str(tr().close)).setKeyEquivalent(ns_string!("\u{1b}"));
     alert
 }
 

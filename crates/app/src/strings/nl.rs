@@ -273,6 +273,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS heeft deze kopie niet geaccepteerd",
     text_not_saved: "De tekst is niet bewaard",
     history_damaged: "De geschiedenis was beschadigd",
-    history_damaged_detail: "Copylatch is een nieuwe begonnen. Het oude bestand staat nog in de map.",
+    history_recovered: |clips| format!("Copylatch heeft alles hersteld: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch is een nieuwe begonnen met wat nog leesbaar was: {clips}. Het beschadigde bestand blijft tot {day} in de map."
+        )
+    },
+    delete_now: "Verwijder nu",
+    settings_started_over: "Ook de instellingen zijn opnieuw begonnen. Kies opnieuw de apps waaruit Copylatch nooit iets mag bewaren.",
     cannot_open_detail: "Copylatch moet stoppen. Controleer of de schijf niet vol is en open de app opnieuw.",
 };

@@ -278,6 +278,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOS n’a pas accepté cette copie",
     text_not_saved: "Le texte n’a pas été enregistré",
     history_damaged: "L’historique était endommagé",
-    history_damaged_detail: "Copylatch en a commencé un nouveau. L’ancien fichier est toujours dans son dossier.",
+    history_recovered: |clips| format!("Copylatch a tout récupéré : {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch en a commencé un nouveau avec ce qui était lisible : {clips}. Le fichier endommagé reste dans son dossier jusqu’au {day}."
+        )
+    },
+    delete_now: "Supprimer maintenant",
+    settings_started_over: "Les réglages sont eux aussi repartis de zéro. Choisissez à nouveau les apps dont Copylatch ne doit rien garder.",
     cannot_open_detail: "Copylatch doit quitter. Vérifiez que le disque n’est pas plein, puis rouvrez-la.",
 };

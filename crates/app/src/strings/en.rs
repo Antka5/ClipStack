@@ -347,9 +347,19 @@ pub const STRINGS: Strings = Strings {
     // For a moment, at the bottom of the panel or over the buttons of "Edit Text".
     copy_refused: "macOS did not accept this copy",
     text_not_saved: "The text was not saved",
-    // When Copylatch opens. The first has the button "Show Folder", the last one goes under
-    // "Copylatch cannot open its history".
+    // A window, when Copylatch opens or later. Under the first there is one of the next two:
+    // `clips` is a number of them, "3 clips", and `day` a date. The second has the buttons
+    // "Show Folder" and "Delete Now", which is about the damaged file. The last text goes
+    // under "Copylatch cannot open its history".
     history_damaged: "The history was damaged",
-    history_damaged_detail: "Copylatch started a new one. The old file is still in its folder.",
+    history_recovered: |clips| format!("Copylatch recovered all of it: {clips}."),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatch started a new one with what could be read: {clips}. The damaged file stays in its folder until {day}."
+        )
+    },
+    delete_now: "Delete Now",
+    // Under one of those two, when it is so.
+    settings_started_over: "The settings started over too. Choose again the apps that Copylatch must never save from.",
     cannot_open_detail: "Copylatch has to quit. Make sure your disk is not full, then open it again.",
 };

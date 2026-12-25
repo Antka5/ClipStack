@@ -273,6 +273,13 @@ pub const STRINGS: Strings = Strings {
     copy_refused: "macOSがこのコピーを受け付けませんでした",
     text_not_saved: "テキストを保存できませんでした",
     history_damaged: "履歴が破損していました",
-    history_damaged_detail: "Copylatchは新しい履歴を開始しました。古いファイルは元のフォルダに残っています。",
+    history_recovered: |clips| format!("Copylatchはすべてを復元しました：{clips}。"),
+    history_partly: |clips, day| {
+        format!(
+            "Copylatchは読み取れた内容で新しい履歴を開始しました：{clips}。破損したファイルは{day}まで元のフォルダに残ります。"
+        )
+    },
+    delete_now: "今すぐ削除",
+    settings_started_over: "設定も初期状態に戻りました。Copylatchが保存しないアプリをもう一度選んでください。",
     cannot_open_detail: "Copylatchを終了します。ディスクに空き領域があることを確認してから、もう一度開いてください。",
 };

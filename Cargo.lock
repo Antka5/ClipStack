@@ -66,6 +66,7 @@ dependencies = [
 name = "copylatch-core"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "rusqlite",
  "sha2",
  "unicode-normalization",

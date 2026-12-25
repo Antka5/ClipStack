@@ -3,11 +3,14 @@
 //! It holds the pairs kept next to the history, except for those about this Mac
 //! alone, and two things that macOS keeps for us: the language and opening at login.
 //! Never anything about the clips.
+//!
+//! All the pairs are also in a file next to the history, for the day it is damaged: the
+//! list of the apps that are never saved must not start over.
 
 use crate::app::{add_answers, app};
 use crate::login;
 use crate::strings::{self, Language, tr};
-use copylatch_core::Settings;
+use copylatch_core::{Settings, store::SETTINGS_COPY};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -19,6 +22,9 @@ use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSJSONReadingOptions, NSJSONSerialization, NSJSONWritingOptions, NSString, ns_string,
 };
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// Ours take about 1 KB. Someone may choose a very large file by mistake.
@@ -162,6 +168,10 @@ pub fn current() -> Pairs {
 }
 
 pub fn write(path: &Path, pairs: &Pairs) -> Result<(), String> {
+    std::fs::write(path, json(pairs)?).map_err(|e| e.to_string())
+}
+
+fn json(pairs: &Pairs) -> Result<Vec<u8>, String> {
     let (keys, values): (Vec<_>, Vec<_>) =
         pairs.iter().map(|(k, v)| (NSString::from_str(k), NSString::from_str(v))).unzip();
     let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
@@ -174,8 +184,28 @@ pub fn write(path: &Path, pairs: &Pairs) -> Result<(), String> {
     let options = NSJSONWritingOptions::PrettyPrinted | NSJSONWritingOptions::SortedKeys;
     // SAFETY: dictionaries of strings, which JSON can hold.
     let json = unsafe { NSJSONSerialization::dataWithJSONObject_options_error(&root, options) };
-    let json = json.map_err(|e| e.localizedDescription().to_string())?;
-    std::fs::write(path, json.to_vec()).map_err(|e| e.to_string())
+    json.map(|j| j.to_vec()).map_err(|e| e.localizedDescription().to_string())
+}
+
+/// Writes all the settings next to the history, in one step: the file is always whole.
+/// The history has them too, and as long as it can be read this one is not looked at.
+pub fn keep(dir: &Path, settings: &Settings) -> Result<(), String> {
+    let json = json(&settings.to_pairs().into_iter().map(|(k, v)| (k.into(), v)).collect())?;
+    let (file, new) = (dir.join(SETTINGS_COPY), dir.join(format!("{SETTINGS_COPY}.new")));
+    if std::fs::read(&file).is_ok_and(|old| old == json) {
+        return Ok(());
+    }
+    // One left by a crash may be open to others.
+    let _ = std::fs::remove_file(&new);
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(|e| e.to_string())?;
+    let written = out.write_all(&json).and_then(|()| out.sync_all()).and_then(|()| std::fs::rename(&new, &file));
+    written.inspect_err(|_| drop(std::fs::remove_file(&new))).map_err(|e| e.to_string())
+}
+
+/// Those that `keep` has written, if they are there.
+pub fn kept(dir: &Path) -> Option<Settings> {
+    let pairs = read(&dir.join(SETTINGS_COPY)).ok()?;
+    (!pairs.is_empty()).then(|| Settings::from_pairs(&pairs))
 }
 
 /// An empty error means that the file can be read, but it is something else.
