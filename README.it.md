@@ -71,7 +71,7 @@ Se invece trascini tu Copylatch nel Cestino, restano entrambe in `~/Library/Appl
 
 ## Privacy
 
-Quello che copi non esce mai dal Mac, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto lì. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
+Quello che copi non esce mai dal Mac, a meno che non sia tu a condividerlo, e anche il testo nelle immagini viene letto lì. L'unico collegamento che Copylatch fa è a GitHub, una volta al giorno, per cercare una nuova versione: non invia nulla su di te o su ciò che copi, e si può disattivare nelle impostazioni. I contenuti che i gestori di password segnano come riservati non vengono letti né salvati. Chiavi di accesso, token e numeri di carta appaiono come puntini: restano solo in memoria, mai nella cronologia, e spariscono dopo 10 minuti, a meno che tu non li conservi o li fissi. Copylatch riconosce i tipi più comuni, non tutti: una semplice password sembra una parola qualsiasi. Si può disattivare nelle impostazioni. La cronologia si trova in una cartella accessibile solo al tuo utente, ma **non è cifrata**.
 
 ## Contribuire
 

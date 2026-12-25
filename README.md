@@ -118,6 +118,7 @@ The gear in the panel opens a menu to check for updates, change the settings, qu
 
 - Your clips never leave your Mac, unless you share one yourself, and the text in images is read there too. The only connection Copylatch makes is to GitHub, once a day, to look for a new version. It sends nothing about you or your clips, and you can turn it off in the settings.
 - Content that password managers mark as confidential is never read or saved. Some password managers are also ignored by name, and you can add any app to that list.
+- Access keys, tokens and card numbers appear as dots. They stay only in memory, never in the history, and go away after 10 minutes, unless you keep or pin them. Copylatch knows the most common kinds, not every one: a simple password looks like any other word. You can turn this off in the settings.
 - The history is in `~/Library/Application Support/Copylatch`, in a folder only your user can open. It is **not encrypted**: anyone with access to your account can read it.
 - Deleted clips are overwritten in the history file, not just marked as deleted, as soon as the panel closes.
 

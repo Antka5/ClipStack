@@ -7,6 +7,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | Path | What it does |
 | --- | --- |
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
+| `crates/core/src/secrets.rs`, `hidden.rs` | Recognizes keys and card numbers, and holds them only in memory |
 | `crates/core/src/rescue.rs`, `erasing.rs` | Takes clips out of a damaged history, and off the disk |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
 | `crates/app/src/alone.rs` | Lets only one copy of the app use a history |

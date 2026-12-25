@@ -24,6 +24,9 @@ const REMOTE: &str = "com.apple.is-remote-clipboard";
 /// Set on what is there only for a moment, so that no history keeps it.
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 
+/// Set on a password. Other histories leave it alone, and so do we.
+const CONCEALED: &str = "org.nspasteboard.ConcealedType";
+
 /// Where a copy came from.
 #[derive(Clone, Debug, Default)]
 pub struct Origin {
@@ -133,8 +136,9 @@ fn wanted(reps: &[Representation], plain: bool) -> Cow<'_, [Representation]> {
     Cow::Owned(texts.into_iter().map(text).collect())
 }
 
-/// Replaces the pasteboard contents. False if macOS did not take the new ones.
-pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool {
+/// Replaces the pasteboard contents. False if macOS did not take the new ones. What is
+/// `secret` stays on this Mac, with a marker for the other histories.
+pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool, secret: bool) -> bool {
     let mut items: Vec<(u32, Retained<NSPasteboardItem>)> = Vec::new();
     for r in wanted(reps, plain).iter() {
         if items.last().is_none_or(|(n, _)| *n != r.item) {
@@ -144,7 +148,12 @@ pub fn write(board: &NSPasteboard, reps: &[Representation], plain: bool) -> bool
             item.setData_forType(&NSData::with_bytes(&r.data), &NSString::from_str(&r.uti));
         }
     }
-    board.clearContents();
+    if secret {
+        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+        items.iter().for_each(|(_, i)| _ = i.setData_forType(&NSData::new(), &NSString::from_str(CONCEALED)));
+    } else {
+        board.clearContents();
+    }
     put(board, items.into_iter().map(|(_, i)| i))
 }
 

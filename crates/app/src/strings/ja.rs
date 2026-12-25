@@ -50,6 +50,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "たった今",
     minutes_ago: |n| format!("{n}分前"),
+    minutes_left: |n| format!("残り{n}分"),
     copied_times: |n| format!("{n}回コピー"),
     image: "画像",
     formatted_text: "書式付きテキスト",
@@ -66,6 +67,12 @@ pub const STRINGS: Strings = Strings {
     unpin: "固定を解除",
     save: "保存…",
     open_page: "ページを開く",
+    text_with_key: |n| format!("キーを含むテキスト、{n}行"),
+    time_left: "残り時間",
+    minutes: |n| format!("{n}分"),
+    show: "表示",
+    hide: "隠す",
+    keep: "残す",
 
     selected: |n| format!("{n}項目を選択中"),
     and_more: |n| format!("ほか{n}項目"),
@@ -121,6 +128,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "復元しました",
     did_resume: "コピーは再び保存されます",
     undo_hint: "⌘Zで取り消せます",
+    hidden_key: "隠されたキー",
+    hidden_card: "隠されたカード番号",
+    ends_with: |end| format!("末尾は{end}"),
+    did_show: "表示しました",
+    did_hide: "隠しました",
+    did_keep: "残しました",
 
     general: "一般",
     appearance: "外観",
@@ -221,6 +234,8 @@ pub const STRINGS: Strings = Strings {
     add: "追加…",
     remove: "削除",
     confidential_note: "パスワードマネージャが機密と指定した内容は、どのアプリからでも保存されません。",
+    hide_secrets: "キーとカード番号を隠す",
+    hide_secrets_note: "点で表示され、10分後に消えます。残すか固定しない限り、履歴には保存されません。",
 
     version: "バージョン",
     code: "GitHubで見る",

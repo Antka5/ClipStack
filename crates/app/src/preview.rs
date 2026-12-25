@@ -14,8 +14,8 @@ use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSControlSize, NSFont, NSLineBreakMode,
-    NSPanel, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSPanel, NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -203,7 +203,7 @@ impl Preview {
         let mtm = target.mtm();
         let panel = main.frame();
         let (facts, actions, pixels) = match what {
-            Subject::One(clip) => (facts(clip), actions(clip), clip.size),
+            Subject::One(clip) => (facts(clip), actions(clip, target), clip.size),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
         // The last fact leaves some room of its own, and the list of several clips does not.
@@ -224,6 +224,7 @@ impl Preview {
         let large = large && grows;
 
         let content = match what {
+            Subject::One(clip) if clip.hidden.is_some() => hidden(mtm, clip, target.reveals(clip.id)),
             Subject::One(clip) => content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor()),
             Subject::Several(several) => Some(several.list(mtm)),
         };
@@ -454,6 +455,20 @@ fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Opt
     }
 }
 
+/// The dots of a key, or the key itself while the user wants to see it. VoiceOver would say
+/// it aloud, so it does not find it.
+fn hidden(mtm: MainThreadMarker, clip: &Clip, shown: bool) -> Option<(Retained<NSView>, NSSize)> {
+    let text = if shown { app().store().text(clip.id, MAX_TEXT).ok().flatten() } else { None };
+    let Some(text) = text else { return text_view(mtm, &views::own_title(clip)) };
+    let (view, size) = text_view(mtm, text.trim_end())?;
+    view.setAccessibilityHidden(true);
+    if let Some(text) = view.downcast_ref::<NSScrollView>().and_then(|s| s.documentView()) {
+        text.setAccessibilityHidden(true);
+        text.setAccessibilityElement(false);
+    }
+    Some((view, size))
+}
+
 /// A color, with its code under it.
 fn color_view(mtm: MainThreadMarker, color: [u8; 4], code: &str) -> (Retained<NSView>, NSSize) {
     let page = Flipped::new(mtm, NSRect::ZERO);
@@ -525,6 +540,10 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
         out.push((tr().from, site.to_string()));
     }
     out.push((tr().copied, views::full_date(c.last_at)));
+    if let Some(hidden) = &c.hidden {
+        out.push((tr().time_left, (tr().minutes)(views::minutes_left(hidden))));
+        return out;
+    }
     if c.copies > 1 {
         out.push((tr().first_time, views::full_date(c.first_at)));
         out.push((tr().copies, c.copies.to_string()));
@@ -538,7 +557,11 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
     out
 }
 
-fn actions(c: &Clip) -> Vec<(String, Sel)> {
+fn actions(c: &Clip, panel: &Panel) -> Vec<(String, Sel)> {
+    if c.hidden.is_some() {
+        let show = if panel.reveals(c.id) { tr().hide } else { tr().show };
+        return vec![(show.into(), sel!(showHidden:)), (tr().keep.into(), sel!(keepClip:))];
+    }
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     if app().can_edit(c) {
         out.push((tr().edit, sel!(editClip:)));

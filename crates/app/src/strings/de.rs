@@ -52,6 +52,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "jetzt",
     minutes_ago: |n| format!("vor {n} Min."),
+    minutes_left: |n| format!("noch {n} Min."),
     copied_times: |n| format!("{n}-mal kopiert"),
     image: "Bild",
     formatted_text: "Formatierter Text",
@@ -68,6 +69,18 @@ pub const STRINGS: Strings = Strings {
     unpin: "Lösen",
     save: "Sichern\u{a0}…",
     open_page: "Seite öffnen",
+    text_with_key: |n| {
+        if n == 1 {
+            "Text mit einem Schlüssel, 1 Zeile".into()
+        } else {
+            format!("Text mit einem Schlüssel, {n} Zeilen")
+        }
+    },
+    time_left: "Verbleibend",
+    minutes: |n| format!("{n} Min."),
+    show: "Einblenden",
+    hide: "Ausblenden",
+    keep: "Behalten",
 
     selected: |n| format!("{n} Elemente ausgewählt"),
     and_more: |n| format!("und {n} weitere"),
@@ -123,6 +136,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "Wiederhergestellt",
     did_resume: "Kopien werden wieder gesichert",
     undo_hint: "⌘Z zum Widerrufen",
+    hidden_key: "Verborgener Schlüssel",
+    hidden_card: "Verborgene Kartennummer",
+    ends_with: |end| format!("endet auf {end}"),
+    did_show: "Eingeblendet",
+    did_hide: "Ausgeblendet",
+    did_keep: "Behalten",
 
     general: "Allgemein",
     appearance: "Darstellung",
@@ -223,6 +242,8 @@ pub const STRINGS: Strings = Strings {
     add: "Hinzufügen\u{a0}…",
     remove: "Entfernen",
     confidential_note: "Inhalte, die Passwortmanager als vertraulich markieren, werden nie gesichert, egal aus welcher App.",
+    hide_secrets: "Schlüssel und Kartennummern verbergen",
+    hide_secrets_note: "Sie erscheinen als Punkte, verschwinden nach 10 Minuten und werden nie im Verlauf gesichert, außer du behältst oder fixierst sie.",
 
     version: "Version",
     code: "Auf GitHub ansehen",

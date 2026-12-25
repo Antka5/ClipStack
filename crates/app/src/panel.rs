@@ -551,6 +551,8 @@ pub struct Ivars {
     naming: RefCell<Option<Naming>>,
     preview: RefCell<Option<Rc<Preview>>>,
     preview_left: Cell<bool>,
+    /// The hidden clip whose text the preview shows, until another one is selected.
+    revealed: Cell<Option<i64>>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
     pointed: Cell<Option<i64>>,
     /// Where the mouse was when it stopped counting, for example at the last key. None
@@ -714,6 +716,7 @@ define_class!(
 
         #[unsafe(method(tableViewSelectionDidChange:))]
         fn selection_changed(&self, _: &NSNotification) {
+            self.hide_again();
             // With clips chosen one by one `set_chosen` does it, also when the rows stay the same.
             if self.ivars().chosen.borrow().is_empty() {
                 self.show_keys();
@@ -873,6 +876,20 @@ define_class!(
 
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, _: Option<&AnyObject>) { self.pin() }
+
+        /// Shows a hidden clip in the preview, or hides it again.
+        #[unsafe(method(showHidden:))]
+        fn show_hidden(&self, _: Option<&AnyObject>) {
+            self.act(|id| {
+                let shows = !self.reveals(id);
+                self.ivars().revealed.set(shows.then_some(id));
+                self.update_preview();
+                voice::say(|| if shows { tr().did_show } else { tr().did_hide }.into());
+            });
+        }
+
+        #[unsafe(method(keepClip:))]
+        fn keep_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().keep_hidden(id)) }
 
         #[unsafe(method(editClip:))]
         fn edit_clip(&self, _: Option<&AnyObject>) { self.act(|id| app().edit(id)) }
@@ -1062,6 +1079,7 @@ impl Panel {
             naming: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
+            revealed: Cell::new(None),
             pointed: Cell::new(None),
             resting: Cell::default(),
             trail: Cell::default(),
@@ -2686,7 +2704,8 @@ impl Panel {
     fn start_naming(&self, id: i64) {
         let v = self.ivars();
         let clip = app().store().clip(id).ok().flatten();
-        let Some((clip, row)) = clip.zip(self.row_of(id)) else { return };
+        // A name is written on the disk, and a hidden clip is not to leave anything there.
+        let Some((clip, row)) = clip.filter(|c| c.hidden.is_none()).zip(self.row_of(id)) else { return };
         self.ignore_mouse();
         v.table.scrollRowToVisible(row);
         let line = v.table.rowViewAtRow_makeIfNecessary(row, true);
@@ -3214,6 +3233,12 @@ impl Panel {
                 add(tr().copy_plain, "doc.plaintext", sel!(copyPlain:));
             }
         }
+        if clip.hidden.is_some() {
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+            let (show, symbol) = if self.reveals(id) { (tr().hide, "eye.slash") } else { (tr().show, "eye") };
+            add(show, symbol, sel!(showHidden:));
+            add(tr().keep, "tray.and.arrow.down", sel!(keepClip:));
+        }
         if app().can_edit(&clip) {
             add(tr().edit, "square.and.pencil", sel!(editClip:));
         }
@@ -3222,7 +3247,9 @@ impl Panel {
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
         self.add_pin(menu, clip.pinned);
-        add(tr().rename, "pencil", sel!(renameClip:));
+        if clip.hidden.is_none() {
+            add(tr().rename, "pencil", sel!(renameClip:));
+        }
         if clip.kind == Kind::Image {
             add(tr().save_image, "square.and.arrow.down", sel!(saveClip:));
         }
@@ -3377,8 +3404,20 @@ impl Panel {
         p.close();
     }
 
+    /// Whether the preview shows this clip, which is a hidden one.
+    pub fn reveals(&self, id: i64) -> bool {
+        self.ivars().revealed.get() == Some(id)
+    }
+
+    fn hide_again(&self) {
+        if self.selected().is_none_or(|id| !self.reveals(id)) {
+            self.ivars().revealed.set(None);
+        }
+    }
+
     pub fn update_preview(&self) {
         let v = self.ivars();
+        self.hide_again();
         let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();

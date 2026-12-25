@@ -71,6 +71,7 @@ pub struct Strings {
 
     pub now: &'static str,
     pub minutes_ago: fn(i64) -> String,
+    pub minutes_left: fn(i64) -> String,
     pub copied_times: fn(u32) -> String,
     pub image: &'static str,
     pub formatted_text: &'static str,
@@ -87,6 +88,12 @@ pub struct Strings {
     pub unpin: &'static str,
     pub save: &'static str,
     pub open_page: &'static str,
+    pub text_with_key: fn(u32) -> String,
+    pub time_left: &'static str,
+    pub minutes: fn(i64) -> String,
+    pub show: &'static str,
+    pub hide: &'static str,
+    pub keep: &'static str,
 
     pub selected: fn(u64) -> String,
     pub and_more: fn(u64) -> String,
@@ -142,6 +149,12 @@ pub struct Strings {
     pub did_restore: &'static str,
     pub did_resume: &'static str,
     pub undo_hint: &'static str,
+    pub hidden_key: &'static str,
+    pub hidden_card: &'static str,
+    pub ends_with: fn(&str) -> String,
+    pub did_show: &'static str,
+    pub did_hide: &'static str,
+    pub did_keep: &'static str,
 
     pub general: &'static str,
     pub appearance: &'static str,
@@ -224,6 +237,8 @@ pub struct Strings {
     pub add: &'static str,
     pub remove: &'static str,
     pub confidential_note: &'static str,
+    pub hide_secrets: &'static str,
+    pub hide_secrets_note: &'static str,
 
     pub version: &'static str,
     pub code: &'static str,

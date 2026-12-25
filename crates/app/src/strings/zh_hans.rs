@@ -50,6 +50,7 @@ pub const STRINGS: Strings = Strings {
 
     now: "刚刚",
     minutes_ago: |n| format!("{n} 分钟前"),
+    minutes_left: |n| format!("还剩 {n} 分钟"),
     copied_times: |n| format!("拷贝了 {n} 次"),
     image: "图片",
     formatted_text: "带格式的文本",
@@ -66,6 +67,12 @@ pub const STRINGS: Strings = Strings {
     unpin: "取消置顶",
     save: "存储…",
     open_page: "打开网页",
+    text_with_key: |n| format!("包含密钥的文本，{n} 行"),
+    time_left: "剩余时间",
+    minutes: |n| format!("{n} 分钟"),
+    show: "显示",
+    hide: "隐藏",
+    keep: "保留",
 
     selected: |n| format!("已选择 {n} 个项目"),
     and_more: |n| format!("以及另外 {n} 个"),
@@ -121,6 +128,12 @@ pub const STRINGS: Strings = Strings {
     did_restore: "已恢复",
     did_resume: "已恢复存储拷贝的内容",
     undo_hint: "按 ⌘Z 撤销",
+    hidden_key: "已隐藏的密钥",
+    hidden_card: "已隐藏的卡号",
+    ends_with: |end| format!("结尾为 {end}"),
+    did_show: "已显示",
+    did_hide: "已隐藏",
+    did_keep: "已保留",
 
     general: "通用",
     appearance: "外观",
@@ -221,6 +234,8 @@ pub const STRINGS: Strings = Strings {
     add: "添加…",
     remove: "移除",
     confidential_note: "无论来自哪个 App，密码管理器标记为机密的内容都不会被存储。",
+    hide_secrets: "隐藏密钥和卡号",
+    hide_secrets_note: "它们显示为圆点，10 分钟后消失，并且不会存储到历史记录中，除非你保留或置顶。",
 
     version: "版本",
     code: "在 GitHub 上查看",
