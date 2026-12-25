@@ -59,7 +59,8 @@ use objc2_app_kit::{
 use objc2_app_kit::{
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSApplicationActivationOptions,
     NSControlStateValueOn, NSEventTrackingRunLoopMode, NSMenuDidBeginTrackingNotification, NSPopUpButton,
-    NSProgressIndicator, NSRunningApplication,
+    NSProgressIndicator, NSRunningApplication, NSSystemColorsDidChangeNotification,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSObject, NSObjectProtocol, NSPoint,
@@ -205,6 +206,7 @@ pub fn run(mtm: MainThreadMarker) {
         buttons(mtm);
         looks(mtm, &board);
         contrasts(mtm, &board);
+        recoloring(mtm, &board);
         aligning(mtm, &board);
         moving(mtm, &dir);
         colors(mtm, &board);
@@ -4802,6 +4804,96 @@ fn behind(view: &NSView, over: [i32; 3]) -> Option<[i32; 3]> {
     blend(&*NSColor::colorWithCGColor(color?)?, over)
 }
 
+/// What a button is filled with, and what is drawn on it.
+fn colors_of(mtm: MainThreadMarker, b: &NSButton, glass: [i32; 3]) -> (Option<[i32; 3]>, Option<[i32; 3]>) {
+    let back = behind(b, glass);
+    (back, b.contentTintColor().and_then(|c| as_drawn(mtm, || blend(&c, back.unwrap_or(glass)))))
+}
+
+/// The panel is open while the Mac goes from light to dark, or its settings change.
+fn recoloring(mtm: MainThreadMarker, board: &NSPasteboard) {
+    app().store().clear().expect("cleared");
+    ["uno", "due"].iter().for_each(|s| copy(mtm, board, "Notes", &[&[(uti::TEXT, s.as_bytes())]]));
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    let ns = NSApplication::sharedApplication(mtm);
+    let turn_to = |look: &str| {
+        ns.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(look)).as_deref());
+        spin(mtm, 0.1);
+    };
+    let real = (accent(ACCENTS[5].1), increase_contrast(true));
+    let (light, dark) = ([0xEA; 3], [0x2C; 3]);
+    turn_to("NSAppearanceNameAqua");
+    app().open_panel(false);
+    app().with_panel(|p| p.select_first());
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let page = window.contentView().expect("contents");
+    wait(mtm, &|| clips(&page).len() == 2);
+    let caret = window.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).map(|t| t.insertionPointColor());
+    let caret = caret.and_then(|c| as_drawn(mtm, || parts(&c)));
+    check!("the caret is gold too, with the yellow of the Mac", alike(caret, selection(mtm, Tint::Mac)));
+
+    let filters = filters(&page);
+    let stand_out = |(back, text): (Option<_>, Option<_>), glass| {
+        let enough = |a: Option<_>, b: Option<_>, least| a.zip(b).is_some_and(|(a, b)| contrast(a, b) >= least);
+        enough(back, Some(glass), 3.0) && enough(text, back, 4.5)
+    };
+    let edge_of = |glass| edge(&filters[0], glass).is_some_and(|e| contrast(e, glass) > 7.0);
+    let reads =
+        |i: usize, glass| stand_out(colors_of(mtm, &filters[i], glass), glass) && edge_width(&filters[i]) == 1.0;
+    check!("the filter that hides nothing can be read in light", reads(0, light) && edge_of(light));
+    turn_to("NSAppearanceNameDarkAqua");
+    check!("and once the panel is dark", reads(0, dark) && edge_of(dark));
+    turn_to("NSAppearanceNameAqua");
+    check!("and light again", reads(0, light) && edge_of(light));
+    app().with_panel(|p| p.set_filter(1));
+    app().with_panel(|p| p.select_first());
+    turn_to("NSAppearanceNameDarkAqua");
+    let row =
+        || clips(&page).iter().find(|c| c.backgroundStyle() == NSBackgroundStyle::Emphasized).and_then(|c| painted(c));
+    let yellow = selection(mtm, Tint::Mac);
+    check!("another filter changes with the selected clip", {
+        reads(1, dark) && wait(mtm, &|| alike(row(), yellow)) && alike(painted(&filters[1]), yellow)
+    });
+
+    accent(ACCENTS[3].1);
+    // SAFETY: the constants are AppKit's own, and nothing goes with the notification.
+    unsafe {
+        NSNotificationCenter::defaultCenter().postNotificationName_object(NSSystemColorsDidChangeNotification, None)
+    };
+    let red = selection(mtm, Tint::Mac);
+    check!("a new accent color shows at once", {
+        !alike(red, yellow) && wait(mtm, &|| alike(row(), red)) && alike(painted(&filters[1]), red) && reads(1, dark)
+    });
+
+    let small = || {
+        let clip = clips(&page).into_iter().find(|c| c.backgroundStyle() != NSBackgroundStyle::Emphasized);
+        let text = clip.and_then(|c| find::<NSTextField>(&c)[1].textColor());
+        text.and_then(|c| as_drawn(mtm, || blend(&c, dark))).map_or(0.0, |c| contrast(c, dark))
+    };
+    let rest = |i: usize| app().with_panel(|p| look(&p.footer_buttons()[i]).1);
+    let strong = (small(), edge_width(&filters[1]), rest(0));
+    increase_contrast(false);
+    // SAFETY: as above.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .postNotificationName_object(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None);
+    }
+    spin(mtm, 0.1);
+    let usual = (small(), edge_width(&filters[1]), rest(0));
+    check!("and so does the end of Increase Contrast", {
+        strong.0 > 7.0
+            && usual.0 < 7.0
+            && (strong.1, usual.1) == (1.0, 0.0)
+            && (strong.2, usual.2) == (Some(100), Some(85))
+    });
+    app().close_panel();
+    answer_accent(real.0);
+    answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
+    ns.setAppearance(None);
+    app().apply(Settings::default());
+}
+
 /// How wide the edge of a view is.
 fn edge_width(view: &NSView) -> f64 {
     view.displayIfNeeded();
@@ -4857,12 +4949,24 @@ fn contrasts(mtm: MainThreadMarker, board: &NSPasteboard) {
         for l in titles.chain(others.iter().flat_map(|c| find::<NSTextField>(c).split_off(1))) {
             need("a small text", write(&l, glass), Some(glass), if more { 7.0 } else { 4.5 });
         }
+        let looks_on = |b: &NSButton| colors_of(mtm, b, glass);
+        // The button of a pause that goes on, and one next to it.
+        pause(true);
+        let buttons = app().with_panel(|p| p.footer_buttons()).expect("the panel is open");
+        for (b, what) in [(&buttons[1], "the pause"), (&buttons[0], "the gear")] {
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} at rest"), icon, back, 3.0);
+            point(b, true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} under the mouse"), icon, back, 3.0);
+            b.highlight(true);
+            let (back, icon) = looks_on(b);
+            need(&format!("{what} pressed"), icon, back, 3.0);
+            b.highlight(false);
+            point(b, false);
+        }
+        pause(false);
         let filters = filters(&page);
-        let looks_on = |b: &NSButton| {
-            let back = behind(b, glass);
-            let text = b.contentTintColor().and_then(|c| as_drawn(mtm, || blend(&c, back.unwrap_or(glass))));
-            (back, text)
-        };
         let (back, text) = looks_on(&filters[0]);
         need("the filter that hides nothing", back, Some(glass), if more { 3.0 } else { 1.5 });
         need("its name", text, back, 4.5);

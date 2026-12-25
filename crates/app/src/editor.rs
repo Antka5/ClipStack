@@ -6,7 +6,6 @@ use crate::panel::fit;
 use crate::strings::tr;
 use crate::system;
 use crate::views::{self, Sizes, rect};
-use copylatch_core::Tint;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -230,10 +229,7 @@ impl Editor {
             t.setTextColor(Some(&NSColor::labelColor()));
             t.setString(&v.before);
             t.setAccessibilityLabel(Some(&NSString::from_str(tr().edit_text)));
-            let tint = app().look().tint;
-            if tint != Tint::Mac {
-                t.setInsertionPointColor(Some(&views::color(tint)));
-            }
+            t.setInsertionPointColor(Some(&views::color(app().look().tint)));
             // At the end of a text that is all on show, to go on from there.
             let caret = if needed > height { 0 } else { v.before.length() };
             t.setSelectedRange(NSRange::new(caret, 0));

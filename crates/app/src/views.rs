@@ -12,13 +12,13 @@ use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly
 use objc2_app_kit::{NSAccessibility, NSAccessibilityCustomAction, NSControl};
 use objc2_app_kit::{
     NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBitmapImageRep, NSButton,
-    NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSEvent,
-    NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle,
-    NSLineJoinStyle, NSMenu, NSMenuItem, NSSearchField, NSSearchFieldCell, NSTableCellView, NSTableRowView,
-    NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage, NSTextView, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSApplication, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezelStyle, NSBezierPath, NSBitmapImageRep,
+    NSButton, NSButtonCell, NSButtonType, NSCellImagePosition, NSColor, NSColorSpace, NSControlStateValueOff,
+    NSControlStateValueOn, NSDeviceRGBColorSpace, NSEvent, NSFocusRingType, NSFont, NSFontWeightMedium,
+    NSFontWeightRegular, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration,
+    NSImageView, NSLayoutManager, NSLineBreakMode, NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSSearchField,
+    NSSearchFieldCell, NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField,
+    NSTextStorage, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect, NSInteger, NSLocale, NSNotFound,
@@ -363,11 +363,11 @@ fn outline(view: &NSView, color: Option<&NSColor>, width: f64) {
 pub fn fill_selected(view: &NSView, color: Option<&NSColor>, radius: f64) {
     let paint = StackBlock::new(|| {
         fill(view, color, radius);
-        let edge = color.filter(|_| more_contrast()).map(|_| NSColor::labelColor());
+        let edge = color.filter(|_| more_contrast()).map(|_| ink(0.85, 0.85));
         outline(view, edge.as_deref(), 1.0);
     });
-    // As drawings do. On light glass the same color would be darker.
-    NSApplication::sharedApplication(view.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
+    // Of the view, which knows first: right after a change the app still has the old one.
+    view.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
 }
 
 /// A sample of a color, for the menus.
@@ -499,7 +499,7 @@ pub fn title_text() -> Retained<NSColor> {
 
 /// The filter that hides nothing, when it is on, and its name. It is on nearly always, so
 /// it leaves the color to the selected clip.
-pub fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
+fn neutral() -> (Retained<NSColor>, Retained<NSColor>) {
     let over = |dark| if dark { NSColor::blackColor() } else { NSColor::whiteColor() };
     if more_contrast() { (ink(0.55, 0.55), dynamic(over)) } else { (ink(0.30, 0.35), ink(0.85, 1.0)) }
 }
@@ -696,6 +696,8 @@ pub struct IconIvars {
     hovered: Cell<bool>,
     /// What it stands for is on, like the pause.
     active: Cell<bool>,
+    /// Next to a text one writes.
+    quiet: Cell<bool>,
 }
 
 define_class!(
@@ -753,7 +755,8 @@ impl IconButton {
         // SAFETY: AppKit font weight constant.
         let weight = unsafe { NSFontWeightMedium };
         self.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, weight)));
-        self.setContentTintColor(Some(&soft_text()));
+        self.ivars().quiet.set(true);
+        self.restyle(0.0);
     }
 
     /// An open menu keeps the mouse for itself, so nobody tells that it has left.
@@ -764,19 +767,22 @@ impl IconButton {
 
     pub fn set_active(&self, on: bool) {
         self.ivars().active.set(on);
-        // On glass, white has to be stronger than black to stand out as much.
-        let color = if on { self::color(app().look().tint) } else { ink(0.9, 1.0) };
-        self.setContentTintColor(Some(&color));
         self.restyle(0.0);
+    }
+
+    /// After a change of the colors, or of how strong they have to be.
+    pub fn recolor(&self) {
+        self.restyle(0.0)
     }
 
     /// The background is the color of the layer, as in the list. The icon keeps
     /// its color: it is the whole button that is less opaque at rest, so both fade
-    /// together.
+    /// together. One that is on has a color of its own, which gray would hide: there it
+    /// swaps colors with the background, and at once, or halfway they would be alike.
     fn restyle(&self, seconds: f64) {
         let v = self.ivars();
         let (pressed, hovered) = (self.isHighlighted() && !self.isHidden(), v.hovered.get());
-        let more = more_contrast();
+        let (more, active, tint) = (more_contrast(), v.active.get(), app().look().tint);
         let (lit, down) = if more { (0.2, 0.35) } else { (0.1, 0.2) };
         let back = if pressed {
             down
@@ -785,9 +791,17 @@ impl IconButton {
         } else {
             0.0
         };
-        let opacity = if pressed || hovered || more || v.active.get() { 1.0 } else { 0.85 };
+        let (back, icon) = match (active, pressed || hovered) {
+            (true, true) => (color(tint), color_over(tint)),
+            (true, false) => (ink(0.0, 0.0), color(tint)),
+            (false, _) if v.quiet.get() => (ink(back, back), soft_text()),
+            // On glass, white has to be stronger than black to stand out as much.
+            (false, _) => (ink(back, back), ink(0.9, 1.0)),
+        };
+        self.setContentTintColor(Some(&icon));
+        let opacity = if pressed || hovered || more || active { 1.0 } else { 0.85 };
         let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let seconds = if still { 0.0 } else { seconds };
+        let seconds = if still || active { 0.0 } else { seconds };
         if let Some(layer) = self.layer().filter(|_| seconds == 0.0) {
             // SAFETY: stops the fades under way, or they would go on over the new look.
             let _: () = unsafe { msg_send![&*layer, removeAllAnimations] };
@@ -796,7 +810,7 @@ impl IconButton {
         let context = NSAnimationContext::currentContext();
         context.setDuration(seconds);
         context.setAllowsImplicitAnimation(seconds > 0.0);
-        let paint = StackBlock::new(|| fill(self, Some(&ink(back, back)), 7.0));
+        let paint = StackBlock::new(|| fill(self, Some(&back), 7.0));
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         self.setAlphaValue(opacity);
         NSAnimationContext::endGrouping();
@@ -811,7 +825,11 @@ pub fn icon_button(
     target: &AnyObject,
     action: Sel,
 ) -> Retained<IconButton> {
-    let this = IconButton::alloc(mtm).set_ivars(IconIvars { hovered: Cell::new(false), active: Cell::new(false) });
+    let this = IconButton::alloc(mtm).set_ivars(IconIvars {
+        hovered: Cell::new(false),
+        active: Cell::new(false),
+        quiet: Cell::new(false),
+    });
     // SAFETY: NSView's designated initializer.
     let b: Retained<IconButton> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 26.0, 26.0)] };
     b.setButtonType(NSButtonType::MomentaryPushIn);
@@ -830,6 +848,68 @@ pub fn icon_button(
     track(&b, &b);
     b.set_active(false);
     b
+}
+
+// MARK: Filters
+
+pub struct FilterIvars {
+    /// It hides nothing.
+    all: bool,
+    on: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSButton may be subclassed and FilterButton has no Drop.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CopylatchFilterButton"]
+    #[ivars = FilterIvars]
+    /// One of the filters. AppKit draws those that are off. The one that is on would come
+    /// out two points taller than them, and only with the accent color of the Mac.
+    pub struct FilterButton;
+
+    unsafe impl NSObjectProtocol for FilterButton {}
+
+    impl FilterButton {
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.recolor();
+        }
+    }
+);
+
+impl FilterButton {
+    pub fn new(mtm: MainThreadMarker, name: &str, all: bool, target: &AnyObject, action: Sel) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(FilterIvars { all, on: Cell::new(false) });
+        // SAFETY: NSView's designated initializer.
+        let b: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        b.setTitle(&NSString::from_str(name));
+        // SAFETY: callers pass an action their target implements.
+        unsafe {
+            b.setTarget(Some(target));
+            b.setAction(Some(action));
+        }
+        b.setButtonType(NSButtonType::PushOnPushOff);
+        b.setBezelStyle(NSBezelStyle::AccessoryBar);
+        b
+    }
+
+    pub fn turn(&self, on: bool) {
+        self.ivars().on.set(on);
+        self.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.recolor();
+    }
+
+    /// It has the color of the selected clip, unless it hides nothing.
+    pub fn recolor(&self) {
+        let (tint, on) = (app().look().tint, self.ivars().on.get());
+        let (back, name) = if self.ivars().all { neutral() } else { (color(tint), color_over(tint)) };
+        fill_selected(self, on.then_some(&*back), 6.0);
+        self.setBordered(!on);
+        self.setContentTintColor(on.then_some(&*name));
+    }
 }
 
 // MARK: Search field
@@ -1081,15 +1161,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
             let v = self.ivars();
             v.tile.select(style == NSBackgroundStyle::Emphasized);
-            if style == NSBackgroundStyle::Emphasized {
-                let on = color_over(app().look().tint);
-                v.title.setTextColor(Some(&on));
-                v.subtitle.setTextColor(Some(&on));
-            } else {
-                v.title.setTextColor(Some(&title_text()));
-                v.subtitle.setTextColor(Some(&small_text()));
-            }
-            self.color_key();
+            self.recolor();
         }
 
         /// The selection is the color of a layer. Drawing it would take a bitmap as
@@ -1106,8 +1178,11 @@ define_class!(
                     let badge = &self.ivars().badge;
                     fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
                 }
-                let mark = color_behind(tint, selected);
-                self.ivars().marks.subviews().iter().for_each(|m| fill(&m, Some(&mark), 3.0));
+                let marks = self.ivars().marks.subviews();
+                if !marks.is_empty() {
+                    let mark = color_behind(tint, selected);
+                    marks.iter().for_each(|m| fill(&m, Some(&mark), 3.0));
+                }
             });
             NSApplication::sharedApplication(self.mtm()).effectiveAppearance().performAsCurrentDrawingAppearance(&paint);
         }
@@ -1181,6 +1256,21 @@ impl ClipCell {
             this.addSubview(part);
         }
         this
+    }
+
+    /// After a change of the colors, or of how strong they have to be.
+    pub fn recolor(&self) {
+        let v = self.ivars();
+        if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
+            let on = color_over(app().look().tint);
+            v.title.setTextColor(Some(&on));
+            v.subtitle.setTextColor(Some(&on));
+        } else {
+            v.title.setTextColor(Some(&title_text()));
+            v.subtitle.setTextColor(Some(&small_text()));
+        }
+        self.color_key();
+        v.tile.setNeedsDisplay(true);
     }
 
     /// A color takes the place of whatever comes with its code.
