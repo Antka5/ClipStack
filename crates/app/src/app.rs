@@ -325,14 +325,15 @@ define_class!(
             let count = self.ivars().pasting.take().unwrap_or(1);
             // Where it is not known who is in front, nobody can say that it is the same one.
             let same = self.in_front().is_some_and(|front| self.ivars().chosen_in.get() == Some(front));
-            // Only now it is known which of the two it is.
-            self.say_used(same, count);
             if same {
                 self.press_in_front();
-            } else if self.ivars().settings.borrow().sound {
+            } else {
                 // What was chosen is not for the app that came in front. It is on the
                 // pasteboard, so this is heard as the copy it is.
-                self.play_sound();
+                self.say_used(false, count);
+                if self.ivars().settings.borrow().sound {
+                    self.play_sound();
+                }
             }
             if self.ivars().leaving.get().is_some() && self.changed_texts().is_empty() {
                 self.leave();
@@ -1158,11 +1159,9 @@ impl App {
     fn finish_choice(&self, ids: &[i64], paste: bool) {
         self.look_at_permission();
         let pasted = paste && self.pastes();
-        // Before the panel closes, or there would be no window to say it from. A paste is
-        // said once it is done.
-        if !pasted {
-            self.say_used(false, ids.len());
-        }
+        // Before the panel closes, or there would be no window to say it from. It is rare
+        // that a paste is then given up, and `press_paste` says so.
+        self.say_used(pasted, ids.len());
         self.close_panel();
         // Once for several clips.
         if let Some(id) = ids.first() {
@@ -1327,9 +1326,7 @@ impl App {
         }
         self.look_at_permission();
         let pasted = self.pastes();
-        if !pasted {
-            self.say_used(false, 1);
-        }
+        self.say_used(pasted, 1);
         if !self.paused() {
             self.keep(&capture, kind, None, system::now(), v.seen.get(), pasted);
         }

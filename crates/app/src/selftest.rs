@@ -84,6 +84,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 /// Memory promised in the README. Tests fail above these.
 const MAX_IDLE_MB: f64 = 30.0;
 const MAX_USED_MB: f64 = 40.0;
+/// What the window to change a text may leave behind, closed for the fifteenth time.
+const MAX_LEFT_MB: f64 = 3.0;
 const MAX_GROWTH_MB: f64 = 0.5;
 /// In 20 openings: 10 KB for each one. People open the panel all day.
 const MAX_OPENING_GROWTH_MB: f64 = 0.2;
@@ -2974,11 +2976,11 @@ fn aiming(mtm: MainThreadMarker, board: &NSPasteboard) {
         app().use_clips(&ids[..2], false, true);
         let before = crate::voice::heard::take();
         pressed(then);
-        (before.len(), crate::voice::heard::take())
+        (before, crate::voice::heard::take())
     };
-    let words = |done: &str| (0, vec![format!("{done}, {}", (tr().found)(2))]);
-    check!("pasting is said once, when it is done", said(3) == words(tr().did_paste));
-    check!("and so is copying, if nothing was pasted", said(2) == words(tr().did_copy));
+    let words = |done: &str| vec![format!("{done}, {}", (tr().found)(2))];
+    check!("pasting is said once, while there is a window to say it from", said(3) == (words(tr().did_paste), vec![]));
+    check!("and corrected if nothing was pasted", said(2) == (words(tr().did_paste), words(tr().did_copy)));
     crate::voice::heard::listen(false);
 
     let edit = || {
@@ -10457,7 +10459,8 @@ fn editors(mtm: MainThreadMarker) {
     // What it takes while it is open is not checked: macOS may turn to the GPU for a long
     // text, until the window closes.
     println!("     changing a text: {open:.1} MB, closed {after:.1} MB, before {before:.1} MB");
-    check!(format!("under {MAX_USED_MB} MB after changing fifteen texts"), after < MAX_USED_MB);
+    // Compared with what was in use before, which the large pictures have already raised.
+    check!(format!("changing fifteen texts leaves less than {MAX_LEFT_MB} MB"), after - before < MAX_LEFT_MB);
     check!(format!("no growth over {MAX_GROWTH_MB} MB in 10 texts ({growth:.2} MB)"), growth < MAX_GROWTH_MB);
     measure_names(mtm);
 }
