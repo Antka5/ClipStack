@@ -16,4 +16,4 @@ Numbers link to similar requests made to Maccy, which are a good hint of what pe
 - Command line and MCP access ([#1068](https://github.com/p0deje/Maccy/issues/1068)). Other programs could then read what you copied.
 - Hiding the panel during screen sharing ([#1126](https://github.com/p0deje/Maccy/issues/1126)). There is no method that works in every case, and one that works only sometimes would be trusted.
 - Removing tracking parameters from links ([#1332](https://github.com/p0deje/Maccy/issues/1332)). What you paste would no longer be what you copied.
-- Encrypted history. Without a paid Apple Developer account the key could not be kept safe from other programs, and it would only seem protected.
+- Encrypted history. Without a paid Apple Developer account, macOS would ask for the password of the Mac after every update, and saying no would lose the history.
