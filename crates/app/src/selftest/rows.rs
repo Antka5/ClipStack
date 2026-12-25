@@ -1,9 +1,9 @@
 //! The rows of the list: their order, groups, folding and how they move.
 
 use super::helpers::{
-    Item, answer_setting, border, by_hand, clips, copy, delete_all, down_row, fading, find, hold, increase_contrast,
-    keyboard, list, painting, press, preview, pull_row, reduce_motion, says, shoot, spin, titles, unpin_all, wait,
-    write,
+    Item, answer_setting, by_hand, clips, copy, delete_all, down_row, edge_width, fading, find, hold,
+    increase_contrast, keyboard, list, painting, press, preview, pull_row, reduce_motion, says, shoot, spin, titles,
+    unpin_all, wait, write,
 };
 use super::{FAILED, MOTION};
 use crate::app::app;
@@ -374,7 +374,7 @@ pub(super) fn grouping(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) 
     let beyond = |row: isize| {
         let cell = list().viewAtColumn_row_makeIfNecessary(0, row, false)?;
         let (all, edge) = (cell.bounds(), cell.subviews().firstObject()?);
-        let shown = !edge.isHidden() && border(&edge) == 1.0 && cell.clipsToBounds();
+        let shown = !edge.isHidden() && edge_width(&edge) == 1.0 && cell.clipsToBounds();
         shown.then(|| (edge.frame().max().y - all.max().y, all.origin.y - edge.frame().origin.y))
     };
     let around = [1, 2, 3, 4].map(beyond);

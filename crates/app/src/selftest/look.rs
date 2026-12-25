@@ -2,8 +2,9 @@
 
 use super::FAILED;
 use super::helpers::{
-    answer_setting, blend, clips, contrast, copy, edge, every_kind, fading, filters, find, hold, increase_contrast,
-    inside, marks, painted, painting, parts, pause, point, press, preview, reduce_motion, says, spin, wait,
+    answer_setting, blend, clips, contrast, copy, edge, edge_width, every_kind, fading, filters, find, hold,
+    increase_contrast, inside, marks, painted, painting, parts, pause, point, press, preview, reduce_motion, says,
+    spin, wait,
 };
 use crate::app::app;
 use crate::strings::Language;
@@ -291,13 +292,6 @@ pub(super) fn recoloring(mtm: MainThreadMarker, board: &NSPasteboard) {
     answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
     ns.setAppearance(None);
     app().apply(Settings::default());
-}
-
-/// How wide the edge of a view is.
-fn edge_width(view: &NSView) -> f64 {
-    view.displayIfNeeded();
-    // SAFETY: a property of CALayer, with its type.
-    view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
 }
 
 /// The filters, and what is written small or on a color, can be read with every accent

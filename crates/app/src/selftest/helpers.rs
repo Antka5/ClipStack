@@ -936,7 +936,9 @@ pub(super) fn fading(b: &NSView) -> bool {
     fades.is_some_and(|f| !f.is_empty())
 }
 
-pub(super) fn border(view: &NSView) -> f64 {
+/// How wide the edge of a view is.
+pub(super) fn edge_width(view: &NSView) -> f64 {
+    view.displayIfNeeded();
     // SAFETY: a property of CALayer, with its type.
     view.layer().map_or(0.0, |l| unsafe { msg_send![&*l, borderWidth] })
 }

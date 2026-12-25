@@ -23,7 +23,6 @@ use crate::maccy;
 use clips::{choosing, deleting, selecting, undoing};
 use copies::{behaviour, hiding, odd_copies, pausing, skipping, slow_apps};
 use editing::{dates, editing, in_the_search, leaving, naming, writing};
-use helpers::shoot;
 use helpers::{GIVER, Hand, by_hand, give};
 pub use helpers::{copy, drawing, press, spin, wait};
 use history::{being_alone, clearing, failing, importing, old_name, recovering};

@@ -1,7 +1,8 @@
 //! First launch, notices, menus and the settings.
 
 use super::helpers::{
-    border, clips, copy, delete_all, drawing, find, items, keyboard, painting, pause, press, press_in, says, spin, wait,
+    clips, copy, delete_all, drawing, edge_width, find, items, keyboard, painting, pause, press, press_in, says, spin,
+    wait,
 };
 use super::{FAILED, SUMS};
 use crate::app::app;
@@ -639,18 +640,18 @@ pub(super) fn settings_pages(mtm: MainThreadMarker) {
     let button = find::<NSButton>(&page()).into_iter().find(|b| b.title().to_string() == keys).expect("the shortcut");
     let wide = button.frame().size.width;
     let shows = |s: &str| button.title().to_string() == s;
-    check!("the shortcut looks like a field", border(&button) == 1.0);
+    check!("the shortcut looks like a field", edge_width(&button) == 1.0);
     // SAFETY: a click with no sender is allowed.
     unsafe { button.performClick(None) };
-    check!("which shows that it is waiting", border(&button) == 2.0 && heard::take() == [tr().press_keys]);
+    check!("which shows that it is waiting", edge_width(&button) == 2.0 && heard::take() == [tr().press_keys]);
     for (what, flags) in [("a letter", NSEventModifierFlags::empty()), ("⇧ alone", NSEventModifierFlags::Shift)] {
         press_in(mtm, window.clone(), 3, "f", flags);
         let told = shows(tr().needs_modifier) && heard::take() == [tr().needs_modifier];
         check!(format!("{what} is refused, and it says why"), told);
-        check!("while it still waits", border(&button) == 2.0 && button.frame().size.width == wide);
+        check!("while it still waits", edge_width(&button) == 2.0 && button.frame().size.width == wide);
     }
     press_in(mtm, window.clone(), 53, "\u{1b}", NSEventModifierFlags::empty());
-    check!("Escape leaves the shortcut as it was", shows(&keys) && border(&button) == 1.0);
+    check!("Escape leaves the shortcut as it was", shows(&keys) && edge_width(&button) == 1.0);
     heard::listen(false);
 
     prefs.select_tab(3);

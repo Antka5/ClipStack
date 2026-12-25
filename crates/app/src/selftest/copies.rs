@@ -1190,7 +1190,7 @@ pub(super) fn hiding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, sh
                 let page = app().prefs().expect("the settings");
                 page.select_tab(3);
                 spin(mtm, 0.4);
-                crate::selftest::shoot(&[page.window()], &dir.join(format!("hidden-settings-{}-{name}.png", l.code())));
+                super::helpers::shoot(&[page.window()], &dir.join(format!("hidden-settings-{}-{name}.png", l.code())));
                 page.window().close();
             }
         }
