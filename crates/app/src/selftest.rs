@@ -212,6 +212,15 @@ pub fn fails_to_look(what: &str, nth: isize) -> bool {
     UNSEEN.lock().is_ok_and(|u| *u == Some((what, nth)))
 }
 
+/// The copy with this change count is not ready until the test says so.
+static HELD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn hold_back(count: isize) {
+    while HELD.load(Relaxed) == count {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 pub fn storing() {
     if let Some(happens) = STORING.take() {
         happens();
@@ -1015,6 +1024,7 @@ impl OtherApp {
     /// `promised` comes after so many seconds. What it is made of depends on `kind`.
     fn copies(board: &NSPasteboard, kind: &str, seconds: f64, text: &str) -> OtherApp {
         use std::io::Read;
+        let count = board.changeCount();
         let mut child = std::process::Command::new(std::env::current_exe().expect("this program"))
             .args(["--self-test", GIVER, &board.name().to_string(), kind, &seconds.to_string(), text])
             .stdin(std::process::Stdio::piped())
@@ -1022,6 +1032,13 @@ impl OtherApp {
             .spawn()
             .expect("another app");
         child.stdout.as_mut().expect("a pipe").read_exact(&mut [0]).expect("it has copied");
+        // With a busy Mac it takes a moment before anybody else can see it.
+        for _ in 0..1000 {
+            if board.changeCount() != count {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         OtherApp(child)
     }
 }
@@ -1062,16 +1079,33 @@ fn give(mtm: MainThreadMarker, args: &[String]) {
         }
         "large text" => set(uti::TEXT, "Testo di prova. ".repeat(90_000_000 / 16).as_bytes()),
         "large picture" => set(uti::TIFF, &painting(5120, 2880, 3, NSBitmapImageFileType::TIFF)),
+        "late" => set(uti::TEXT, b"hunter8"),
+        "late, two" => set(uti::TEXT, b"hunter9"),
         _ => panic!("nothing to copy"),
     };
+    let mut items = vec![item.clone()];
+    if kind == "late, two" {
+        let second = NSPasteboardItem::new();
+        second.setData_forType(&NSData::with_bytes(b"altro"), &NSString::from_str(uti::TEXT));
+        let page = NSData::with_bytes(b"https://example.com/altro");
+        second.setData_forType(&page, &NSString::from_str(uti::CHROMIUM_SOURCE));
+        items.push(second);
+    }
     board.clearContents();
-    board.writeObjects(&NSArray::from_retained_slice(&[objc2::runtime::ProtocolObject::from_retained(item)]));
+    let items: Vec<_> = items.into_iter().map(objc2::runtime::ProtocolObject::from_retained).collect();
+    board.writeObjects(&NSArray::from_retained_slice(&items));
     print!(".");
     std::io::stdout().flush().expect("a pipe");
     std::thread::spawn(|| {
         let _ = std::io::stdin().read(&mut [0]);
         std::process::exit(0);
     });
+    if kind.starts_with("late") {
+        spin(mtm, giver.ivars().0);
+        // What a browser writes on the pasteboard goes to the first item.
+        let data = if text == uti::CHROMIUM_SOURCE { PASSWORD_PAGE } else { b"" };
+        board.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(text));
+    }
     loop {
         spin(mtm, 1.0);
     }
@@ -1083,6 +1117,11 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
     let text = |s: &str| copy_only(board, &[&[(uti::TEXT, s.as_bytes())]]);
     let look = || autoreleasepool(|_| app().check_pasteboard(origin("Excel")));
+    // Time for the thread to do all it can: to answer, or to ask an app that is slow.
+    let answered = || {
+        look();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
     // As the timer does, until something happens.
     let soon = |what: &dyn Fn() -> bool| {
         (0..200).any(|_| {
@@ -1122,7 +1161,7 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     drop(slow);
 
     let mut stuck = vec![OtherApp::copies(board, "text", 1000.0, "mai")];
-    look();
+    answered();
     text("dopo");
     check!(
         "another copy does not wait for an app that hangs",
@@ -1130,7 +1169,7 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     );
     for _ in 0..3 {
         stuck.push(OtherApp::copies(board, "text", 1000.0, "mai"));
-        look();
+        answered();
     }
     check!("up to four of them are waited for", app().waiting() == 4 && !late());
     text("quinta");
@@ -1202,11 +1241,6 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("the next one is still left out", soon(&|| !app().paused()) && titles("segreto").is_empty());
     check!("nobody is left", quiet());
 
-    // The thread has answered, and nobody has listened yet.
-    let answered = || {
-        look();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    };
     let add = |kind: &str, data: &[u8]| {
         board.setData_forType(Some(&NSData::with_bytes(data)), &NSString::from_str(kind));
     };
@@ -1265,6 +1299,67 @@ fn slow_apps(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a clip chosen before the answer is not taken for a copy", {
         soon(&|| !app().paused()) && quiet() && copies() == 1 && titles("saltata").is_empty()
     });
+
+    // The same from another app, which says it when the thread has already answered.
+    for (kind, late) in [
+        ("late", uti::CHROMIUM_SOURCE),
+        ("late", "org.nspasteboard.ConcealedType"),
+        ("late, two", uti::CHROMIUM_SOURCE),
+    ] {
+        let program = OtherApp::copies(board, kind, 1.0, late);
+        look();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        check!(format!("a password is not stored if another app says it late: {kind}, {late}"), {
+            quiet() && titles("hunter").is_empty()
+        });
+        drop(program);
+    }
+
+    app().apply(Settings { save_images: false, ..app().settings() });
+    let picture = painting(8, 8, 3, NSBitmapImageFileType::PNG);
+    copy_only(board, &[&[(uti::TEXT, b"https://example.com/foto"), (uti::PNG, &picture)]]);
+    answered();
+    app().apply(Settings { save_images: true, ..app().settings() });
+    add(uti::CHROMIUM_SOURCE, b"https://example.com/pagina");
+    check!(
+        "what is read again is saved as it was to be saved then",
+        quiet() && {
+            let clip = newest().and_then(|id| app().store().clip(id).expect("clip")).expect("exists");
+            clip.kind == Kind::Link && clip.source_url.as_deref() == Some("https://example.com/pagina")
+        }
+    );
+
+    // The first of two copies of the same text is ready after the second.
+    let clip = |id: i64| app().store().clip(id).expect("clip").expect("exists");
+    // This one has been read, and takes its time to be ready.
+    let held = || {
+        HELD.store(board.changeCount(), Relaxed);
+        answered();
+    };
+    text("uguale");
+    held();
+    copy_only(board, &[&[(uti::TEXT, b"uguale"), (uti::HTML, b"<b>uguale</b>")]]);
+    let id = soon(&|| titles("")[0] == "uguale").then(newest).flatten().expect("a clip");
+    // As if minutes had gone by.
+    let later = system::now() + 120_000;
+    app().store().touch(id, later).expect("moved");
+    HELD.store(0, Relaxed);
+    check!("an older copy that took minutes does not take back a newer one", {
+        quiet() && clip(id).copies == 2 && clip(id).last_at == later && app().store().is_formatted(id).expect("read")
+    });
+    text("uguale");
+    held();
+    app().use_clip(id, false, false);
+    let used = clip(id).last_at;
+    HELD.store(0, Relaxed);
+    check!("nor a clip that was chosen meanwhile", {
+        quiet() && clip(id).copies == 3 && clip(id).last_at == used && app().store().is_formatted(id).expect("read")
+    });
+    copy_only(board, &[&[(uti::TEXT, b"uguale")]]);
+    check!(
+        "a copy made after it does",
+        soon(&|| clip(id).copies == 4) && !app().store().is_formatted(id).expect("read")
+    );
 
     let old: Vec<u8> =
         [0xff, 0xfe].into_iter().chain("in UTF-16, però".encode_utf16().flat_map(u16::to_le_bytes)).collect();
