@@ -8291,7 +8291,7 @@ fn folding(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
 
     // With the keyboard.
     down(none);
-    check!("the first stop is a clip: an open title is not one", is("nota 1"));
+    check!("the first stop is a clip: an open title is not one", is("nota 1") && preview(mtm).is_some());
     left();
     check!("left hides them and selects the title", folded() && on_title() && count() == 3);
     check!("which says how many they are", number().as_deref() == Some("3"));
@@ -8300,7 +8300,7 @@ fn folding(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
         spin(mtm, 0.3);
         app().with_panel(|p| p.windows().1.is_none()) == Some(true)
     };
-    check!("a title has no preview", no_preview());
+    check!("a title has no preview, and the one of the clip is gone", no_preview());
     let (before, changes) = (titles(""), board.changeCount());
     for (code, key) in [(8, "c"), (35, "p"), (14, "e"), (15, "r"), (51, "\u{7f}"), (1, "s"), (31, "o")] {
         press(mtm, code, key, command);
@@ -8368,9 +8368,19 @@ fn folding(mtm: MainThreadMarker, board: &NSPasteboard, dir: Option<&Path>) {
     app().open_panel(false);
     app().with_panel(|p| p.type_text("nota 2"));
     check!("a search finds a folded clip", is("nota 2") && fold_title().is_none());
+    let field = find::<NSSearchField>(&page()).remove(0);
+    let caret = || field.currentEditor().map(|e| e.selectedRange()).map(|r| (r.location, r.length));
+    if let Some(e) = field.currentEditor() {
+        e.setSelectedRange(NSRange::new(6, 0));
+    }
     left();
+    let before = caret();
     right();
-    check!("where left and right are for the text", folded() && is("nota 2"));
+    let moved = before == Some((5, 0)) && caret() == Some((6, 0));
+    if !moved {
+        println!("     the caret went to {before:?}, then to {:?}", caret());
+    }
+    check!("where left and right move the caret", moved && folded() && is("nota 2"));
     escape();
     check!("without it they are folded again", count() == 3 && selected().is_none() && fold_title().is_some());
     press(mtm, 48, "\t", none);
