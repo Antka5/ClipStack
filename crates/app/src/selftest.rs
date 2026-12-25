@@ -5471,12 +5471,14 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
         spin(mtm, 0.05);
         QUIT.take()
     };
+    // Where it has to happen, a slow Mac can take longer.
+    let quits = || wait(mtm, &|| QUIT.take());
     let discard = |e: &Editor| press_in(mtm, e.window(), 51, "\u{7f}", command);
     let keep = |e: &Editor| press_in(mtm, e.window(), 53, "\u{1b}", NSEventModifierFlags::empty());
 
     let (one, two) = (edit(0), edit(1));
     ask();
-    check!("texts left as they were do not stop anybody", quit() && !one.asks() && !two.asks());
+    check!("texts left as they were do not stop anybody", quits() && !one.asks() && !two.asks());
     [&one, &two].iter().for_each(|e| e.text().setString(ns_string!("cambiato")));
     check!("quitting waits for the changed ones", ask() == NSApplicationTerminateReply::TerminateLater && !quit());
     check!("which ask, all of them", one.asks() && two.asks());
@@ -5488,7 +5490,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     discard(&one);
     check!("with one answer it still waits", !one.window().isVisible() && two.asks() && !quit());
     press_in(mtm, two.window(), 1, "s", command);
-    check!("with the last it quits, and what was saved is there", quit() && titles("") == ["uno", "cambiato"]);
+    check!("with the last it quits, and what was saved is there", quits() && titles("") == ["uno", "cambiato"]);
     drop((one, two));
     spin(mtm, 0.6);
 
@@ -5549,7 +5551,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     TOO_SOON.set(false);
     ns.terminate(None);
     check!("a text used while macOS waits is pasted, and then it quits", {
-        app().times_pasted() == pasted + 1 && quit() && !TOO_SOON.get()
+        app().times_pasted() == pasted + 1 && quits() && !TOO_SOON.get()
     });
     drop(e);
     spin(mtm, 0.6);
@@ -5568,7 +5570,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("and Copylatch waits for it", !quit() && two.asks());
     press_in(mtm, two.window(), 36, "\r", command);
     spin(mtm, 0.2);
-    check!("which can be pasted after that", quit() && !TOO_SOON.get() && !two.window().isVisible());
+    check!("which can be pasted after that", quits() && !TOO_SOON.get() && !two.window().isVisible());
     drop((one, two));
     spin(mtm, 0.6);
     app().apply(Settings { paste_directly: false, ..app().settings() });
@@ -5581,7 +5583,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
     spin(mtm, 0.1);
     check!("an update asks too, and lets one go on", !quit() && e.window().isVisible() && !e.asks());
     e.window().close();
-    check!("then it restarts once the text is closed", quit());
+    check!("then it restarts once the text is closed", quits());
     drop(e);
     spin(mtm, 0.6);
 
@@ -5644,7 +5646,7 @@ fn leaving(mtm: MainThreadMarker, board: &NSPasteboard) {
             let _: () = msg_send![app(), leaving: &*news];
         }
     };
-    let restarts = quit();
+    let restarts = quits();
     leave();
     leave();
     check!("only when it does, and once", restarts && u.left_behind.get() == 1);
@@ -5909,6 +5911,12 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     let repeat = |(code, chars): (u16, &str), times: usize| {
         (0..times).for_each(|_| keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, none, true));
     };
+    // The time is that of the key, however late a slow Mac hears it.
+    let delete_at = |when: f64| {
+        for flags in [none, command] {
+            keyboard_at(mtm, when, NSEventType::KeyDown, 51, "\u{7f}", flags, false);
+        }
+    };
     // The middle of a row, that far from the left of the list.
     let on_row = |row: isize, x: f64| {
         let (list, window) = (list(), app().with_panel(|p| p.windows().0).expect("the panel is open"));
@@ -6057,8 +6065,7 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         // Before it is selected: on a slow Mac it would be told too late.
         let landing = clock();
         check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
-        press(mtm, 51, "\u{7f}", none);
-        press(mtm, 51, "\u{7f}", command);
+        delete_at(landing + 0.1);
         check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
         pause();
         for (flags, late) in [(none, 0.1), (command, -0.3)] {
@@ -6129,10 +6136,10 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         mouse(on_row(7, x));
         mouse(from);
         preview(mtm);
+        let flick = std::time::Instant::now();
         roll(6.0);
         key(DOWN);
         let kept = selected();
-        let flick = std::time::Instant::now();
         mouse(part(from, button, 0.05));
         roll(6.0);
         glide(part(from, button, 0.05), near);
@@ -6155,11 +6162,10 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a wheel that is only brushed selects nothing", is("nota 1"));
     roll(60.0);
     check!("the wheel selects what comes under the mouse", is(&under()) && !is("nota 1"));
-    let turning = std::time::Instant::now();
+    let (turning, coming) = (std::time::Instant::now(), clock());
     roll(120.0);
     check!("and goes on", is(&under()));
-    press(mtm, 51, "\u{7f}", none);
-    press(mtm, 51, "\u{7f}", command);
+    delete_at(coming + 0.1);
     check!("a clip that has just come there is not deleted", titles("").len() == 30);
     roll(120.0);
     // On a slow Mac it can be another turn by now.
