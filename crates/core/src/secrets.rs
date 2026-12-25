@@ -161,18 +161,22 @@ fn private_key(t: &str) -> Option<&str> {
         if !name.contains("PRIVATE KEY") || name.len() > 40 {
             return None;
         }
-        // Copied without its last line, nothing else may come after it.
-        let (body, last) = rest.split_once("-----END ").unwrap_or((rest, ""));
+        let Some((body, last)) = rest.split_once("-----END ") else {
+            // Copied without its last line, nothing else may come after it.
+            return is_key_body(rest, false).then(|| &t[at..]);
+        };
         let left = last.split_once("-----").map_or("", |(_, left)| left);
-        is_key_body(body).then(|| &t[at..t.len() - left.len()])
+        is_key_body(body, true).then(|| &t[at..t.len() - left.len()])
     })
 }
 
 /// Lines of base64, as many as the shortest key has, which is one of Ed25519. An encrypted
 /// one says how before them. In code and in JSON the lines may be in quotes, with `\n` at the end.
-fn is_key_body(body: &str) -> bool {
-    let body = body.replace("\\n", " ").replace("\\r", " ");
-    let lines = body.split_whitespace().map(|l| l.trim_matches(|c| "\"'`,;\\>#|".contains(c)));
+/// Only a key with an end may have them all on one, with spaces: words are base64 too.
+fn is_key_body(body: &str, ends: bool) -> bool {
+    let body = body.replace("\\n", "\n").replace("\\r", "\n");
+    let lines = body.split(|c: char| if ends { c.is_whitespace() } else { c == '\n' });
+    let lines = lines.map(|l| l.trim_matches(|c: char| c.is_whitespace() || "\"'`,;\\>#|".contains(c)));
     let is_base64 = |l: &str| l.bytes().all(base64);
     let mut lines = lines.filter(|l| !l.is_empty()).skip_while(|l| l.len() < 16 || !is_base64(l));
     lines.try_fold(0, |n, l| is_base64(l).then_some(n + l.len())).is_some_and(|n| n >= 64)
@@ -184,9 +188,16 @@ fn one_time_code(t: &str) -> Option<&str> {
     t.match_indices("otpauth").find_map(|(at, _)| {
         let quote = t[..at].chars().next_back().filter(|c| "\"'`".contains(*c));
         let w = t[at..].split(|c: char| c.is_whitespace() || Some(c) == quote).next()?;
-        let is = w.starts_with("otpauth://") && w.contains("secret=")
-            || w.starts_with("otpauth-migration://") && w.contains("data=");
-        is.then_some(w)
+        let name = if w.starts_with("otpauth://") {
+            "secret="
+        } else if w.starts_with("otpauth-migration://") {
+            "data="
+        } else {
+            return None;
+        };
+        // In the code of an app that makes them the value is not there.
+        let mut values = w.split(['?', '&']).skip(1).filter_map(|p| p.strip_prefix(name));
+        values.any(|v| v.bytes().take_while(|b| base64(*b) || *b == b'%').count() >= 8).then_some(w)
     })
 }
 
@@ -330,7 +341,13 @@ mod tests {
         ] {
             assert_eq!(find(&text).map(|s| (s.sort, s.tail, s.lines)), Some((Sort::Key, None, Some(1))), "{text}");
         }
-        assert_eq!(find("URI=\"otpauth://totp/Me\" # and then secret=x"), None);
+        for code in [
+            "URI=\"otpauth://totp/Me\" # and then secret=x",
+            "const u = \"otpauth://totp/account?secret=\" + userInput;",
+            "const u = \"otpauth-migration://offline?metadata=none-of-them\";",
+        ] {
+            assert_eq!(find(code), None, "{code}");
+        }
     }
 
     #[test]
@@ -340,6 +357,10 @@ mod tests {
             let all = random(n, LETTERS);
             all.as_bytes().chunks(64).map(|l| str::from_utf8(l).unwrap()).collect::<Vec<_>>().join("\n")
         };
+        let words = "// PrivateKeyParser accepts both encrypted and unencrypted keys in this format";
+        assert_eq!(find(&format!("const START = \"{begin}\";\n{words}")), None);
+        // On one line, as in a variable.
+        assert!(find(&format!("KEY=\"{begin} {} {end}\"", body(128).replace('\n', " "))).is_some());
         let code =
             "fn is_pem(text: &str) -> bool {\n    text.trim().starts_with(BEGIN) && text.len() > 64\n}\n".repeat(3);
         for text in [

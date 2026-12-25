@@ -905,21 +905,12 @@ define_class!(
         #[unsafe(method(pinClip:))]
         fn pin_clip(&self, by: Option<&AnyObject>) { self.pin(by) }
 
-        /// Shows a hidden clip in the preview, or hides it again.
+        /// Shows a hidden clip in the preview.
         #[unsafe(method(showHidden:))]
-        fn show_hidden(&self, by: Option<&AnyObject>) {
-            self.act(by, |id| {
-                // Only the selected one can be seen.
-                if self.selected() != Some(id) {
-                    let Some(row) = self.row_of(id) else { return app().beep() };
-                    self.select(row);
-                }
-                let shows = !self.reveals(id);
-                self.ivars().revealed.set(shows.then_some(id));
-                self.update_preview();
-                voice::say(|| if shows { tr().did_show } else { tr().did_hide }.into());
-            });
-        }
+        fn show_hidden(&self, by: Option<&AnyObject>) { self.turn_hidden(by, true) }
+
+        #[unsafe(method(hideHidden:))]
+        fn hide_hidden(&self, by: Option<&AnyObject>) { self.turn_hidden(by, false) }
 
         #[unsafe(method(keepClip:))]
         fn keep_clip(&self, by: Option<&AnyObject>) { self.act(by, |id| app().keep_hidden(id)) }
@@ -3439,7 +3430,7 @@ impl Panel {
         if clip.hidden.is_some() {
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
             let (show, symbol) = if self.reveals(id) { (tr().hide, "eye.slash") } else { (tr().show, "eye") };
-            add(show, symbol, sel!(showHidden:));
+            add(show, symbol, self.turns_hidden(id));
             add(tr().keep, "tray.and.arrow.down", sel!(keepClip:));
         }
         if app().can_edit(&clip) {
@@ -3624,6 +3615,25 @@ impl Panel {
         let Some(p) = v.preview.take() else { return };
         v.window.removeChildWindow(p.window());
         p.close();
+    }
+
+    /// Hiding never shows, whatever has been selected since it was asked for.
+    fn turn_hidden(&self, by: Option<&AnyObject>, shows: bool) {
+        self.act(by, |id| {
+            // Only the selected one can be seen.
+            if self.selected() != Some(id) {
+                let Some(row) = self.row_of(id) else { return app().beep() };
+                self.select(row);
+            }
+            self.ivars().revealed.set(shows.then_some(id));
+            self.update_preview();
+            voice::say(|| if shows { tr().did_show } else { tr().did_hide }.into());
+        });
+    }
+
+    /// What the button of a hidden clip does now.
+    pub fn turns_hidden(&self, id: i64) -> Sel {
+        if self.reveals(id) { sel!(hideHidden:) } else { sel!(showHidden:) }
     }
 
     /// Whether the preview shows this clip, which is a hidden one.

@@ -3499,6 +3499,13 @@ fn hiding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, shots: Option
     see_preview(mtm);
     check!("show goes back to its clip", shows(&one) && app().with_panel(|p| p.chosen()) == Some(vec![ids[0]]));
     let ids = begin();
+    push(tr().show);
+    let menu = menu_of_first();
+    next();
+    choose(&menu, tr().hide);
+    see_preview(mtm);
+    check!("hide never shows", !shows(&one) && app().with_panel(|p| p.reveals(ids[0])) == Some(false));
+    let ids = begin();
     next();
     // The preview comes a moment later.
     push(tr().keep);

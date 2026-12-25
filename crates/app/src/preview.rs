@@ -575,7 +575,7 @@ fn facts(c: &Clip) -> Vec<(&'static str, String)> {
 fn actions(c: &Clip, panel: &Panel) -> Vec<(String, Sel)> {
     if c.hidden.is_some() {
         let show = if panel.reveals(c.id) { tr().hide } else { tr().show };
-        return vec![(show.into(), sel!(showHidden:)), (tr().keep.into(), sel!(keepClip:))];
+        return vec![(show.into(), panel.turns_hidden(c.id)), (tr().keep.into(), sel!(keepClip:))];
     }
     let mut out = vec![(if c.pinned { tr().unpin } else { tr().pin }, sel!(pinClip:))];
     if app().can_edit(c) {

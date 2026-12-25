@@ -6,9 +6,9 @@
 //! found again by trying them all, so the one in the file is random. Its beginning tells
 //! such rows from the others: without the contents, after a crash, they mean nothing and go.
 
-use crate::secrets::{Secret, Sort};
+use crate::secrets::{self, Secret, Sort};
 use crate::store::{Inserted, Store, disk_error, fill_in, forget_cleared};
-use crate::{Capture, Kind, Representation, text};
+use crate::{Capture, Kind, Representation, text, uti};
 use rusqlite::{Connection, OptionalExtension, Result, TransactionBehavior, params};
 
 /// How long a clip stays from when it was copied or last used.
@@ -68,7 +68,7 @@ pub(crate) fn is_hidden(print: &[u8]) -> bool {
 impl Store {
     /// Stores a copy without writing it: only that there was one, from which app and when.
     /// What is already in the history as an ordinary clip stays one, or "Keep" would last
-    /// until the next copy. `clock` is when it was copied, in milliseconds of a clock that
+    /// until the next copy: but only with its secret, not a clip with the same text alone. `clock` is when it was copied, in milliseconds of a clock that
     /// nobody can put back, the same for all these methods. `newer` is as in `insert_late`.
     pub fn insert_hidden(
         &mut self,
@@ -92,11 +92,17 @@ impl Store {
         clock: i64,
         newer: &[i64],
     ) -> Result<Inserted> {
-        let print = c.fingerprint(kind);
-        let ordinary = format!("SELECT EXISTS(SELECT 1 FROM clips WHERE fingerprint = ?1 AND {})", self.there("clips"));
-        if self.db.query_row(&ordinary, [&print[..]], |r| r.get(0))? {
+        let usual = c.fingerprint(kind);
+        let in_text = c.text().is_some_and(|t| secrets::find(&t).is_some());
+        let reps = to_hold(c);
+        let ordinary = format!("SELECT id FROM clips WHERE fingerprint = ?1 AND {}", self.there("clips"));
+        let ordinary: Option<i64> = self.db.query_row(&ordinary, [&usual[..]], |r| r.get(0)).optional()?;
+        if let Some(id) = ordinary
+            && (in_text || [&c.reps, &reps].contains(&&self.representations(id)?))
+        {
             return self.insert_late(c, kind, None, now, newer);
         }
+        let print = if in_text { usual } else { c.whole_fingerprint() };
         if self.is_full() {
             return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
         }
@@ -139,10 +145,7 @@ impl Store {
                 c.source_url
             ],
         )?;
-        let plain = |r: &&Representation| r.uti == crate::uti::TEXT;
-        let formats: usize = c.reps.iter().filter(|r| !plain(r)).map(|r| r.data.len()).sum();
-        let only_plain = formats > FORMATS && c.reps.iter().any(|r| plain(&r));
-        fill_in(&tx, "held_reps", id, c.reps.iter().filter(|r| !only_plain || plain(r)))?;
+        fill_in(&tx, "held_reps", id, reps.iter())?;
         tx.commit()?;
         Ok(Inserted { id, new: true })
     }
@@ -243,10 +246,10 @@ impl Store {
             return Err(disk_error(std::io::ErrorKind::StorageFull.into()));
         }
         let reps = self.representations(id)?;
-        let sql = "SELECT page, held.fingerprint, kind FROM held JOIN clips ON id = clip WHERE clip = ?1";
-        let (source_url, print, kind): (Option<String>, Vec<u8>, i64) =
-            self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let sql = "SELECT page, kind FROM held JOIN clips ON id = clip WHERE clip = ?1";
+        let (source_url, kind): (Option<String>, i64) = self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let (c, kind) = (Capture { reps, source_url, ..Capture::default() }, Kind::from_i64(kind));
+        let print = c.fingerprint(kind);
         let bytes: usize = c.reps.iter().map(|r| r.data.len()).sum();
         forget_cleared(&self.db, &print, self.clearing.get())?;
         let twin = "SELECT id FROM clips WHERE fingerprint = ?1";
@@ -260,6 +263,15 @@ impl Store {
         crate::store::fill(&self.db, id, &c)?;
         self.let_go(&[id])
     }
+}
+
+/// What stays in memory of a copy: with large formats only the plain texts, and what an item
+/// has when it has no plain text.
+fn to_hold(c: &Capture) -> Vec<Representation> {
+    let plain = |r: &Representation| r.uti == uti::TEXT;
+    let formats: usize = c.reps.iter().filter(|r| !plain(r)).map(|r| r.data.len()).sum();
+    let is_plain = |item| c.reps.iter().any(|r| r.item == item && plain(r));
+    c.reps.iter().filter(|r| formats <= FORMATS || plain(r) || !is_plain(r.item)).cloned().collect()
 }
 
 /// An ordinary clip has just taken this fingerprint: the hidden one is not needed.

@@ -289,3 +289,52 @@ fn a_slow_copy_does_not_shorten_the_time() {
     assert_eq!(hide(&mut s, &key(1), 1000), id);
     assert!(s.expired_hidden(CLOCK + HELD_MS + 4999).unwrap().is_empty());
 }
+
+/// `ciao` with a link whose address has a key in it.
+fn link(n: usize) -> (Capture, Kind, Secret) {
+    let address = format!("https://example.com/?token={}", key(n));
+    let rep = |uti: &str, data: &str| Representation { item: 0, uti: uti.into(), data: data.into() };
+    let reps = vec![rep(uti::TEXT, "ciao"), rep(uti::URL, &address)];
+    let (c, kind) = Capture { reps, ..Capture::default() }.normalize().unwrap();
+    (c, kind, secrets::find(&address).unwrap())
+}
+
+#[test]
+fn a_key_in_the_address_of_a_known_text_is_hidden_too() {
+    let dir = TempDir::new("address");
+    let mut s = Store::open(&dir.history()).unwrap();
+    let old = ordinary(&mut s, "ciao", 1);
+    let hide = |s: &mut Store, n| {
+        let (c, kind, secret) = link(n);
+        s.insert_hidden(&c, kind, &secret, 2, CLOCK, &[]).unwrap().id
+    };
+    let (one, two) = (hide(&mut s, 1), hide(&mut s, 2));
+    assert!(one != two && ![one, two].contains(&old) && !is_there(&dir.0, "ghp_"));
+    assert_eq!((hide(&mut s, 1), s.representations(two).unwrap()), (one, link(2).0.reps));
+    // The text alone is another clip, and takes neither away.
+    assert_eq!(ordinary(&mut s, "ciao", 3), old);
+    assert!(s.is_hidden(one).unwrap() && s.is_hidden(two).unwrap());
+    s.keep_hidden(&[one]).unwrap();
+    assert_eq!(hide(&mut s, 1), one);
+    assert!(!s.is_hidden(one).unwrap() && s.is_hidden(two).unwrap());
+    // With the first one kept, the other is still not written.
+    assert_eq!((hide(&mut s, 2), is_there(&dir.0, &key(2))), (two, false));
+}
+
+#[test]
+fn a_kept_clip_is_whole_also_with_large_formats() {
+    let dir = TempDir::new("large");
+    let mut s = Store::open(&dir.history()).unwrap();
+    let html = format!("<b>{}</b>{}", key(1), " ".repeat(64_001));
+    let rep = |item, uti: &str, data: &str| Representation { item, uti: uti.into(), data: data.into() };
+    let reps = vec![rep(0, uti::TEXT, "ciao"), rep(0, uti::RTF, "{ciao}"), rep(1, uti::HTML, &html)];
+    let (c, kind) = Capture { reps, ..Capture::default() }.normalize().unwrap();
+    let id = s.insert_hidden(&c, kind, &secrets::find(&key(1)).unwrap(), 1, CLOCK, &[]).unwrap().id;
+    s.keep_hidden(&[id]).unwrap();
+    // The format of a text can be done without, and what has nothing else cannot.
+    let kept = vec![c.reps[0].clone(), c.reps[2].clone()];
+    assert_eq!(s.representations(id).unwrap(), kept);
+    drop(s);
+    let (s, _) = Store::recover(&dir.history(), 1000, None).unwrap();
+    assert_eq!(s.representations(id).unwrap(), kept);
+}
