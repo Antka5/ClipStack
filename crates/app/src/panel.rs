@@ -3674,6 +3674,9 @@ impl Panel {
             )
             .expect("an event")
         };
+        // As when it is open for somebody. Without the keyboard, which a hidden one never gets
+        // by itself, the first click may do nothing else than give it.
+        window.makeKeyWindow();
         // Queued first: from the press on, the list waits for the button to come up.
         window.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
         window.sendEvent(&event(NSEventType::LeftMouseDown));
