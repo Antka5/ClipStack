@@ -5880,6 +5880,10 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     let repeat = |(code, chars): (u16, &str), times: usize| {
         (0..times).for_each(|_| keyboard_at(mtm, clock(), NSEventType::KeyDown, code, chars, none, true));
     };
+    // The time is that of the key, however late a slow Mac hears it.
+    let delete_at = |when: f64| {
+        [none, command].map(|flags| keyboard_at(mtm, when, NSEventType::KeyDown, 51, "\u{7f}", flags, false));
+    };
     // The middle of a row, that far from the left of the list.
     let on_row = |row: isize, x: f64| {
         let (list, window) = (list(), app().with_panel(|p| p.windows().0).expect("the panel is open"));
@@ -6028,8 +6032,7 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         // Before it is selected: on a slow Mac it would be told too late.
         let landing = clock();
         check!("whoever stops there means the clip under the mouse", wait(mtm, &|| is("nota 6")));
-        press(mtm, 51, "\u{7f}", none);
-        press(mtm, 51, "\u{7f}", command);
+        delete_at(landing + 0.1);
         check!("but cannot delete it before seeing it", titles("").len() == 30 && is("nota 6"));
         pause();
         for (flags, late) in [(none, 0.1), (command, -0.3)] {
@@ -6100,10 +6103,10 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
         mouse(on_row(7, x));
         mouse(from);
         preview(mtm);
+        let flick = std::time::Instant::now();
         roll(6.0);
         key(DOWN);
         let kept = selected();
-        let flick = std::time::Instant::now();
         mouse(part(from, button, 0.05));
         roll(6.0);
         glide(part(from, button, 0.05), near);
@@ -6126,11 +6129,10 @@ fn steering(mtm: MainThreadMarker, board: &NSPasteboard) {
     check!("a wheel that is only brushed selects nothing", is("nota 1"));
     roll(60.0);
     check!("the wheel selects what comes under the mouse", is(&under()) && !is("nota 1"));
-    let turning = std::time::Instant::now();
+    let (turning, coming) = (std::time::Instant::now(), clock());
     roll(120.0);
     check!("and goes on", is(&under()));
-    press(mtm, 51, "\u{7f}", none);
-    press(mtm, 51, "\u{7f}", command);
+    delete_at(coming + 0.1);
     check!("a clip that has just come there is not deleted", titles("").len() == 30);
     roll(120.0);
     // On a slow Mac it can be another turn by now.
