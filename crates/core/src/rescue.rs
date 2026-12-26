@@ -6,10 +6,11 @@
 
 use crate::{
     Capture, Kind, Representation,
+    classify::is_image,
     erasing::{CLEARING, cleared},
     hidden::is_hidden,
     store::STEPS,
-    text,
+    text, uti,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,6 +81,7 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
 
     let (mut ids, known) = clips(&old);
     let reps = representations(&old);
+    let prints = fingerprints(&old);
     ids.extend(reps.keys());
     let found = ids.len();
     ids.retain(|id| (1..MOST_IDS).contains(id));
@@ -108,7 +110,8 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
         let tx = new.transaction()?;
         let mut bytes = 0;
         for id in ids.by_ref().take(CLIPS) {
-            let (size, whole) = clip(&old, &tx, id, reps.get(&id).unwrap_or(&none), id <= last, &mut at)?;
+            let parts = reps.get(&id).unwrap_or(&none);
+            let (size, whole) = clip(&old, &tx, id, parts, prints.get(&id), id <= last, &mut at)?;
             done.clips += u64::from(size.is_some());
             done.all &= whole;
             bytes += size.unwrap_or(0);
@@ -130,12 +133,13 @@ pub(crate) fn rescue(damaged: &Path, new: &mut Connection, now: i64) -> Result<R
 }
 
 /// Copies one clip, or only if it is pinned when it was `cleared`. Returns how large it is,
-/// if it was saved, and whether all of it was.
+/// if it was saved, and whether all of it was. `known` is its fingerprint in the index.
 fn clip(
     old: &Connection,
     new: &Connection,
     id: i64,
     reps: &BTreeSet<i64>,
+    known: Option<&Vec<u8>>,
     cleared: bool,
     at: &mut i64,
 ) -> Result<(Option<usize>, bool)> {
@@ -167,11 +171,23 @@ fn clip(
     let Ok(f) = facts else {
         // Only the contents are left. They are the better half.
         let Some((c, kind)) = c.normalize() else { return Ok((None, false)) };
+        let mut print = c.fingerprint(kind);
+        if let Some(known) = known {
+            let written = c.written_fingerprint();
+            // It was made from these. Without them it says nothing of what is left, such as a format.
+            let told = |r: &Representation| [uti::TEXT, uti::FILE_URL].contains(&&*r.uti) || is_image(&r.uti);
+            if c.reps.iter().any(told) && !is_same(&c, &[print, written], known) {
+                return Ok((None, false));
+            }
+            if *known == written {
+                print = written;
+            }
+        }
         let bytes: usize = c.reps.iter().map(|r| r.data.len()).sum();
         let added = new.execute(
             "INSERT OR IGNORE INTO clips(id, kind, title, fingerprint, source_url, first_at, last_at, bytes)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-            params![id, kind as i64, c.title(kind), &c.fingerprint(kind)[..], c.source_url, *at, bytes as i64],
+            params![id, kind as i64, c.title(kind), &print[..], c.source_url, *at, bytes as i64],
         )?;
         if added == 0 {
             return Ok((None, false));
@@ -180,9 +196,7 @@ fn clip(
         crate::store::fill(new, id, &c)?;
         return Ok((Some(bytes), false));
     };
-    // Up to 0.3.0 the fingerprint of several items was made in another way.
-    let prints = [c.fingerprint(f.kind), c.written_fingerprint()];
-    if c.reps.is_empty() || !prints.iter().any(|p| f.print == p) && c.reps.iter().all(|r| r.item == 0) {
+    if c.reps.is_empty() || !is_same(&c, &[c.fingerprint(f.kind), c.written_fingerprint()], &f.print) {
         return Ok((None, false));
     }
     *at = f.first_at;
@@ -236,6 +250,12 @@ fn clip(
     Ok((Some(bytes), whole))
 }
 
+/// Whether these contents, which have these fingerprints, are those that had `known`.
+fn is_same(c: &Capture, prints: &[[u8; 32]], known: &[u8]) -> bool {
+    // Up to 0.3.0 the fingerprint of several items was made in another way.
+    prints.iter().any(|p| p == known) || c.reps.iter().any(|r| r.item != 0)
+}
+
 /// A value of a clip, if it is there and can be read.
 fn one<T: rusqlite::types::FromSql>(old: &Connection, sql: &str, id: i64) -> Option<T> {
     let found = old.prepare_cached(sql).and_then(|mut st| st.query_row([id], |r| r.get::<_, Option<T>>(0)).optional());
@@ -254,6 +274,19 @@ fn clips(old: &Connection) -> (BTreeSet<i64>, bool) {
         }
     }
     (ids, known)
+}
+
+/// The fingerprint of each clip, for those that have lost their row.
+fn fingerprints(old: &Connection) -> BTreeMap<i64, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let sql = "SELECT id, fingerprint FROM clips INDEXED BY sqlite_autoindex_clips_1 ORDER BY fingerprint";
+    for order in ["", " DESC"] {
+        scan(old, &format!("{sql}{order}"), |r| {
+            all.entry(r.get(0)?).or_insert(r.get(1)?);
+            Ok(())
+        });
+    }
+    all
 }
 
 /// Where the contents of each clip are.

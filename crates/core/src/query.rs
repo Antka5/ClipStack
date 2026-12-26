@@ -1,10 +1,11 @@
 //! The search language: free words plus `app:`, `type:` and `date:` filters.
 
 use crate::{Kind, text::fold};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
-    /// Folded words. A clip must contain all of them.
+    /// Folded words, each once. A clip must contain all of them.
     pub terms: Vec<String>,
     /// Folded part of the source app name.
     pub app: Option<String>,
@@ -62,6 +63,9 @@ impl Query {
                 q.terms.push(term);
             }
         }
+        // A pasted page has the same ones hundreds of times, and each is work for every row.
+        let mut seen = HashSet::new();
+        q.terms.retain(|t| seen.insert(t.clone()));
         q
     }
 
@@ -163,6 +167,12 @@ mod tests {
         let q = Query::parse("  Fattura   Marzo ");
         assert_eq!(q.terms, ["fattura", "marzo"]);
         assert_eq!((q.app, q.kind), (None, None));
+    }
+
+    #[test]
+    fn a_word_counts_once() {
+        assert_eq!(Query::parse("Perché no perche NO \"no\"").terms, ["perche", "no"]);
+        assert_eq!(Query::parse(&"a ".repeat(5_000)).terms, ["a"]);
     }
 
     #[test]

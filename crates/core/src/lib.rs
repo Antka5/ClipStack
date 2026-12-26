@@ -3,6 +3,7 @@
 
 pub mod classify;
 mod erasing;
+mod finding;
 pub mod hidden;
 pub mod maccy;
 pub mod query;

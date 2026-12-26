@@ -8,6 +8,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 | --- | --- |
 | `crates/core` | What a clip is, how it is stored, searched and expired. No UI, fully tested |
 | `crates/core/src/secrets.rs`, `hidden.rs` | Recognizes keys and card numbers, and holds them only in memory |
+| `crates/core/src/finding.rs` | Reads the list, and finds the clips that have the words of a search |
 | `crates/core/src/rescue.rs`, `erasing.rs` | Takes clips out of a damaged history, and off the disk |
 | `crates/core/src/maccy.rs`, `crates/app/src/maccy.rs` | Imports the history of Maccy: the first reads and stores it, the second does it a step at a time and says how it went |
 | `crates/app/src/app.rs` | Connects pasteboard, menu bar icon, panel and settings |
