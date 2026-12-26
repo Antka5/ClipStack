@@ -403,11 +403,11 @@ fn below_menu_bar(screen: &NSScreen) -> NSRect {
 /// open menu that nobody sees waits for a click.
 fn menu_corner(button: NSRect, menu: NSSize, area: NSRect) -> NSPoint {
     const GAP: f64 = 4.0;
-    /// Twice what macOS keeps from the edge by itself.
+    /// About twice the inset seen on macOS 27.3.1.
     const EDGE: f64 = 12.0;
     let below = button.origin.y - GAP;
     let fits = below - menu.height >= area.origin.y;
-    let left = button.origin.x.min(area.max().x - EDGE - menu.width);
+    let left = button.origin.x.min((area.max().x - EDGE - menu.width).max(area.origin.x));
     NSPoint::new(left, if fits { below } else { button.max().y + GAP + menu.height })
 }
 
@@ -4371,6 +4371,8 @@ mod tests {
         assert_eq!(at(10.0).y - menu.height, 36.0, "above, from a panel left over the Dock");
         let by_the_edge = menu_corner(rect(1420.0, 400.0, 22.0, 22.0), menu, area);
         assert_eq!(by_the_edge, NSPoint::new(1268.0, 396.0), "whole on its screen, not halfway to the next");
+        let narrow = menu_corner(rect(6.0, 400.0, 22.0, 22.0), menu, rect(0.0, 80.0, 228.0, 900.0));
+        assert_eq!(narrow.x, 0.0, "nor halfway to the one on the left");
     }
 
     #[test]
