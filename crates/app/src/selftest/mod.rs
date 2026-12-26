@@ -42,6 +42,7 @@ use objc2_app_kit::{
     NSWindow, NSWindowDidBecomeKeyNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+use opening::opening;
 use pasting::{aiming, in_turn, sharing};
 use preview::{arranging, decoding, pictures, pointing, previewing, reading};
 use rows::{folding, gliding, grouping, ordering, typing};
@@ -162,6 +163,7 @@ mod history;
 mod leftovers;
 mod look;
 mod memory;
+mod opening;
 mod pasting;
 mod preview;
 mod rows;
@@ -295,6 +297,25 @@ static GIVEN: AtomicU32 = AtomicU32::new(0);
 
 pub fn imported(outcome: maccy::Outcome) {
     IMPORTED.set(Some(outcome));
+}
+
+/// Whether the thread of the small pictures waits, whether it can start, and what each one
+/// was given, while a step looks at it.
+static HOLD_THUMBS: AtomicBool = AtomicBool::new(false);
+static NO_THUMBS: AtomicBool = AtomicBool::new(false);
+static THUMBS: Mutex<Option<Vec<Vec<i64>>>> = Mutex::new(None);
+
+pub fn hold_thumbs(ids: Vec<i64>) {
+    if let Some(all) = THUMBS.lock().expect("the list").as_mut() {
+        all.push(ids);
+    }
+    while HOLD_THUMBS.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+pub fn no_thumbs() -> bool {
+    NO_THUMBS.load(Relaxed)
 }
 
 pub fn hold_import() {
@@ -499,6 +520,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("grouping", &|| grouping(mtm, &board, &dir)),
             ("folding", &|| folding(mtm, &board, shots.as_deref())),
             ("typing", &|| by_hand(|| typing(mtm, &board, &dir))),
+            ("opening", &|| opening(mtm, &board)),
             ("gliding", &|| gliding(mtm, &board)),
             ("arriving", &|| arriving(mtm, &board, &dir)),
             ("moving", &|| moving(mtm, &dir)),

@@ -25,6 +25,7 @@ unsafe extern "C" {
 
     fn CGImageSourceCreateWithData(data: &NSData, options: *const AnyObject) -> Ref;
     fn CGImageSourceCopyPropertiesAtIndex(source: Ref, index: usize, options: *const AnyObject) -> *mut NSDictionary;
+    fn CGImageSourceCreateImageAtIndex(source: Ref, index: usize, options: &NSDictionary<NSString, NSNumber>) -> Ref;
     fn CGImageSourceCreateThumbnailAtIndex(
         source: Ref,
         index: usize,
@@ -58,6 +59,8 @@ unsafe extern "C" {
     fn CGBitmapContextCreateImage(context: Ref) -> Ref;
     fn CGContextSetRGBFillColor(context: Ref, red: f64, green: f64, blue: f64, alpha: f64);
     fn CGContextFillRect(context: Ref, rect: NSRect);
+    fn CGContextScaleCTM(context: Ref, x: f64, y: f64);
+    fn CGContextSetInterpolationQuality(context: Ref, quality: i32);
     fn CGContextDrawImage(context: Ref, rect: NSRect, image: Ref);
 }
 
@@ -123,6 +126,34 @@ pub fn fit((width, height): (u32, u32), limit: NSSize) -> NSSize {
     let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let fit = (limit.width / width).min(limit.height / height).min(1.0);
     NSSize::new((width * fit).round().max(1.0), (height * fit).round().max(1.0))
+}
+
+/// The pixels of a square with this side in points, two for each, where `place` says that a
+/// file goes, from its size. Four bytes each, with the opacity at the end. On any thread.
+pub fn square(data: &[u8], side: f64, place: impl FnOnce(NSSize) -> NSRect) -> Option<Vec<u8>> {
+    const PREMULTIPLIED_LAST: u32 = 1;
+    const HIGH: i32 = 3;
+    autoreleasepool(|_| {
+        let source = source(data)?;
+        let no = NSNumber::new_bool(false);
+        let count = (side * 2.0) as usize;
+        let mut all = vec![0u8; count * count * 4];
+        // SAFETY: ImageIO and Core Graphics calls follow the documented signatures, and
+        // `all` has room for every row and outlives the context.
+        unsafe {
+            let options = NSDictionary::from_slices(&[kCGImageSourceShouldCache], &[&*no]);
+            let image = Owned::new(CGImageSourceCreateImageAtIndex(source.0, 0, &options))?;
+            let (width, height) = pixels(&image);
+            let space = Owned::new(CGColorSpaceCreateDeviceRGB())?;
+            let bytes = all.as_mut_ptr().cast();
+            let info = PREMULTIPLIED_LAST;
+            let context = Owned::new(CGBitmapContextCreate(bytes, count, count, 8, count * 4, space.0, info))?;
+            CGContextScaleCTM(context.0, 2.0, 2.0);
+            CGContextSetInterpolationQuality(context.0, HIGH);
+            CGContextDrawImage(context.0, place(NSSize::new(width as f64, height as f64)), image.0);
+        }
+        Some(all)
+    })
 }
 
 /// The picture upright, as a PNG with at most `max` pixels per side.
@@ -370,6 +401,33 @@ mod tests {
         // Given away or not, the file makes the same picture.
         let same = scaled_from(turned_tiff(6), 64).unwrap();
         assert!((same.width, same.height) == (1, 2) && same.png == s.png);
+    }
+
+    /// A cut file has a beginning like any other, and then macOS may have no picture for it.
+    #[test]
+    fn a_cut_picture_never_ends_the_app() {
+        // Wide enough for more than one block, and with colors that do not repeat.
+        let mut large = tiff();
+        let (width, height) = (90u32, 60u32);
+        for (tag, value) in [(0, width), (1, height), (8, height), (9, width * height * 3)] {
+            let at = 10 + tag * 12 + 8;
+            large[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        large.truncate(large.len() - 6);
+        large.extend((0..width * height * 3).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8));
+        let png = to_png(&large).unwrap();
+        let place = |_| NSRect::new(NSPoint::ZERO, NSSize::new(28.0, 28.0));
+        assert!(square(&png, 28.0, place).is_some_and(|p| p.len() == 56 * 56 * 4 && p.iter().any(|b| *b != p[0])));
+        let cuts: Vec<Vec<u8>> = (0..png.len()).step_by(37).chain(0..100).map(|n| png[..n].to_vec()).collect();
+        assert!(cuts.iter().any(|cut| square(cut, 28.0, place).is_none()));
+        // The same from the thread, which must also get to the last one.
+        let mut wanted: Vec<(i64, Vec<u8>)> = (0..).zip(cuts.iter().cloned()).collect();
+        wanted.push((-1, png.clone()));
+        let mut thumbs = crate::thumbs::Thumbs::start(wanted, 28.0);
+        assert!(thumbs.take(-1).is_some());
+        for (id, cut) in (0..).zip(&cuts) {
+            assert_eq!(thumbs.take(id), crate::views::square_pixels(cut, 28.0));
+        }
     }
 
     #[test]

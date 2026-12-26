@@ -2,33 +2,35 @@
 //! thrown away when it closes, so it costs no memory while hidden.
 
 use crate::app::{app, several_clips};
+use crate::icons;
 use crate::maccy;
 use crate::pasteboard::MAX_BYTES;
 use crate::preview::{MAX_ROOM, Picture, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
+use crate::thumbs::{self, Thumbs};
 use crate::trouble::Trouble;
 use crate::views::{
-    self, ClipCell, ClipRow, FilterButton, FoldTitle, Front, HoverTable, IconButton, ListScroll, SearchField, Sizes,
-    rect,
+    self, ClipCell, ClipRow, FilterButton, FoldTitle, Front, HoverTable, IconButton, IconOf, ListScroll, SearchField,
+    Sizes, rect,
 };
 use crate::voice;
-use block2::RcBlock;
+use block2::{RcBlock, StackBlock};
 use copylatch_core::{Arrangement, Kind, PanelPosition, Query, Row, Settings, Together, uti};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel, NSPasteboard, NSPasteboardItem,
-    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpMenuWindowLevel, NSScreen,
-    NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate, NSStandardKeyBindingResponding,
-    NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView, NSTableViewAnimationOptions,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation, NSTableViewStyle, NSTextAlignment,
-    NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification, NSView,
-    NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityMenuButtonRole, NSAppearanceCustomization,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSColor, NSControlSize,
+    NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSDraggingSession, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSPanel,
+    NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting,
+    NSPopUpMenuWindowLevel, NSScreen, NSScrollViewDidLiveScrollNotification, NSSearchField, NSSearchFieldDelegate,
+    NSStandardKeyBindingResponding, NSSystemColorsDidChangeNotification, NSTableColumn, NSTableRowView, NSTableView,
+    NSTableViewAnimationOptions, NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation,
+    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSUserInterfaceItemIdentification,
+    NSView, NSViewBoundsDidChangeNotification, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
     NSVisualEffectView, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
     NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
@@ -411,6 +413,17 @@ fn menu_corner(button: NSRect, menu: NSSize, area: NSRect) -> NSPoint {
     NSPoint::new(left, if fits { below } else { button.max().y + GAP + menu.height })
 }
 
+/// The app a clip is from, or the type of its first file.
+fn icon_of(clip: &copylatch_core::Clip) -> IconOf {
+    match clip.kind {
+        Kind::File => {
+            let file = app().store().first_file(clip.id).ok().flatten().unwrap_or_default();
+            IconOf::File(file_type(&file).into())
+        }
+        _ => IconOf::App(clip.app_id.clone().unwrap_or_default()),
+    }
+}
+
 /// What kind of file an address leads to, without looking at the file. Folders end
 /// with a slash.
 fn file_type(url: &str) -> &str {
@@ -585,6 +598,8 @@ pub struct Ivars {
     /// The pinned clips can be folded now: a search and a filter show all they find.
     can_fold: Cell<bool>,
     icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
+    /// The small pictures of the first rows, which each takes once.
+    thumbs: RefCell<Thumbs>,
     naming: RefCell<Option<Naming>>,
     preview: RefCell<Option<Rc<Preview>>>,
     preview_left: Cell<bool>,
@@ -1135,6 +1150,30 @@ pub fn glass(mtm: MainThreadMarker, window: &NSPanel, size: NSSize) -> Retained<
     glass
 }
 
+/// What takes long to measure and is almost always the same, with the texts it is about.
+struct Measured {
+    texts: String,
+    filters: [f64; 5],
+    /// The narrowest that a panel can be.
+    least: f64,
+}
+
+thread_local! {
+    static MEASURED: RefCell<Option<Measured>> = const { RefCell::new(None) };
+}
+
+/// Whatever the footer may say, but for the notices with a button.
+fn footer_texts() -> Vec<String> {
+    let t = tr();
+    let always = [t.paused, t.paused_until_tomorrow, t.paused_for_next_copy];
+    let refused = [t.copy_refused, t.text_not_saved, t.change_not_saved];
+    let mut all: Vec<String> = always.into_iter().chain(refused).map(String::from).collect();
+    all.push((t.still_to_paste)(100));
+    all.extend(Trouble::ALL.map(Trouble::text));
+    all.extend(About::ALL.map(About::keys));
+    all
+}
+
 impl Panel {
     /// `icon` is the frame of the menu bar icon, when there is one.
     pub fn new(mtm: MainThreadMarker, icon: Option<NSRect>, from_icon: bool) -> Retained<Panel> {
@@ -1179,6 +1218,7 @@ impl Panel {
             filter: Cell::new(0),
             can_fold: Cell::default(),
             icons: RefCell::default(),
+            thumbs: RefCell::default(),
             naming: RefCell::default(),
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
@@ -1218,8 +1258,30 @@ impl Panel {
         // SAFETY: NSObject's designated initializer.
         let this: Retained<Panel> = unsafe { msg_send![super(this), init] };
         this.load();
+        // Before the rest, which takes as long as they do.
+        this.start_thumbs();
         this.build();
         this
+    }
+
+    /// Has a thread make the small pictures of the rows that will be on show, from what the
+    /// history has. Never of a hidden clip.
+    fn start_thumbs(&self) {
+        let v = self.ivars();
+        let around = Sizes::LIST + FOOTER + MARGIN;
+        let mut room = app().settings().panel.height.map_or(MAX_LIST, |all| f64::from(all) - around);
+        let mut wanted = Vec::new();
+        for (row, e) in v.entries.borrow().iter().take(thumbs::MOST).enumerate() {
+            if room <= 0.0 {
+                break;
+            }
+            room -= self.height_of(*e, row == 0);
+            let clip = e.clip().and_then(|id| app().store().clip(id).ok().flatten());
+            if let Some(c) = clip.filter(|c| c.kind == Kind::Image && c.hidden.is_none()) {
+                wanted.extend(app().store().thumbnail(c.id).ok().flatten().map(|png| (c.id, png)));
+            }
+        }
+        v.thumbs.replace(Thumbs::start(wanted, v.sizes.tile));
     }
 
     /// Lays everything out at the usual size. From there the contents follow the window.
@@ -1252,6 +1314,11 @@ impl Panel {
         page.addSubview(&calendar);
 
         let names = [tr().all, tr().text, tr().images, tr().links, tr().files];
+        let (footers, notices) = (footer_texts(), [tr().did_delete, tr().did_pin].map(|done| several_clips(done, 100)));
+        let texts = footers.iter().chain(&notices).map(String::as_str).chain(names).chain([tr().undo]);
+        let texts = texts.collect::<Vec<_>>().join("\n");
+        let measured = MEASURED.with_borrow(|m| m.as_ref().filter(|m| m.texts == texts).map(|m| (m.filters, m.least)));
+        let mut filters = [0.0; 5];
         // Together in a view of their own, which begins where the list does.
         let group = NSView::new(mtm);
         let mut wide = 0.0;
@@ -1263,8 +1330,14 @@ impl Panel {
             // SAFETY: the constant is AppKit's own.
             b.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioButtonRole }));
             b.setAccessibilitySubrole(None);
-            b.sizeToFit();
-            let w = b.frame().size.width;
+            let w = measured.map_or_else(
+                || {
+                    b.sizeToFit();
+                    b.frame().size.width
+                },
+                |m| m.0[i],
+            );
+            filters[i] = w;
             if i > 0 {
                 wide += GAP;
             }
@@ -1340,14 +1413,6 @@ impl Panel {
             line.setAutoresizingMask(Follow::ViewWidthSizable);
             v.column.addSubview(line);
         }
-        let import = FilterButton::new(mtm, tr().import_from_maccy, false, self, sel!(importFromMaccy:));
-        // It chooses nothing, and does not stay down.
-        import.setButtonType(NSButtonType::MomentaryPushIn);
-        import.setRefusesFirstResponder(true);
-        import.sizeToFit();
-        import.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin);
-        v.column.addSubview(&import);
-        let _ = v.import.set(import);
         v.column.setFrame(rect(20.0, FOOTER + MARGIN + list / 2.0 - 40.0, WIDTH - 40.0, 80.0));
         v.column.setAutoresizingMask(Follow::ViewWidthSizable | Follow::ViewMinYMargin | Follow::ViewMaxYMargin);
         page.addSubview(&v.column);
@@ -1355,23 +1420,6 @@ impl Panel {
         v.hint.setFrame(rect(FOOTER_LEFT, 11.0, WIDTH - BUTTONS, 15.0));
         v.hint.setAutoresizingMask(Follow::ViewWidthSizable);
         page.addSubview(&v.hint);
-        // Its title and its action come with each notice.
-        // SAFETY: the action exists on this class.
-        let button = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str(tr().undo),
-                Some(self),
-                Some(sel!(undoLast:)),
-                mtm,
-            )
-        };
-        button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
-        button.setControlSize(NSControlSize::Small);
-        button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        button.setRefusesFirstResponder(true);
-        button.setHidden(true);
-        page.addSubview(&button);
-        let _ = v.notice_button.set(button);
         let gear = views::icon_button(mtm, "gearshape", tr().settings_and_more, self, sel!(openMenu:));
         let pause = views::icon_button(mtm, "pause.circle", "", self, sel!(togglePause:));
         for b in [&gear, &pause, &calendar] {
@@ -1390,20 +1438,19 @@ impl Panel {
         let _ = v.reset.set(reset);
 
         // The narrowest that shows every filter, and the footer whatever it says.
-        let t = tr();
-        let left = (t.still_to_paste)(100);
-        let texts = [t.paused, t.paused_until_tomorrow, t.paused_for_next_copy, &left];
-        let (troubles, keys) = (Trouble::ALL.map(Trouble::text), About::ALL.map(About::keys));
-        let texts = texts.into_iter().chain(troubles.iter().chain(&keys).map(String::as_str));
-        let footer = texts.chain([t.copy_refused, t.text_not_saved, t.change_not_saved]).map(|s| {
-            v.hint.setStringValue(&NSString::from_str(s));
-            // Margins included, which `intrinsicContentSize` leaves out.
-            v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
-        });
-        let notices = [t.did_delete, t.did_pin].map(|done| several_clips(done, 100));
-        let undo = notices.map(|n| self.show_notice(&n, (t.undo, sel!(undoLast:)))).into_iter().fold(0.0, f64::max);
-        self.end_notice();
-        let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
+        let measure = || {
+            let footer = footers.iter().map(|s| {
+                v.hint.setStringValue(&NSString::from_str(s));
+                // Margins included, which `intrinsicContentSize` leaves out.
+                v.hint.cell().map_or(0.0, |c| c.cellSize().width) + BUTTONS
+            });
+            let undo = notices.iter().map(|n| self.show_notice(n, (tr().undo, sel!(undoLast:)))).fold(0.0, f64::max);
+            self.end_notice();
+            let least = footer.chain([undo + BUTTONS]).fold(wide + 2.0 * MARGIN, f64::max).ceil();
+            MEASURED.set(Some(Measured { texts, filters, least }));
+            least
+        };
+        let least = measured.map_or_else(measure, |m| m.1);
         // The shortest one can make by hand has a title and two clips.
         let shortest = v.sizes.section(true) + 2.0 * v.sizes.row;
         v.window.setMinSize(NSSize::new(least, Sizes::LIST + shortest + FOOTER + MARGIN));
@@ -1539,21 +1586,37 @@ impl Panel {
         self.icon_buttons().for_each(|b| b.recolor());
         self.update_footer();
         v.empty.setTextColor(Some(&views::soft_text()));
-        for row in 0..v.table.numberOfRows() {
-            // Only those on show: the others are made when they appear.
-            let Some(cell) = v.table.viewAtColumn_row_makeIfNecessary(0, row, false) else { continue };
-            match (cell.downcast_ref::<ClipCell>(), cell.downcast_ref::<FoldTitle>()) {
-                (Some(clip), _) => clip.recolor(),
-                (_, Some(title)) => title.recolor(),
-                _ => cell.subviews().iter().filter_map(|l| l.downcast::<NSTextField>().ok()).for_each(|l| {
-                    l.setTextColor(Some(&views::small_text()));
-                }),
-            }
-        }
+        self.renew_icons(|cell| match (cell.downcast_ref::<ClipCell>(), cell.downcast_ref::<FoldTitle>()) {
+            (Some(clip), _) => clip.recolor(),
+            (_, Some(title)) => title.recolor(),
+            _ => cell.subviews().iter().filter_map(|l| l.downcast::<NSTextField>().ok()).for_each(|l| {
+                l.setTextColor(Some(&views::small_text()));
+            }),
+        });
         if v.preview.borrow().is_some() {
             self.close_preview();
             self.update_preview();
         }
+    }
+
+    /// Draws the icons again, or the same app would have one here and another one there, and
+    /// gives each row that is there to `and`. The others are made when they appear. Nothing
+    /// else in a row changes: over its title one may be writing a name.
+    pub fn renew_icons(&self, and: impl Fn(&NSView)) {
+        let v = self.ivars();
+        icons::forget();
+        v.icons.borrow_mut().clear();
+        let renew = RcBlock::new(|view: NonNull<NSTableRowView>, _: NSInteger| {
+            // SAFETY: AppKit passes a valid view.
+            let view = unsafe { view.as_ref() }.viewAtColumn(0).and_then(|v| v.downcast::<NSView>().ok());
+            let Some(view) = view else { return };
+            and(&view);
+            let Some(cell) = view.downcast_ref::<ClipCell>() else { return };
+            if let Some(icon) = cell.icon_of().and_then(|of| self.icon(&of)) {
+                cell.set_icon(&icon);
+            }
+        });
+        v.table.enumerateAvailableRowViewsUsingBlock(&renew);
     }
 
     /// Gives the keyboard to a text field, with the caret in the chosen color.
@@ -1590,6 +1653,8 @@ impl Panel {
         v.window.close();
         v.kept.take();
         v.icons.borrow_mut().clear();
+        // Its thread may still be at work: what it makes goes with it.
+        v.thumbs.take();
         *v.entries.borrow_mut() = Vec::new();
     }
 
@@ -2020,10 +2085,50 @@ impl Panel {
             let keys = system::describe(app().settings().hotkey);
             v.then.setStringValue(&NSString::from_str(&(tr().then_press)(&keys)));
         }
-        if let Some(import) = v.import.get() {
-            import.setHidden(!self.offers_import());
+        let offers = self.offers_import();
+        if offers || v.import.get().is_some() {
+            self.import_button().setHidden(!offers);
         }
         self.lay_empty();
+    }
+
+    /// Made only for those who have something to import.
+    fn import_button(&self) -> &FilterButton {
+        use NSAutoresizingMaskOptions as Follow;
+        self.ivars().import.get_or_init(|| {
+            let import = FilterButton::new(self.mtm(), tr().import_from_maccy, false, self, sel!(importFromMaccy:));
+            // It chooses nothing, and does not stay down.
+            import.setButtonType(NSButtonType::MomentaryPushIn);
+            import.setRefusesFirstResponder(true);
+            import.sizeToFit();
+            import.setAutoresizingMask(Follow::ViewMinXMargin | Follow::ViewMaxXMargin);
+            self.ivars().column.addSubview(&import);
+            import
+        })
+    }
+
+    /// Made for the first notice that has it. Its title and its action come with each one.
+    fn undo_button(&self) -> &NSButton {
+        self.ivars().notice_button.get_or_init(|| {
+            // SAFETY: the action exists on this class.
+            let button = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str(tr().undo),
+                    Some(self),
+                    Some(sel!(undoLast:)),
+                    self.mtm(),
+                )
+            };
+            button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+            button.setControlSize(NSControlSize::Small);
+            button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            button.setRefusesFirstResponder(true);
+            if let Some(page) = self.ivars().window.contentView() {
+                // Next to the text, for whoever goes from one thing to the next.
+                page.addSubview_positioned_relativeTo(&button, NSWindowOrderingMode::Above, Some(&self.ivars().hint));
+            }
+            button
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2214,15 +2319,17 @@ impl Panel {
     /// Gives the width of both.
     fn lay_notice(&self) -> f64 {
         let v = self.ivars();
-        let Some(b) = v.notice_button.get() else { return 0.0 };
         let room = v.window.frame().size.width - BUTTONS;
         let notice = v.notice.borrow();
         let button = notice.as_ref().filter(|_| v.brief.borrow().is_none()).map(|n| n.button);
-        b.setHidden(button.is_none());
+        if let Some(b) = v.notice_button.get() {
+            b.setHidden(button.is_none());
+        }
         let text = v.hint.cell().map_or(0.0, |c| c.cellSize().width).ceil();
         let (width, all) = match button {
             None => (room, text),
             Some((title, action)) => {
+                let b = self.undo_button();
                 b.setTitle(&NSString::from_str(&format!("{title}  ⌘Z")));
                 // The keys are said after the notice.
                 b.setAccessibilityLabel(Some(&NSString::from_str(title)));
@@ -2363,45 +2470,49 @@ impl Panel {
             cell.empty();
             return false;
         };
-        let front = (!cell.shows(&clip)).then(|| {
+        let of = (!cell.shows(&clip)).then(|| icon_of(&clip));
+        let front = of.as_ref().map(|of| {
             let thumb = || {
-                let png = app().store().thumbnail(id).ok().flatten()?;
-                views::square(&*picture(&png)?, v.sizes.tile)
+                let made = v.thumbs.borrow_mut().take(id);
+                let own = || views::square_pixels(&app().store().thumbnail(id).ok().flatten()?, v.sizes.tile);
+                views::from_pixels(&made.or_else(own)?, v.sizes.tile)
             };
             let thumb = if clip.kind == Kind::Image { thumb() } else { None };
-            thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture)
+            thumb.map_or_else(|| Front::of(&clip, self.icon(of)), Front::Picture)
         });
         let nth = (nth <= 9).then_some(nth as usize);
         cell.show(v.table.frame().size.width, clip, front, &v.words.borrow(), system::now());
+        if of.is_some() {
+            cell.set_icon_of(of);
+        }
         cell.set_nth(nth);
         cell.set_order(self.order(id));
         cell.set_next(nth == Some(1) && self.nothing_selected());
         true
     }
 
-    /// Icon of the source app, or of the file type for files.
-    fn icon(&self, clip: &copylatch_core::Clip) -> Option<Retained<NSImage>> {
-        let key = match clip.kind {
-            Kind::File => file_type(&app().store().first_file(clip.id).ok().flatten().unwrap_or_default()).to_string(),
-            _ => clip.app_id.clone().unwrap_or_default(),
-        };
+    fn icon(&self, of: &IconOf) -> Option<Retained<NSImage>> {
         let sizes = &self.ivars().sizes;
         let load = || {
-            if clip.kind != Kind::File {
-                return views::app_icon(&key, sizes);
-            }
+            let kind = match of {
+                IconOf::App(id) => return icons::of_app(id, sizes, system::now()),
+                IconOf::File(kind) => kind,
+            };
             // By type, not by path: looking at the file could make macOS ask for
             // access to the user's folders.
             #[allow(deprecated)]
-            let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(&key));
+            let icon = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(kind));
             sizes.icon(&icon, views::FILE)
         };
-        self.ivars()
-            .icons
-            .borrow_mut()
-            .entry(format!("{:?} {key}", clip.kind == Kind::File))
-            .or_insert_with(load)
-            .clone()
+        // As the window looks, and not as whatever macOS was drawing before.
+        let look = self.ivars().window.effectiveAppearance();
+        let draw = || {
+            let icon = RefCell::new(None);
+            look.performAsCurrentDrawingAppearance(&StackBlock::new(|| _ = icon.replace(load())));
+            icon.take()
+        };
+        let key = format!("{} {of:?}", look.name());
+        self.ivars().icons.borrow_mut().entry(key).or_insert_with(draw).clone()
     }
 
     /// With several clips, macOS asks their rows one after the other, from the top. They
@@ -4110,6 +4221,12 @@ impl Panel {
     #[cfg(feature = "self-test")]
     pub fn mouse_is_at(&self, at: NSPoint) {
         self.ivars().mouse.set(at);
+    }
+
+    /// The next panel measures its texts again.
+    #[cfg(feature = "self-test")]
+    pub fn forget_measures() {
+        MEASURED.take();
     }
 
     /// The button of what the footer says, when it has one.

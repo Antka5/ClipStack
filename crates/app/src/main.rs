@@ -5,6 +5,7 @@ mod app;
 #[cfg(feature = "self-test")]
 mod demo;
 mod editor;
+mod icons;
 mod images;
 mod incoming;
 mod login;
@@ -22,6 +23,7 @@ mod share;
 mod sounds;
 mod strings;
 mod system;
+mod thumbs;
 mod trouble;
 mod uninstall;
 mod update;

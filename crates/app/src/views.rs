@@ -1,6 +1,8 @@
 //! Small building blocks shared by the panel, the preview and the settings.
 
 use crate::app::app;
+use crate::icons;
+use crate::images;
 use crate::strings::{self, tr};
 use crate::system;
 use crate::voice;
@@ -25,13 +27,14 @@ use objc2_app_kit::{
     NSImageInterpolation, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLayoutManager, NSLineBreakMode,
     NSLineCapStyle, NSLineJoinStyle, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSearchFieldCell,
     NSTableCellView, NSTableRowView, NSTableView, NSTextAlignment, NSTextContainer, NSTextField, NSTextStorage,
-    NSTextView, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWorkspace,
+    NSTextView, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule, NSWindowOrderingMode,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSCalendar, NSCalendarUnit, NSDate, NSDateFormatter, NSDateFormatterStyle, NSEdgeInsets, NSInsetRect,
     NSInteger, NSLocale, NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -436,11 +439,35 @@ pub fn shrink(image: &NSImage, side: f64) -> Option<Retained<NSImage>> {
     redraw(image, side, rect(0.0, 0.0, side, side))
 }
 
-/// The square of a picture that a tile shows.
-pub fn square(picture: &NSImage, side: f64) -> Option<Retained<NSImage>> {
-    let pixels = picture.representations().firstObject()?;
-    let size = NSSize::new(pixels.pixelsWide() as f64, pixels.pixelsHigh() as f64);
-    redraw(picture, side, fill_square(size, side))
+/// The pixels of the square that a tile shows, from the file of a picture. On any thread.
+pub fn square_pixels(file: &[u8], side: f64) -> Option<Vec<u8>> {
+    images::square(file, side, |size| fill_square(size, side))
+}
+
+/// A square image, from as many pixels as `redraw` would give it.
+pub fn from_pixels(all: &[u8], side: f64) -> Option<Retained<NSImage>> {
+    let bitmap = square_bitmap(side)?;
+    let line = (side * 2.0) as usize * 4;
+    if line == 0 || all.len() != line * (line / 4) {
+        return None;
+    }
+    let row = bitmap.bytesPerRow() as usize;
+    for (y, from) in all.chunks_exact(line).enumerate() {
+        // SAFETY: the bitmap has this many rows of its own, each at least as long.
+        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), bitmap.bitmapData().add(y * row), line) };
+    }
+    Some(square_image(&bitmap, side))
+}
+
+/// The opposite: the pixels of an image made here, and its side.
+pub fn pixels_of(image: &NSImage) -> Option<(Vec<u8>, f64)> {
+    let bitmap = image.representations().firstObject()?.downcast::<NSBitmapImageRep>().ok()?;
+    let (line, row) = (bitmap.pixelsWide() as usize * 4, bitmap.bytesPerRow() as usize);
+    let line_at = |y: usize| {
+        // SAFETY: the bitmap has this many rows, each at least as long.
+        unsafe { std::slice::from_raw_parts(bitmap.bitmapData().add(y * row), line) }
+    };
+    Some(((0..bitmap.pixelsHigh() as usize).flat_map(line_at).copied().collect(), image.size().width))
 }
 
 /// Where a picture goes to fill a square, with its longer side out of it. Of a tall one,
@@ -455,6 +482,17 @@ fn fill_square(picture: NSSize, side: f64) -> NSRect {
 
 /// A square image with only the pixels for the screen, and another one drawn on it.
 fn redraw(image: &NSImage, side: f64, place: NSRect) -> Option<Retained<NSImage>> {
+    let bitmap = square_bitmap(side)?;
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    context.setImageInterpolation(NSImageInterpolation::High);
+    image.drawInRect(place);
+    NSGraphicsContext::restoreGraphicsState_class();
+    Some(square_image(&bitmap, side))
+}
+
+fn square_bitmap(side: f64) -> Option<Retained<NSBitmapImageRep>> {
     let pixels = (side * 2.0) as NSInteger;
     // SAFETY: a null plane pointer makes the bitmap allocate its own memory.
     let bitmap = unsafe {
@@ -463,22 +501,25 @@ fn redraw(image: &NSImage, side: f64, place: NSRect) -> Option<Retained<NSImage>
         )
     }?;
     bitmap.setSize(NSSize::new(side, side));
-    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&context));
-    context.setImageInterpolation(NSImageInterpolation::High);
-    image.drawInRect(place);
-    NSGraphicsContext::restoreGraphicsState_class();
-    let small = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
-    small.addRepresentation(&bitmap);
-    Some(small)
+    Some(bitmap)
+}
+
+fn square_image(bitmap: &NSBitmapImageRep, side: f64) -> Retained<NSImage> {
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
+    image.addRepresentation(bitmap);
+    image
+}
+
+/// Where an app is, if it is installed.
+pub fn app_path(id: &str) -> Option<String> {
+    let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?;
+    Some(url.path()?.to_string())
 }
 
 /// The icon of an app, if it is installed.
 pub fn app_icon(id: &str, sizes: &Sizes) -> Option<Retained<NSImage>> {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let path = workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?.path()?;
-    sizes.icon(&workspace.iconForFile(&path), APP)
+    let path = NSString::from_str(&app_path(id)?);
+    sizes.icon(&NSWorkspace::sharedWorkspace().iconForFile(&path), APP)
 }
 
 pub fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
@@ -1172,6 +1213,13 @@ pub fn clip_color(c: &Clip) -> Option<[u8; 4]> {
     text::color(&c.title).filter(|_| c.kind == Kind::Text)
 }
 
+/// The identifier of an app, or a type of file.
+#[derive(Clone, Debug)]
+pub enum IconOf {
+    App(String),
+    File(String),
+}
+
 /// What comes before the text of a clip.
 pub enum Front {
     /// Of an app or of a file. It has a shape of its own.
@@ -1371,17 +1419,23 @@ pub struct CellIvars {
     next: Cell<bool>,
     /// Its place among the chosen clips, which takes the room of the other one.
     order: Cell<Option<usize>>,
-    /// Of an app or of a file. Without one there is the tile.
-    icon: Retained<NSImageView>,
-    tile: Retained<Tile>,
+    /// Of an app or of a file. Without one there is the tile. No row needs all of its parts:
+    /// these, the marks and the badge are made for the first clip that has them.
+    icon: OnceCell<Retained<NSImageView>>,
+    /// When its icon was drawn: `icons::look`.
+    look: Cell<u32>,
+    /// As the row says it. By now the clip may have another one, if it was copied again while
+    /// a name is being written.
+    icon_of: RefCell<Option<IconOf>>,
+    tile: OnceCell<Retained<Tile>>,
     title: Retained<NSTextField>,
     /// The words of the search in the title, in UTF-16 units.
     found: RefCell<Vec<Range<usize>>>,
     /// The colors behind them.
-    marks: Retained<Flipped>,
+    marks: OnceCell<Retained<Flipped>>,
     subtitle: Retained<NSTextField>,
     /// Behind the number of a chosen clip.
-    badge: Retained<NSView>,
+    badge: OnceCell<Retained<NSView>>,
     key: Retained<NSTextField>,
     /// Around what is selected, with Increase Contrast.
     edge: Retained<NSView>,
@@ -1417,11 +1471,10 @@ define_class!(
                 fill(self, selected.then(|| color(tint)).as_deref(), 7.0);
                 self.round_ends(selected);
                 if self.ivars().order.get().is_some() {
-                    let badge = &self.ivars().badge;
+                    let badge = self.badge();
                     fill(badge, Some(&color_over(tint)), badge.frame().size.height / 2.0);
                 }
-                let marks = self.ivars().marks.subviews();
-                if !marks.is_empty() {
+                if let Some(marks) = self.ivars().marks.get().map(|m| m.subviews()).filter(|m| !m.is_empty()) {
                     let mark = color_behind(tint, selected);
                     marks.iter().for_each(|m| fill(&m, Some(&mark), 3.0));
                 }
@@ -1463,8 +1516,6 @@ impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
         #[cfg(feature = "self-test")]
         crate::selftest::CELLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let icon = NSImageView::new(mtm);
-        icon.setImageScaling(NSImageScaling::ScaleNone);
         let title = label(mtm, "", 0.0, &title_text());
         title.setFont(Some(&title_font(&sizes)));
         if sizes.lines > 2 {
@@ -1477,8 +1528,6 @@ impl ClipCell {
         let subtitle = label(mtm, "", 11.0 * sizes.scale, &small_text());
         subtitle.setHidden(sizes.lines == 1);
         let key = label(mtm, "", 11.0 * sizes.scale, &small_text());
-        let badge = NSView::new(mtm);
-        badge.setHidden(true);
         let this = Self::alloc(mtm).set_ivars(CellIvars {
             sizes,
             id: Cell::new(0),
@@ -1487,23 +1536,71 @@ impl ClipCell {
             nth: Cell::new(None),
             next: Cell::new(false),
             order: Cell::new(None),
-            icon,
-            tile: Tile::new(mtm, CORNERS * sizes.tile),
+            icon: OnceCell::new(),
+            look: Cell::default(),
+            icon_of: RefCell::default(),
+            tile: OnceCell::new(),
             title,
             found: RefCell::default(),
-            marks: Flipped::new(mtm, NSRect::ZERO),
+            marks: OnceCell::new(),
             subtitle,
-            badge,
+            badge: OnceCell::new(),
             key,
             edge: NSView::new(mtm),
         });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 100.0, sizes.row)] };
         let v = this.ivars();
-        for part in [&*v.edge, &v.icon, &v.tile, &v.marks, &v.title, &v.subtitle, &v.badge, &v.key] {
+        for part in [&*v.edge, &v.title, &v.subtitle, &v.key] {
             this.addSubview(part);
         }
         this
+    }
+
+    fn icon(&self) -> &NSImageView {
+        self.ivars().icon.get_or_init(|| {
+            let (icon, around) = (NSImageView::new(self.mtm()), -self.ivars().sizes.shadow());
+            icon.setImageScaling(NSImageScaling::ScaleNone);
+            icon.setFrame(NSInsetRect(self.front(), around, around));
+            self.put_behind(&icon, &self.ivars().title);
+            icon
+        })
+    }
+
+    fn tile(&self) -> &Tile {
+        self.ivars().tile.get_or_init(|| {
+            let tile = Tile::new(self.mtm(), CORNERS * self.ivars().sizes.tile);
+            tile.setFrame(self.front());
+            tile.select(self.backgroundStyle() == NSBackgroundStyle::Emphasized);
+            self.put_behind(&tile, &self.ivars().title);
+            tile
+        })
+    }
+
+    fn marks(&self) -> &Flipped {
+        self.ivars().marks.get_or_init(|| {
+            let marks = Flipped::new(self.mtm(), NSRect::ZERO);
+            self.put_behind(&marks, &self.ivars().title);
+            marks
+        })
+    }
+
+    fn badge(&self) -> &NSView {
+        self.ivars().badge.get_or_init(|| {
+            let badge = NSView::new(self.mtm());
+            self.put_behind(&badge, &self.ivars().key);
+            badge
+        })
+    }
+
+    fn put_behind(&self, part: &NSView, other: &NSView) {
+        self.addSubview_positioned_relativeTo(part, NSWindowOrderingMode::Below, Some(other));
+    }
+
+    /// Where what comes before the text is, whatever the width.
+    fn front(&self) -> NSRect {
+        let s = &self.ivars().sizes;
+        rect(Sizes::LEFT, ((s.row - s.tile) / 2.0).floor(), s.tile, s.tile)
     }
 
     /// What the arrows read, and the keys that use the clip.
@@ -1528,12 +1625,17 @@ impl ClipCell {
             v.subtitle.setTextColor(Some(&small_text()));
         }
         self.color_key();
-        v.tile.select(selected);
+        if let Some(tile) = v.tile.get() {
+            tile.select(selected);
+        }
     }
 
-    /// Whether this very clip is on show already, and nothing about it has changed.
+    /// Whether this very clip is on show already, and nothing about it has changed. An icon
+    /// changes with the look, also in a row that was out of sight by then.
     pub fn shows(&self, clip: &Clip) -> bool {
-        self.ivars().shown.borrow().as_ref().is_some_and(|(shown, _)| shown == clip)
+        let v = self.ivars();
+        let old = v.icon.get().is_some_and(|i| !i.isHidden()) && v.look.get() != icons::look();
+        !old && v.shown.borrow().as_ref().is_some_and(|(shown, _)| shown == clip)
     }
 
     /// Writes only what is not there yet, because the row may already be about this clip.
@@ -1544,11 +1646,15 @@ impl ClipCell {
         v.expires.set(clip.hidden.is_some());
         if let Some(front) = front {
             let front = clip_color(&clip).map_or(front, Front::Color);
-            let icon = if let Front::Icon(icon) = &front { Some(&**icon) } else { None };
-            v.icon.setImage(icon);
-            v.icon.setHidden(icon.is_none());
-            v.tile.setHidden(icon.is_some());
-            if icon.is_some() { v.tile.empty() } else { v.tile.show(front) }
+            if let Front::Icon(icon) = &front {
+                self.set_icon(icon);
+                self.icon().setHidden(false);
+                self.leave_tile();
+            } else {
+                self.tile().show(front);
+                self.tile().setHidden(false);
+                self.leave_icon();
+            }
         }
         // The time of the day, for the days, and how long ago it was.
         let minutes = [now / 60_000, (now - clip.last_at) / 60_000];
@@ -1578,14 +1684,45 @@ impl ClipCell {
         }
     }
 
+    /// As the Mac looks now.
+    pub fn set_icon(&self, icon: &NSImage) {
+        self.icon().setImage(Some(icon));
+        self.ivars().look.set(icons::look());
+    }
+
+    /// What the icon here is of, if there is one.
+    pub fn icon_of(&self) -> Option<IconOf> {
+        let v = self.ivars();
+        v.icon.get().filter(|i| !i.isHidden()).and_then(|_| v.icon_of.borrow().clone())
+    }
+
+    pub fn set_icon_of(&self, of: Option<IconOf>) {
+        self.ivars().icon_of.replace(of);
+    }
+
+    fn leave_icon(&self) {
+        if let Some(icon) = self.ivars().icon.get() {
+            icon.setImage(None);
+            icon.setHidden(true);
+        }
+        self.set_icon_of(None);
+    }
+
+    /// Hides it, and keeps nothing of what it had.
+    fn leave_tile(&self) {
+        if let Some(tile) = self.ivars().tile.get().filter(|t| !t.isHidden()) {
+            tile.setHidden(true);
+            tile.empty();
+        }
+    }
+
     /// Nothing of the clip that was here stays, also for VoiceOver.
     pub fn empty(&self) {
         let v = self.ivars();
         v.id.set(0);
         v.expires.set(false);
-        v.icon.setImage(None);
-        v.tile.setHidden(true);
-        v.tile.empty();
+        self.leave_icon();
+        self.leave_tile();
         v.subtitle.setStringValue(ns_string!(""));
         self.set_nth(None);
         self.set_order(None);
@@ -1676,7 +1813,9 @@ impl ClipCell {
         v.key.setStringValue(&NSString::from_str(&text));
         let chosen = v.order.get().is_some();
         v.key.setAlignment(if chosen { NSTextAlignment::Center } else { NSTextAlignment::Right });
-        v.badge.setHidden(!chosen);
+        if chosen || v.badge.get().is_some() {
+            self.badge().setHidden(!chosen);
+        }
         self.color_key();
     }
 
@@ -1700,18 +1839,20 @@ impl ClipCell {
     /// memory.
     fn place_marks(&self) {
         let v = self.ivars();
-        let (found, there) = (v.found.borrow(), v.marks.subviews());
+        let found = v.found.borrow();
         if found.is_empty() {
-            return v.marks.setSubviews(&NSArray::new());
+            return v.marks.get().map_or((), |m| m.setSubviews(&NSArray::new()));
         }
-        v.marks.setFrame(v.title.frame());
+        let marks = self.marks();
+        marks.setFrame(v.title.frame());
+        let there = marks.subviews();
         let mut there = there.iter();
         for r in places(&v.title, &found) {
             // A little wider than the word, and apart from the one on the next line.
             let r = NSInsetRect(r, -1.0, 0.5);
             match there.next() {
                 Some(mark) => mark.setFrame(r),
-                None => v.marks.addSubview(&Flipped::new(self.mtm(), r)),
+                None => marks.addSubview(&Flipped::new(self.mtm(), r)),
             }
         }
         there.for_each(|mark| mark.removeFromSuperview());
@@ -1724,15 +1865,13 @@ impl ClipCell {
         let v = self.ivars();
         let (s, width) = (&v.sizes, self.frame().size.width);
         let centered = |height: f64| ((s.row - height) / 2.0).floor();
-        let tile = rect(Sizes::LEFT, centered(s.tile), s.tile, s.tile);
-        v.tile.setFrame(tile);
-        v.icon.setFrame(NSInsetRect(tile, -s.shadow(), -s.shadow()));
-
         // Round with one figure, and longer with more.
         let badge = NSSize::new((v.key.intrinsicContentSize().width + 6.0).max(s.detail + 4.0).ceil(), s.detail + 4.0);
         let key = if v.order.get().is_some() { badge.width } else { 32.0 };
         v.key.setFrame(rect(width - 10.0 - key, centered(s.detail), key, s.detail));
-        v.badge.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
+        if let Some(b) = v.badge.get() {
+            b.setFrame(rect(width - 10.0 - badge.width, centered(s.detail) - 2.0, badge.width, badge.height));
+        }
 
         let x = s.text();
         // In a very wide panel a text stops before the end of the row. macOS draws it
@@ -2133,6 +2272,14 @@ define_class!(
             // Less than half a point is only rounding. Pulled beyond its ends, it has no more.
             self.ivars().over.show(seen.origin.y - all.origin.y > 0.5);
             self.ivars().under.show(all.max().y - seen.max().y > 0.5);
+        }
+
+        /// It may come after macOS has told that the colors are others.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // SAFETY: same signature as the overridden method.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            app().with_panel(|p| p.renew_icons(|_| ()));
         }
     }
 );
