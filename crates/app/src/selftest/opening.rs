@@ -353,6 +353,70 @@ fn app_icons(mtm: MainThreadMarker, board: &NSPasteboard) {
         before.4[1].0.starts_with("Safari") && from.starts_with("Notes") && are(1, of_notes(shade(false, false)))
     });
     app().close_panel();
+
+    // An app may be gone, or be there again, by the time its icon is drawn again.
+    extern "C-unwind" fn nowhere(_: &AnyObject, _: Sel, _: &NSString) -> *mut AnyObject {
+        std::ptr::null_mut()
+    }
+    let nowhere: extern "C-unwind" fn(&AnyObject, Sel, &NSString) -> *mut AnyObject = nowhere;
+    // SAFETY: as above, and no address is an answer that this method gives.
+    let nowhere = unsafe {
+        std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, &NSString) -> *mut AnyObject, Imp>(nowhere)
+    };
+    let place = sel!(URLForApplicationWithBundleIdentifier:);
+    delete_all();
+    let key = format!("{}{} nota", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P67d1c");
+    for text in ["nota una", "altro", "nota due", "#3366cc", &key] {
+        copy(mtm, board, "Safari", &[&[(uti::TEXT, text.as_bytes())]]);
+    }
+    let fronts = || -> Vec<_> {
+        let front = |c: &Retained<ClipCell>| {
+            let icon = find::<NSImageView>(c).iter().any(|i| !i.isHidden());
+            let tile = find::<Tile>(c).into_iter().find(|t| !t.isHidden());
+            let front = match (icon, tile) {
+                (true, None) => "icon",
+                (false, Some(tile)) => tile.symbol().unwrap_or("color"),
+                _ => "both or none",
+            };
+            (list().rowForView(c), front)
+        };
+        let mut all: Vec<_> = clips(&list()).iter().map(front).collect();
+        all.sort();
+        all.into_iter().map(|(_, front)| front).collect()
+    };
+    let search = |words: &str| {
+        app().with_panel(|p| p.type_text(words));
+        spin(mtm, 0.1);
+    };
+    let there = answer_setting(place, nowhere);
+    app().open_panel(false);
+    spin(mtm, 0.1);
+    let mut wrong = Vec::new();
+    let mut see = |when: &str, all: bool, gone: bool, dark: bool| {
+        let front = if gone { "app.dashed" } else { "icon" };
+        let right = if all { vec!["key", "color", front, front, front] } else { vec![front; 2] };
+        let there = fronts();
+        if there != right || !gone && !are(1, shade(dark, false)) {
+            wrong.push(format!("{when}, gone {gone}: {there:?}"));
+        }
+    };
+    see("opened", true, true, false);
+    // The rows stay, or some go because of a search and come back after.
+    for searching in [false, true] {
+        for (gone, dark) in [(false, true), (true, false)] {
+            search(if searching { "nota" } else { "" });
+            answer_setting(place, if gone { nowhere } else { there });
+            turn_to(dark);
+            see("told", !searching, gone, dark);
+            search(if searching { "" } else { "nota" });
+            see("searched", searching, gone, dark);
+            search("");
+            see("all of them", true, gone, dark);
+        }
+    }
+    check!(format!("an app that is gone or back changes its icon and nothing else {wrong:?}"), wrong.is_empty());
+    app().close_panel();
+    answer_setting(place, there);
     asks.into_iter().zip(real.0).for_each(|(a, real)| _ = answer_setting(a, real));
     answer_setting(sel!(accessibilityDisplayShouldIncreaseContrast), real.1);
     icons::forget();
