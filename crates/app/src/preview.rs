@@ -99,10 +99,8 @@ impl Subject {
 
 /// What is on show and the parts of its page.
 struct Shown {
-    /// Nothing with several clips.
-    id: Option<i64>,
-    /// It is a hidden clip, and its last fact is the time it still has.
-    expires: bool,
+    /// As it was then. Nothing with several clips.
+    clip: Option<Clip>,
     /// Whether the mouse makes its picture larger, and whether it has.
     grows: bool,
     large: bool,
@@ -115,6 +113,12 @@ struct Shown {
     buttons: Retained<Flipped>,
     /// Right now, also on its way to another one.
     extent: Cell<Extent>,
+}
+
+impl Shown {
+    fn id(&self) -> Option<i64> {
+        self.clip.as_ref().map(|c| c.id)
+    }
 }
 
 /// How large everything is.
@@ -208,11 +212,11 @@ impl Preview {
     /// Shows what is selected next to the main window, on its left or right, within the
     /// screen. Pictures are small, or as large as they can be. True when the window is not
     /// there yet, and `grow` has to take it.
-    pub fn show(&self, what: &Subject, target: &Panel, main: &NSWindow, left: bool, large: bool) -> bool {
+    pub fn show(&self, what: Subject, target: &Panel, main: &NSWindow, left: bool, large: bool) -> bool {
         let Some(screen) = main.screen().map(|s| s.visibleFrame()) else { return false };
         let mtm = target.mtm();
         let panel = main.frame();
-        let (facts, actions, pixels) = match what {
+        let (facts, actions, pixels) = match &what {
             Subject::One(clip) => (facts(clip), actions(clip, target), clip.size),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
@@ -233,7 +237,7 @@ impl Preview {
         let grows = sizes.is_some_and(|[small, large]| small != large);
         let large = large && grows;
 
-        let content = match what {
+        let content = match &what {
             Subject::One(clip) if clip.hidden.is_some() => hidden(mtm, clip, target.reveals(clip.id)),
             Subject::One(clip) => content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor()),
             Subject::Several(several) => Some(several.list(mtm)),
@@ -253,7 +257,7 @@ impl Preview {
         let to = around(size);
         let from = match (self.shown.borrow().as_ref(), sizes) {
             // From where it is, even halfway.
-            (Some(s), _) if s.large && large || s.id == what.id() && s.large != large => s.extent.get(),
+            (Some(s), _) if s.large && large || s.id() == what.id() && s.large != large => s.extent.get(),
             // Or as it would be without the mouse.
             (_, Some([small, _])) if large => around(small),
             _ => to,
@@ -272,8 +276,8 @@ impl Preview {
         columns.iter().for_each(|c| page.addSubview(c));
         page.addSubview(&buttons);
         let extent = Cell::new(from);
-        let expires = matches!(&what, Subject::One(c) if c.hidden.is_some());
-        let shown = Shown { id: what.id(), expires, grows, large, page, content, size, columns, buttons, extent };
+        let clip = if let Subject::One(clip) = what { Some(clip) } else { None };
+        let shown = Shown { clip, grows, large, page, content, size, columns, buttons, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
@@ -342,8 +346,9 @@ impl Preview {
     /// stays where it was scrolled to, and the buttons under the mouse.
     pub fn count_down(&self) {
         let shown = self.shown.borrow();
-        let hidden = shown.as_ref().filter(|s| s.expires);
-        let Some((id, column)) = hidden.and_then(|s| s.id.zip(s.columns.last())) else { return };
+        // The time a hidden one still has is its last fact.
+        let hidden = shown.as_ref().filter(|s| s.clip.as_ref().is_some_and(|c| c.hidden.is_some()));
+        let Some((id, column)) = hidden.and_then(|s| s.id().zip(s.columns.last())) else { return };
         let hidden = app().store().clip(id).ok().flatten().and_then(|c| c.hidden);
         let value = column.subviews().lastObject().and_then(|v| v.downcast::<NSTextField>().ok());
         if let Some((hidden, value)) = hidden.zip(value) {
@@ -355,9 +360,16 @@ impl Preview {
         }
     }
 
+    /// Whether the clip on show is no longer as it was, or cannot be read any more.
+    pub fn is_old(&self) -> bool {
+        let shown = self.shown.borrow();
+        let clip = shown.as_ref().and_then(|s| s.clip.as_ref());
+        clip.is_some_and(|c| app().store().clip(c.id).ok().flatten().as_ref() != Some(c))
+    }
+
     /// Whether this clip is on show, with a picture that should not have that size.
     pub fn differs(&self, id: i64, large: bool) -> bool {
-        self.shown.borrow().as_ref().is_some_and(|s| s.id == Some(id) && s.grows && s.large != large)
+        self.shown.borrow().as_ref().is_some_and(|s| s.id() == Some(id) && s.grows && s.large != large)
     }
 
     /// Whether the mouse, at a point of the window, is on the picture. A large one
@@ -372,7 +384,7 @@ impl Preview {
     /// The clip on show, when it is only one.
     #[cfg(feature = "self-test")]
     pub fn clip(&self) -> Option<i64> {
-        self.shown.borrow().as_ref().and_then(|s| s.id)
+        self.shown.borrow().as_ref().and_then(|s| s.id())
     }
 
     /// Whether the picture is large. Nothing while it changes size.

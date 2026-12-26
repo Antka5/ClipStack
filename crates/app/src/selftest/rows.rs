@@ -783,7 +783,7 @@ fn fold_shots(mtm: MainThreadMarker, dir: &Path) {
 
 /// How a view is getting to its place: for how long, and the curve. Nothing when it is
 /// there already.
-fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
+pub(super) fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
     let layer = view.layer()?;
     // SAFETY: methods of CALayer, CAAnimation and CAMediaTimingFunction, with their types.
     unsafe {
@@ -1191,7 +1191,7 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("the history is a good one for the steps that follow", !app().store().is_damaged());
 }
 
-fn known(before: &[Retained<ClipCell>], cell: &Retained<ClipCell>) -> bool {
+pub(super) fn known(before: &[Retained<ClipCell>], cell: &Retained<ClipCell>) -> bool {
     before.iter().any(|c| Retained::as_ptr(c) == Retained::as_ptr(cell))
 }
 
