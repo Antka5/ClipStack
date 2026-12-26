@@ -257,6 +257,8 @@ pub fn hold_back(count: isize) {
 /// decodes, and so does the reading of a piece.
 pub struct Pictures {
     pub decoded: AtomicU32,
+    /// Of the last one.
+    pub clip: AtomicI64,
     pub most_decoded: AtomicU32,
     pub pieces: AtomicU32,
     pub most_pieces: AtomicU32,
@@ -264,12 +266,14 @@ pub struct Pictures {
 
 pub static PICTURES: Pictures = Pictures {
     decoded: AtomicU32::new(0),
+    clip: AtomicI64::new(0),
     most_decoded: AtomicU32::new(u32::MAX),
     pieces: AtomicU32::new(0),
     most_pieces: AtomicU32::new(u32::MAX),
 };
 
-pub fn hold_picture() {
+pub fn hold_picture(clip: i64) {
+    PICTURES.clip.store(clip, Relaxed);
     let nth = PICTURES.decoded.fetch_add(1, Relaxed) + 1;
     while nth > PICTURES.most_decoded.load(Relaxed) {
         std::thread::sleep(std::time::Duration::from_millis(1));

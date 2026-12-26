@@ -4,6 +4,7 @@ use super::{HAND, MACCY};
 use crate::app::app;
 use crate::images::CgImage;
 use crate::pasteboard::Origin;
+use crate::preview::Preview;
 use crate::update::Release;
 use crate::views::{ClipCell, Flipped, HoverTable, IconButton};
 use crate::{system, update};
@@ -23,7 +24,8 @@ use objc2_app_kit::{
     NSEventTrackingRunLoopMode, NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
     NSGraphicsContext, NSImage, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuItem, NSPasteboard, NSPasteboardItem,
     NSPasteboardItemDataProvider, NSPasteboardWriting, NSScreen, NSScrollView, NSSearchField, NSSearchFieldCell,
-    NSSpringLoadingHighlight, NSStringDrawing, NSTableView, NSTextField, NSView, NSWindow, NSWorkspace,
+    NSSpringLoadingHighlight, NSStringDrawing, NSSystemColorsDidChangeNotification, NSTableView, NSTextField, NSView,
+    NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSNotFound, NSNotification, NSNotificationCenter,
@@ -842,6 +844,19 @@ pub(super) fn preview(mtm: MainThreadMarker) -> Option<NSRect> {
 /// The same, once the mouse has made its picture large, or its absence small.
 pub(super) fn resized(mtm: MainThreadMarker, large: bool) -> Option<NSRect> {
     settled_preview(mtm, Some(large))
+}
+
+/// macOS says that its colors have changed.
+pub(super) fn new_colors() {
+    // SAFETY: the constant is AppKit's own, and nothing goes with the notification.
+    unsafe {
+        NSNotificationCenter::defaultCenter().postNotificationName_object(NSSystemColorsDidChangeNotification, None)
+    }
+}
+
+/// Whether another preview takes the place of this one.
+pub(super) fn made_anew(mtm: MainThreadMarker, old: &Rc<Preview>) -> bool {
+    wait(mtm, &|| app().with_panel(|p| p.preview()).flatten().is_some_and(|p| !Rc::ptr_eq(&p, old)))
 }
 
 /// Where the panel is.

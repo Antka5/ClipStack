@@ -1,8 +1,8 @@
 //! What is copied, from which app, and what is never kept.
 
 use super::helpers::{
-    Item, OtherApp, PASSWORD_PAGE, copy, cut, find, items, look_at_board, meddle, origin, painting, pause, press,
-    preview, says, see_preview, shoot, spin, titles, wait, wait_long, write_items,
+    Item, OtherApp, PASSWORD_PAGE, copy, cut, find, items, look_at_board, made_anew, meddle, new_colors, origin,
+    painting, pause, press, preview, says, see_preview, shoot, spin, titles, wait, wait_long, write_items,
 };
 use super::{FAILED, HELD, LATER, PATIENCE, STORING, UNSEEN};
 use crate::app::app;
@@ -903,6 +903,39 @@ pub(super) fn hiding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path, sh
     press(mtm, 125, "\u{F701}", none);
     see_preview(mtm);
     check!("and so does going to another clip", was_shown && shows(&clip.title) && !shows(&one));
+    // The colors of the Mac, or the size of the panel, make the preview again.
+    let resize = || {
+        let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+        let mut to = window.frame();
+        to.size.height -= 20.0;
+        window.setFrame_display(to, false);
+    };
+    let on_show = || app().with_panel(|p| p.preview()).flatten();
+    let secret = app().with_panel(|p| p.selected()).flatten().expect("the key");
+    let other = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    for (what, change) in [("colors", &new_colors as &dyn Fn()), ("size", &resize)] {
+        for revealed in [true, false] {
+            push(if revealed { tr().show } else { tr().hide });
+            let (before, old) = (shows(&one), on_show().expect("a preview"));
+            change();
+            let again = made_anew(mtm, &old);
+            check!(format!("a new {what} leaves a key as it was, revealed: {revealed}"), {
+                before == revealed && again && shows(&one) == revealed && shows(&clip.title) != revealed
+            });
+        }
+        push(tr().show);
+        let before = shows(&one);
+        change();
+        app().with_panel(|p| p.select_clip(other));
+        let at_once = side().is_none() || !shows(&one);
+        see_preview(mtm);
+        let away = !shows(&one);
+        app().with_panel(|p| p.select_clip(secret));
+        see_preview(mtm);
+        check!(format!("and one that is no longer selected goes back to dots, new {what}"), {
+            before && at_once && away && shows(&clip.title) && !shows(&one)
+        });
+    }
     check!("a search does not find it", titles("ghp").is_empty() && titles("3f9a").is_empty());
 
     // Used, it is marked, and has its time again.
