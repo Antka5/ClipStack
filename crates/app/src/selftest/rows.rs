@@ -1167,6 +1167,7 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("while the others are there", others == [true; 2]);
     meddle(dir, "UPDATE clips SET copies = 1 WHERE copies = 'x'");
     app().close_panel();
+    app().open_history_again();
 
     // The same clip in the same row, as the time goes on.
     let clip = app().store().clip(now[0].0).expect("a clip").expect("the same");
@@ -1187,6 +1188,7 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     check!("and its day from midnight on", before.0 == before.1 && after.0 == after.1 && before != after);
     delete_all();
     app().apply(Settings::default());
+    check!("the history is a good one for the steps that follow", !app().store().is_damaged());
 }
 
 fn known(before: &[Retained<ClipCell>], cell: &Retained<ClipCell>) -> bool {
