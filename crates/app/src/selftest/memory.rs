@@ -35,6 +35,8 @@ const MAX_OPENING_GROWTH_MB: f64 = 0.2;
 const MAX_LARGE_MB: f64 = 25.0;
 /// Of 56 and 86 MB. What `NSPasteboard` has read stays for as long as it can be pasted.
 const MAX_LARGE_COPY_MB: f64 = 10.0;
+/// Of both together.
+const MAX_LARGE_COPY_GROWTH_MB: f64 = 2.0;
 /// Reading in the app itself would take more than 100.
 const MAX_READING_MB: f64 = 10.0;
 
@@ -167,8 +169,11 @@ pub(super) fn share_menu(mtm: MainThreadMarker, board: &NSPasteboard) {
 pub(super) fn measure_large(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().store().clear().expect("cleared");
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"piccola")]]);
-    let mut before = settled(mtm);
-    for kind in ["large picture", "large text"] {
+    let (first, held) = (settled(mtm), in_use());
+    for (kind, before) in [("large picture", Some(first)), ("large text", None)] {
+        // Again for the second: what macOS keeps of the first can come and go meanwhile. If the
+        // app itself kept something, it would be in use.
+        let before = before.unwrap_or_else(|| settled(mtm));
         let other = OtherApp::copies(board, kind, 0.0, "");
         let count = app().store().usage().expect("usage").0;
         let mut most = 0.0f64;
@@ -186,7 +191,9 @@ pub(super) fn measure_large(mtm: MainThreadMarker, board: &NSPasteboard) {
         check!(format!("a {kind} is stored"), app().store().usage().expect("usage").0 == count + 1);
         check!(format!("and leaves no more than {MAX_LARGE_COPY_MB} MB behind"), after - before < MAX_LARGE_COPY_MB);
         drop(other);
-        before = after.min(before);
+        let growth = in_use() - held;
+        println!("     in use: {held:.1} MB before both, {growth:.2} MB more now");
+        check!(format!("and no more than {MAX_LARGE_COPY_GROWTH_MB} MB in use"), growth < MAX_LARGE_COPY_GROWTH_MB);
     }
 }
 

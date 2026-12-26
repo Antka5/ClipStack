@@ -1,0 +1,35 @@
+name: Speed, to set its limits
+
+# Runs the speed test sixteen times, on four Macs, when a branch whose name begins with
+# "speed/" is pushed. CONTRIBUTING.md says how to turn the log into the limits for GitHub.
+on:
+  push:
+    branches: ["speed/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Mac ${{ matrix.mac }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p copylatch --features self-test
+      - run: clang -fobjc-arc -framework AppKit scripts/retina-screen.m -o "$RUNNER_TEMP/retina-screen"
+      # The limits there are now do not matter here: they are what is being set, and 4 means only
+      # that something took longer. Every run has to get to its end, and to do its work.
+      - name: Measure four times
+        run: |
+          for run in 1 2 3 4; do
+            echo "Run $run"
+            code=0
+            "$RUNNER_TEMP/retina-screen" target/release/copylatch --self-test --speed || code=$?
+            if [ $code != 0 ] && [ $code != 4 ]; then exit $code; fi
+          done

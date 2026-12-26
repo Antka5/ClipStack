@@ -6,6 +6,7 @@
 //! language, and saves every window in DIR.
 //! `--self-test --memory` measures memory with a thousand clips. `--import` measures only an
 //! import.
+//! `--self-test --speed` measures how much work the panel is, and fails above the limits.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
 //! `--self-test --listing DIR` takes the pictures for the directories of apps, with the
@@ -64,6 +65,10 @@ pub static SUMS: AtomicU32 = AtomicU32::new(0);
 
 /// How many times one clip was looked up to know what its keys do.
 pub static TRAITS: AtomicU32 = AtomicU32::new(0);
+
+/// How many rows were made, and how many titles laid out to find the words of a search.
+pub static CELLS: AtomicU32 = AtomicU32::new(0);
+pub static TITLES: AtomicU32 = AtomicU32::new(0);
 
 /// Milliseconds that the clock of the hidden clips is ahead.
 pub static LATER: AtomicI64 = AtomicI64::new(0);
@@ -154,6 +159,7 @@ mod editing;
 mod footer;
 mod helpers;
 mod history;
+mod leftovers;
 mod look;
 mod memory;
 mod pasting;
@@ -161,6 +167,7 @@ mod preview;
 mod rows;
 mod screenshots;
 mod settings;
+mod speed;
 mod steering;
 mod updates;
 mod voice;
@@ -319,6 +326,14 @@ pub fn rehearsal() -> [String; 2] {
     [flag.into(), seconds.to_string()]
 }
 
+/// The place of a name given by hand among those there are.
+fn place(names: &[&str], name: &str) -> usize {
+    names.iter().position(|n| *n == name).unwrap_or_else(|| {
+        println!("there is no step called {name}");
+        std::process::exit(2);
+    })
+}
+
 pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -336,6 +351,9 @@ pub fn run(mtm: MainThreadMarker) {
     if let Some(at) = args.iter().position(|a| a == GIVER) {
         return give(mtm, &args[at + 1..]);
     }
+    if let Some(at) = args.iter().position(|a| a == "--limits") {
+        return speed::write_limits(&args[at + 1..]);
+    }
     if has("--login") {
         return login_item(args.last().expect("what to do"));
     }
@@ -348,15 +366,28 @@ pub fn run(mtm: MainThreadMarker) {
     });
     ns.finishLaunching();
 
-    let dir = std::env::temp_dir().join(format!("copylatch-self-test-{}", std::process::id()));
-    // Named after the process: "unique" names collide when tests run in parallel.
-    let board =
-        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("copylatch-self-test-{}", std::process::id())));
-    App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
-    let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
-    if let Some(shots) = &shots {
-        std::fs::create_dir_all(shots).expect("screenshot folder");
+    let name = leftovers::new_name();
+    let dir = std::env::temp_dir().join(&name);
+    // A name of its own: "unique" names collide when tests run in parallel.
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+    let given = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    // The last word, unless it belongs to the one before.
+    let shots =
+        args.last().filter(|_| !["--only", "--from", "--until", "--again"].iter().any(|f| given(f) == args.last()));
+    let shots = shots.filter(|a| !a.starts_with("--")).map(PathBuf::from);
+    let start = || {
+        leftovers::clean_up(&std::env::temp_dir());
+        leftovers::make(&dir);
+        App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
+        if let Some(shots) = &shots {
+            std::fs::create_dir_all(shots).expect("screenshot folder");
+        }
+    };
+    // The others look first at the names given by hand, and make nothing if one is wrong.
+    if memory || keys || share || ["--demo", "--listing", "--languages"].iter().any(|f| has(f)) {
+        start();
     }
+    let mut slow = 0;
     if memory {
         if has("--import") {
             measure_import(mtm, &board, &dir);
@@ -378,6 +409,11 @@ pub fn run(mtm: MainThreadMarker) {
         share_menu(mtm, &board);
     } else if has("--languages") {
         languages(mtm, &dir, shots.as_deref());
+    } else if has("--speed") {
+        let only = given("--only").map(|names| names.split(',').map(|n| place(&speed::names(), n)).collect());
+        let again = given("--again").map_or(1, |n| n.parse().expect("how many times"));
+        start();
+        slow = speed::speed(speed::Speed::new(only, again, !has("--unjudged")), mtm, &board, &dir);
     } else {
         let steps: &[(&str, &dyn Fn())] = &[
             ("behaviour", &|| behaviour(mtm, &board, &dir)),
@@ -442,6 +478,8 @@ pub fn run(mtm: MainThreadMarker) {
             ("giving_back", &|| giving_back(mtm)),
             ("being_alone", &|| being_alone(mtm, &dir)),
             ("hiding", &|| hiding(mtm, &board, &dir, shots.as_deref())),
+            ("tidying", &|| leftovers::tidying(&dir)),
+            ("limits", &speed::limiting),
             ("clearing", &|| clearing(mtm, &board, &dir)),
             ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
@@ -449,16 +487,15 @@ pub fn run(mtm: MainThreadMarker) {
         ];
         // `--only editing,naming` runs those and nothing else. `--from` begins at a step and
         // `--until` ends before one, so that two Macs can share all of them.
-        let given = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
-        let place = |name: &str| {
-            steps.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
-                println!("there is no step called {name}");
-                std::process::exit(2);
-            })
-        };
+        let names: Vec<&str> = steps.iter().map(|(n, _)| *n).collect();
+        if has("--steps") {
+            return names.iter().for_each(|n| println!("{n}"));
+        }
+        let place = |name: &str| place(&names, name);
         let only: Option<Vec<usize>> = given("--only").map(|names| names.split(',').map(place).collect());
         let (from, until) =
             (given("--from").map_or(0, |n| place(n)), given("--until").map_or(steps.len(), |n| place(n)));
+        start();
         for (i, (_, step)) in steps.iter().enumerate().take(until).skip(from) {
             if only.as_ref().is_none_or(|o| o.contains(&i)) {
                 step();
@@ -467,8 +504,8 @@ pub fn run(mtm: MainThreadMarker) {
     }
     // SAFETY: gives the private pasteboard back to the system.
     let _: () = unsafe { msg_send![&*board, releaseGlobally] };
-    let _ = std::fs::remove_dir_all(&dir);
+    leftovers::remove(&dir);
     let failed = FAILED.with(Cell::get);
     println!("{}", if failed == 0 { "all good".to_string() } else { format!("{failed} failed") });
-    std::process::exit(i32::from(failed > 0));
+    std::process::exit(speed::ending(failed, slow));
 }
