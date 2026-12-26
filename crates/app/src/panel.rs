@@ -1612,8 +1612,8 @@ impl Panel {
             let Some(view) = view else { return };
             and(&view);
             let Some(cell) = view.downcast_ref::<ClipCell>() else { return };
-            if let Some(icon) = cell.icon_of().and_then(|of| self.icon(&of)) {
-                cell.set_icon(&icon);
+            if let Some((of, missing)) = cell.icon_of() {
+                cell.renew_icon(self.icon(&of).map_or(Front::Symbol(missing), Front::Icon));
             }
         });
         v.table.enumerateAvailableRowViewsUsingBlock(&renew);
@@ -2480,10 +2480,14 @@ impl Panel {
             let thumb = if clip.kind == Kind::Image { thumb() } else { None };
             thumb.map_or_else(|| Front::of(&clip, self.icon(of)), Front::Picture)
         });
+        let has_icon = matches!(front, Some(Front::Icon(_) | Front::Symbol(_)))
+            && clip.hidden.is_none()
+            && views::clip_color(&clip).is_none();
+        let missing = has_icon.then(|| Front::missing(&clip));
         let nth = (nth <= 9).then_some(nth as usize);
         cell.show(v.table.frame().size.width, clip, front, &v.words.borrow(), system::now());
         if of.is_some() {
-            cell.set_icon_of(of);
+            cell.set_icon_of(of.zip(missing));
         }
         cell.set_nth(nth);
         cell.set_order(self.order(id));
