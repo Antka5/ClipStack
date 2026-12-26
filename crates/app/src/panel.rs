@@ -4,7 +4,7 @@
 use crate::app::{app, several_clips};
 use crate::maccy;
 use crate::pasteboard::MAX_BYTES;
-use crate::preview::{MAX_ROOM, Preview, Subject};
+use crate::preview::{MAX_ROOM, Picture, Preview, Subject};
 use crate::strings::tr;
 use crate::system;
 use crate::trouble::Trouble;
@@ -592,6 +592,8 @@ pub struct Ivars {
     revealed: Cell<Option<i64>>,
     /// The selected clip, if it has no preview only because it could not be read.
     unread: Cell<Option<i64>>,
+    /// The picture of a preview that has closed, for the one that is about to take its place.
+    kept: RefCell<Option<Picture>>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
     pointed: Cell<Option<i64>>,
     /// Where the mouse was when it stopped counting, for example at the last key. None
@@ -782,6 +784,7 @@ define_class!(
         fn resized(&self, _: &NSNotification) {
             self.ivars().window.invalidateShadow();
             // It steps aside, instead of running after the edge.
+            self.keep_picture();
             self.close_preview();
             self.ivars().unread.set(None);
             self.lay_notice();
@@ -1181,6 +1184,7 @@ impl Panel {
             preview_left: Cell::new(false),
             revealed: Cell::new(None),
             unread: Cell::new(None),
+            kept: RefCell::default(),
             pointed: Cell::new(None),
             resting: Cell::default(),
             trail: Cell::default(),
@@ -1530,6 +1534,7 @@ impl Panel {
     /// takes the new ones where it is.
     fn recolor(&self) {
         let v = self.ivars();
+        self.keep_picture();
         v.chips.borrow().iter().for_each(|b| b.recolor());
         self.icon_buttons().for_each(|b| b.recolor());
         self.update_footer();
@@ -1583,6 +1588,7 @@ impl Panel {
         v.window.orderOut(None);
         v.window.setContentView(None);
         v.window.close();
+        v.kept.take();
         v.icons.borrow_mut().clear();
         *v.entries.borrow_mut() = Vec::new();
     }
@@ -3896,6 +3902,23 @@ impl Panel {
         p.close();
     }
 
+    /// Before the preview closes only to be made again: its picture stays for the next one,
+    /// which drops it if it is about something else.
+    fn keep_picture(&self) {
+        let v = self.ivars();
+        // A panel pulled by an edge comes here at every step, and at the first the preview has gone.
+        if let Some(p) = v.preview.borrow().as_ref() {
+            v.kept.replace(p.picture_on_show());
+        }
+    }
+
+    /// The picture that waits for the next preview, if there is one.
+    pub fn with_kept(&self, f: impl FnOnce(&Picture)) {
+        if let Some(p) = self.ivars().kept.borrow().as_ref() {
+            f(p);
+        }
+    }
+
     /// Hiding never shows, whatever has been selected since it was asked for.
     fn turn_hidden(&self, by: Option<&AnyObject>, shows: bool) {
         self.act(by, |id| {
@@ -3943,6 +3966,7 @@ impl Panel {
     pub fn update_preview(&self) {
         let v = self.ivars();
         self.hide_again();
+        let kept = v.kept.take();
         let subject = self.subject(&self.chosen());
         v.unread.set(self.selected().filter(|_| subject.is_none()));
         let Some(subject) = subject else { return self.close_preview() };
@@ -3951,7 +3975,7 @@ impl Panel {
         // The first one comes by itself, while one is reading the list.
         let fades = if open.is_none() { self.takes(views::APPEAR) } else { 0.0 };
         let preview = open.unwrap_or_else(|| {
-            let p = Rc::new(Preview::new(self));
+            let p = Rc::new(Preview::new(self, kept));
             if fades > 0.0 {
                 p.window().setAlphaValue(0.0);
             }

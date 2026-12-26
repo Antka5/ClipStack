@@ -53,11 +53,14 @@ const LISTED: usize = 8;
 const GROWTH: f64 = 0.25;
 
 pub struct Preview {
-    /// Its own number. A picture may still be on its way when its preview has gone.
+    /// Its own number, or that of the one it takes the place of. A picture may still be on its
+    /// way when its preview has gone.
     life: u64,
     window: Retained<NSPanel>,
     glass: Retained<NSVisualEffectView>,
     shown: RefCell<Option<Shown>>,
+    /// The picture of the one it takes the place of, until it shows something.
+    before: RefCell<Option<Picture>>,
     growth: RefCell<Option<Growth>>,
     /// Of the buttons, by title.
     widths: RefCell<HashMap<String, f64>>,
@@ -135,7 +138,8 @@ impl Shown {
 }
 
 /// A picture on show. At first it is whatever was at hand, until a thread has made it.
-struct Picture {
+#[derive(Clone)]
+pub struct Picture {
     tile: Retained<Tile>,
     image: RefCell<Option<Retained<NSImage>>>,
     wanted: Wanted,
@@ -246,7 +250,7 @@ fn make(mut m: Making) {
     // One that cannot start drops the answer.
     let _ = std::thread::Builder::new().spawn(move || {
         #[cfg(feature = "self-test")]
-        crate::selftest::hold_picture();
+        crate::selftest::hold_picture(wanted.of.clip);
         answering(answer, move || {
             let made = images::scaled_from(data, wanted.side);
             system::trim_memory();
@@ -265,8 +269,17 @@ extern "C" fn picture_made(_: *mut c_void) {
     }
     // With the panel closed, or another picture on show, it goes.
     if let Some(preview) = on_show() {
-        preview.receive(wanted, made);
+        return preview.receive(wanted, made);
     }
+    // While the preview is away, as when the panel is pulled by an edge, its picture waits.
+    app().with_panel(|p| {
+        p.with_kept(|kept| {
+            let selected = p.selected() == Some(wanted.of.clip);
+            if selected && kept.wanted == wanted && kept.stage.get() == Stage::Waiting {
+                kept.receive(made);
+            }
+        });
+    });
 }
 
 #[cfg(feature = "self-test")]
@@ -330,12 +343,34 @@ impl Picture {
         let nothing = self.stage.get() == Stage::Refused && self.image.borrow().is_none();
         self.pixels.get().filter(|_| !nothing)
     }
+
+    /// Takes what was made for it, or nothing if it could not be. True when it needs another
+    /// room now.
+    fn receive(&self, made: Option<Scaled>) -> bool {
+        let had = self.room();
+        let size = made.as_ref().map(|m| (m.width, m.height));
+        let image = made.and_then(|m| self::picture(&m.png));
+        if image.is_some() {
+            self.pixels.set(size);
+        }
+        // If the history was wrong about its size, so was how many pixels it needs: it still
+        // waits, and is asked for once more with the right one.
+        if image.is_none() || had.is_none() || had == size {
+            self.stage.set(if image.is_some() { Stage::There } else { Stage::Refused });
+            // The one on show may be of what the clip had before.
+            let image = image.or_else(|| small(self.wanted.of.clip));
+            self.tile.show(Front::Preview(image.clone().unwrap_or_default()));
+            self.image.replace(image);
+        }
+        self.room() != had
+    }
 }
 
 impl Preview {
     /// `target` does what the buttons say and hears about the mouse. It outlives
-    /// this window.
-    pub fn new(target: &Panel) -> Preview {
+    /// this window. If the clip is still as it was, its picture `before` is neither made nor
+    /// tried again.
+    pub fn new(target: &Panel, before: Option<Picture>) -> Preview {
         let mtm = target.mtm();
         let window = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
@@ -352,12 +387,19 @@ impl Preview {
         views::track(&glass, target);
         let life = LIVES.get() + 1;
         LIVES.set(life);
+        let life = before.as_ref().map_or(life, |p| p.wanted.of.life);
         let (shown, growth, widths) = (RefCell::new(None), RefCell::new(None), RefCell::default());
-        Preview { life, window, glass, shown, growth, widths }
+        Preview { life, window, glass, shown, before: RefCell::new(before), growth, widths }
     }
 
     pub fn window(&self) -> &NSWindow {
         &self.window
+    }
+
+    /// The picture on show, for the preview that takes the place of this one.
+    pub fn picture_on_show(&self) -> Option<Picture> {
+        let shown = self.shown.borrow();
+        shown.as_ref().and_then(|s| s.picture.clone()).or_else(|| self.before.borrow().clone())
     }
 
     /// Lets the window be seen, a little at a time.
@@ -463,6 +505,7 @@ impl Preview {
             Shown { clip, grows, large, page, content, picture, size, columns, buttons, actions, clips, extent };
         self.arrange(&shown, if moves { from } else { to });
         self.shown.replace(Some(shown));
+        self.before.take();
         crate::app::present(&self.window, false);
         self.ask();
         if moves {
@@ -485,8 +528,7 @@ impl Preview {
 
     /// The size of a picture: the one it was found to have, if it is on show already.
     fn pixels(&self, clip: &Clip) -> Option<(u32, u32)> {
-        let shown = self.shown.borrow();
-        let picture = shown.as_ref().and_then(|s| s.picture.as_ref()).filter(|p| p.wanted.of == self.source(clip));
+        let picture = self.picture_on_show().filter(|p| p.wanted.of == self.source(clip));
         picture.and_then(|p| p.pixels.get()).or(clip.size)
     }
 
@@ -502,8 +544,11 @@ impl Preview {
             size.width.max(size.height) * scale
         });
         let (side, most) = (side.ceil() as u32, most.ceil() as u32);
-        let shown = self.shown.borrow();
-        let on_show = shown.as_ref().and_then(|s| s.picture.as_ref()).filter(|p| p.wanted.of.clip == clip.id);
+        // That of the preview before may have come when there was none, and nobody has seen it.
+        let seen = self.shown.borrow().is_some();
+        let same = |p: &Picture| p.wanted.of == of || seen && p.wanted.of.clip == clip.id;
+        let on_show = self.picture_on_show().filter(same);
+        let on_show = on_show.as_ref();
         let before = on_show.filter(|p| p.wanted.of == of);
         // One that was made before its size was known may have a few more.
         let there = |p: &Picture| p.stage.get() == Stage::There && (side..=most).contains(&p.wanted.side);
@@ -543,22 +588,7 @@ impl Preview {
             drop(shown);
             return self.ask();
         };
-        let had = p.room();
-        let size = made.as_ref().map(|m| (m.width, m.height));
-        let image = made.and_then(|m| self::picture(&m.png));
-        if image.is_some() {
-            p.pixels.set(size);
-        }
-        // If the history was wrong about its size, so was how many pixels it needs: it still
-        // waits, and is asked for once more with the right one.
-        if image.is_none() || had.is_none() || had == size {
-            p.stage.set(if image.is_some() { Stage::There } else { Stage::Refused });
-            // The one on show may be of what the clip had before.
-            let image = image.or_else(|| small(wanted.of.clip));
-            p.tile.show(Front::Preview(image.clone().unwrap_or_default()));
-            p.image.replace(image);
-        }
-        let changes = p.room() != had;
+        let changes = p.receive(made);
         drop(shown);
         if changes {
             // Only now it is known how much room it takes, or that there is nothing to show.
