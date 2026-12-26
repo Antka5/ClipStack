@@ -63,7 +63,9 @@ impl Limit {
         } else {
             (self.github, ms, "ms of work")
         };
-        [(work, unit, most), (stop, "ms of stop", longest)].map(|(n, unit, most)| (n, unit, most.map(|m| m * MARGIN)))
+        let ceiling = CEILINGS.iter().find(|(name, _)| *name == self.name && instructions > 0.0).map(|c| c.1);
+        let longest = longest.map(|m| m * MARGIN).into_iter().chain(ceiling).reduce(f64::min);
+        [(work, unit, most.map(|m| m * MARGIN)), (stop, "ms of stop", longest)]
     }
 }
 
@@ -80,10 +82,16 @@ const LIMITS: &[Limit] = &[
     limit("read_20k", [Some(21.923), None], [Some(1.485), None], [0, 0, 1]),
     limit("find_20k", [Some(90.966), None], [Some(8.658), None], [0, 0, 3]),
     limit("search_20k", [Some(135.875), None], [None, None], [0, 111, 14]),
-    limit("first_preview", [Some(255.224), None], [None, None], [0, 0, 0]),
-    limit("preview_2k", [Some(264.706), None], [None, None], [0, 0, 0]),
-    limit("preview_5k", [Some(917.719), Some(96.754)], [None, None], [0, 0, 0]),
+    limit("first_preview", [Some(66.614), None], [None, None], [0, 0, 0]),
+    limit("preview_2k", [Some(72.264), None], [None, None], [0, 0, 0]),
+    limit("preview_5k", [Some(85.81), None], [None, None], [0, 0, 0]),
 ];
+
+/// The longest a stop can be on a MacBook, in milliseconds and all included, whatever the table
+/// says: the lower of the two counts. Not one of the rule, but by hand: equal runs differ too
+/// much for it, and the instructions do not see a main thread that waits, for a picture to be
+/// decoded for example. Out of the table, `--limits` can neither take it away nor raise it.
+const CEILINGS: [(&str, f64); 1] = [("preview_5k", 50.0)];
 
 /// Those whose stop says something. In others it is all the work again, or the worst of many
 /// steps, which is luck. On GitHub, where the clock is less steady, only that of the previews.
@@ -130,6 +138,9 @@ pub(super) fn write_limits(files: &[String]) {
         let runs = format!("{} runs here, {} on GitHub", here.len(), github.len());
         println!("    limit({:?}, {:?}, {:?}, {counts:?}), // {runs}", l.name, new[0], new[1]);
     }
+    for (name, most) in CEILINGS {
+        println!("    {name}: a stop of {most} ms at most, by hand, also where the table allows more or says None.");
+    }
     println!("With less than three runs the numbers stay as they were. None: equal runs differ too much.");
 }
 
@@ -157,6 +168,15 @@ pub(super) fn limiting() {
     let (few, many) = (12.0, 14.0);
     check!("nothing too much ends well", ends([few, many, few]) == 0);
     check!("only time can be tried again", ends([few, few, many]) == 4 && ends([0.0, many, many]) == 4);
+    let (name, ceiling) = CEILINGS[0];
+    let longest =
+        |table, instructions| limit(name, [None, table], [None, table], [0; 3]).against([instructions, few, few])[1].2;
+    check!("a ceiling by hand has no margin", longest(None, few) == Some(ceiling));
+    check!("a table that allows more does not raise it", longest(Some(ceiling - 1.0), few) == Some(ceiling));
+    check!("one that allows less counts", longest(Some(10.0), few) == Some(10.0 * MARGIN));
+    check!("and it is not for GitHub", {
+        longest(None, 0.0).is_none() && longest(Some(ceiling), 0.0) == Some(ceiling * MARGIN)
+    });
     check!("instructions cannot, alone or with time", ends([many, few, few]) == 1 && ends([many, few, many]) == 1);
 }
 

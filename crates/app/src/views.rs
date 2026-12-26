@@ -1342,6 +1342,11 @@ impl Tile {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn picture(&self) -> Option<Retained<NSImage>> {
+        if let Front::Preview(picture) = &*self.ivars().front.borrow() { Some(picture.clone()) } else { None }
+    }
+
+    #[cfg(feature = "self-test")]
     pub fn symbol(&self) -> Option<&'static str> {
         if let Front::Symbol(name) = &*self.ivars().front.borrow() { Some(name) } else { None }
     }

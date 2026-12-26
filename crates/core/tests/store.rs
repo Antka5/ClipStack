@@ -1,6 +1,6 @@
 use copylatch_core::{
     Capture, Keep, Kind, Query, Recovered, Representation, Retention, Settings, Store, Together,
-    store::{Inserted, Thumbnail},
+    store::{Inserted, Pieces, Thumbnail},
     uti,
 };
 use rusqlite::{Connection, params};
@@ -1969,4 +1969,108 @@ fn a_hidden_text_that_is_written_by_hand_is_an_ordinary_one() {
     let new = s.insert_pinned(&c, k, "Mia", 2).unwrap().id;
     assert_eq!((ids(&s, ""), s.is_hidden(new).unwrap()), (vec![new], false));
     assert_eq!(s.text(new, 100).unwrap().as_deref(), Some(key));
+}
+
+/// Pictures copied together, one in each item.
+fn together(all: &[&[u8]]) -> Capture {
+    let rep =
+        |(item, data): (usize, &&[u8])| Representation { item: item as u32, uti: uti::PNG.into(), data: data.to_vec() };
+    Capture { reps: all.iter().enumerate().map(rep).collect(), ..Default::default() }
+}
+
+fn put(s: &mut Store, c: &Capture, at: i64) -> i64 {
+    s.insert(c, Kind::Image, None, at).unwrap().id
+}
+
+/// What comes out a piece of ten bytes at a time, and how many there were.
+fn in_pieces(s: &Store, id: i64) -> Option<(Vec<u8>, usize)> {
+    let copies = s.clip(id).unwrap()?.copies;
+    let mut read = Pieces::default();
+    for n in 1.. {
+        if s.read_image(id, copies, &mut read, 10).unwrap()? {
+            return Some((read.data, n));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_picture_read_in_pieces_is_whole() {
+    let mut s = Store::in_memory().unwrap();
+    for (length, pieces) in [(1, 1), (10, 1), (11, 2), (20, 2), (25, 3)] {
+        let data: Vec<u8> = (0..length).map(|i| i as u8 + length as u8).collect();
+        let id = put(&mut s, &together(&[&data]), length);
+        assert_eq!(in_pieces(&s, id), Some((data, pieces)));
+    }
+    let large: Vec<u8> = (0..1_000_000u32).flat_map(u32::to_le_bytes).collect();
+    let id = put(&mut s, &together(&[b"the first", &large]), 100);
+    assert_eq!(in_pieces(&s, id).unwrap().0, b"the first");
+    let id = put(&mut s, &together(&[&large]), 101);
+    let mut read = Pieces::default();
+    while s.read_image(id, 1, &mut read, 700_000).unwrap() == Some(false) {}
+    assert!(read.data == large);
+    let words = text(&mut s, "only words", 102);
+    assert_eq!((in_pieces(&s, words), in_pieces(&s, 9999)), (None, None));
+}
+
+#[test]
+fn a_picture_that_changes_halfway_is_given_up() {
+    let bytes: Vec<u8> = (0..60).collect();
+    // The same bytes, and so the same clip, but the first picture ends somewhere else.
+    let split = |at: usize| together(&[&bytes[..at], &bytes[at..]]);
+    for (before, after) in [(40, 5), (40, 30), (30, 40), (15, 55)] {
+        let mut s = Store::in_memory().unwrap();
+        let id = put(&mut s, &split(before), 1);
+        let mut read = Pieces::default();
+        assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+        assert_eq!(put(&mut s, &split(after), 2), id);
+        assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None, "{before} then {after}");
+        assert_eq!(in_pieces(&s, id).unwrap().0, bytes[..after]);
+    }
+    // Copied again just as it was: only whoever asks can know that it is the same.
+    let mut s = Store::in_memory().unwrap();
+    let id = put(&mut s, &split(15), 1);
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+    assert_eq!(put(&mut s, &split(15), 2), id);
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None);
+    // A pin or a name change nothing.
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 2, &mut read, 10).unwrap(), Some(false));
+    s.set_pinned(id, true).unwrap();
+    assert_eq!(s.read_image(id, 2, &mut read, 10).unwrap(), Some(true));
+    assert_eq!(read.data, bytes[..15]);
+}
+
+#[test]
+fn a_picture_that_goes_halfway_is_given_up() {
+    let dir = TempDir::new("in-pieces");
+    let mut s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    let [gone, pinned] = [1u8, 2].map(|n| put(&mut s, &together(&[&[n; 25]]), n.into()));
+    s.set_pinned(pinned, true).unwrap();
+    let (mut a, mut b) = (Pieces::default(), Pieces::default());
+    assert_eq!(s.read_image(gone, 1, &mut a, 10).unwrap(), Some(false));
+    assert_eq!(s.read_image(pinned, 1, &mut b, 10).unwrap(), Some(false));
+    s.start_clearing().unwrap();
+    // Nothing is erased yet, and for whoever looks it is already gone.
+    assert!(s.clip(gone).unwrap().is_none());
+    assert_eq!(s.read_image(gone, 1, &mut a, 10).unwrap(), None);
+    assert_eq!(s.read_image(pinned, 1, &mut b, 100).unwrap(), Some(true));
+    assert_eq!(b.data, [2; 25]);
+}
+
+#[test]
+fn two_pictures_are_never_read_as_one() {
+    let dir = TempDir::new("in-pieces-of-two");
+    let file = dir.0.join("history.sqlite");
+    let mut s = Store::open(&file).unwrap();
+    let id = put(&mut s, &together(&[&[1; 25]]), 1);
+    // Spoiled, it has another picture, as long as its own.
+    let data = vec![2u8; 25];
+    Connection::open(&file).unwrap().execute("UPDATE reps SET data = ?1", [&data]).unwrap();
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+    assert_eq!(put(&mut s, &together(&[&[1; 25]]), 2), id);
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None);
+    assert_eq!(in_pieces(&s, id).unwrap().0, [1; 25]);
 }

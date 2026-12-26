@@ -43,7 +43,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use pasting::{aiming, in_turn, sharing};
-use preview::{arranging, pictures, pointing, previewing, reading};
+use preview::{arranging, decoding, pictures, pointing, previewing, reading};
 use rows::{folding, gliding, grouping, ordering, typing};
 use screenshots::{languages, screenshots};
 use settings::{commands, confirming, menu_bar, menus, notifying, other_keyboards, settings_pages, welcoming};
@@ -253,6 +253,36 @@ pub fn hold_back(count: isize) {
     }
 }
 
+/// What is done for the pictures of the preview. Beyond so many the thread waits before it
+/// decodes, and so does the reading of a piece.
+pub struct Pictures {
+    pub decoded: AtomicU32,
+    pub most_decoded: AtomicU32,
+    pub pieces: AtomicU32,
+    pub most_pieces: AtomicU32,
+}
+
+pub static PICTURES: Pictures = Pictures {
+    decoded: AtomicU32::new(0),
+    most_decoded: AtomicU32::new(u32::MAX),
+    pieces: AtomicU32::new(0),
+    most_pieces: AtomicU32::new(u32::MAX),
+};
+
+pub fn hold_picture() {
+    let nth = PICTURES.decoded.fetch_add(1, Relaxed) + 1;
+    while nth > PICTURES.most_decoded.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Whether another piece may be read.
+pub fn next_piece() -> bool {
+    let may = PICTURES.pieces.load(Relaxed) < PICTURES.most_pieces.load(Relaxed);
+    PICTURES.pieces.fetch_add(u32::from(may), Relaxed);
+    may
+}
+
 /// How many steps of an import may go on, or it would be over before anyone looks.
 static STEPS: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -437,6 +467,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("pictures", &|| pictures(mtm, &board, &dir)),
             ("pointing", &|| pointing(mtm, &board)),
             ("previewing", &|| previewing(mtm, &board)),
+            ("decoding", &|| decoding(mtm, &board, &dir)),
             ("reading", &|| reading(mtm, &board)),
             ("arranging", &|| arranging(mtm, &board)),
             ("selecting", &|| selecting(mtm, &board)),

@@ -2,23 +2,28 @@
 //! done with it. With several clips it says how many, which ones and in what order.
 
 use crate::app::app;
-use crate::images;
+use crate::images::{self, Scaled};
 use crate::panel::{Panel, glass, keys_of, numbers, picture};
 use crate::pasteboard::{self, MAX_BYTES};
 use crate::strings::{self, tr};
+use crate::system;
 use crate::views::{self, Flipped, Front, Sizes, Tile, rect};
-use copylatch_core::{Clip, Hidden, Kind, Sum, Together, text};
+use copylatch_core::{Clip, Hidden, Kind, Sum, Together, store::Pieces, text};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityFloatingWindowSubrole, NSAccessibilityImageRole};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSControlSize, NSFont, NSLineBreakMode,
-    NSPanel, NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSView, NSVisualEffectView, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSControlSize, NSFont,
+    NSImage, NSLineBreakMode, NSPanel, NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSView,
+    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSObject, NSPoint, NSPointInRect, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 /// For everything but a picture under the mouse.
@@ -48,10 +53,14 @@ const LISTED: usize = 8;
 const GROWTH: f64 = 0.25;
 
 pub struct Preview {
+    /// Its own number. A picture may still be on its way when its preview has gone.
+    life: u64,
     window: Retained<NSPanel>,
     glass: Retained<NSVisualEffectView>,
     shown: RefCell<Option<Shown>>,
     growth: RefCell<Option<Growth>>,
+    /// Of the buttons, by title.
+    widths: RefCell<HashMap<String, f64>>,
 }
 
 /// What the panel has selected.
@@ -106,11 +115,15 @@ struct Shown {
     large: bool,
     page: Retained<Flipped>,
     content: Option<Retained<NSView>>,
+    picture: Option<Picture>,
     /// Of the content, once it has arrived.
     size: NSSize,
     /// Side by side.
     columns: Vec<Retained<Flipped>>,
     buttons: Retained<Flipped>,
+    /// What they say and do, how far they are from what comes before, and for which clips.
+    actions: (Vec<(String, Sel)>, f64),
+    clips: Vec<i64>,
     /// Right now, also on its way to another one.
     extent: Cell<Extent>,
 }
@@ -119,6 +132,151 @@ impl Shown {
     fn id(&self) -> Option<i64> {
         self.clip.as_ref().map(|c| c.id)
     }
+}
+
+/// A picture on show. At first it is whatever was at hand, until a thread has made it.
+struct Picture {
+    tile: Retained<Tile>,
+    image: RefCell<Option<Retained<NSImage>>>,
+    wanted: Wanted,
+    stage: Cell<Stage>,
+    /// Its size, as the history has it until it is read. There it may be missing, or wrong.
+    pixels: Cell<Option<(u32, u32)>>,
+}
+
+/// The contents of a clip, as a preview shows them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Source {
+    life: u64,
+    clip: i64,
+    /// One more, and there may be something else under the same name.
+    copies: u32,
+}
+
+/// A picture, and the pixels of its longer side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wanted {
+    of: Source,
+    side: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    Waiting,
+    There,
+    /// It cannot be read. Nobody tries again while the clip is on show.
+    Refused,
+}
+
+/// The picture that is being made.
+struct Making {
+    wanted: Wanted,
+    read: Pieces,
+}
+
+thread_local! {
+    /// One at a time, also when the panel closes meanwhile.
+    static MAKING: RefCell<Option<Making>> = const { RefCell::new(None) };
+    static LIVES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Bytes read in a turn of the main loop: about 1 ms.
+const PIECE: usize = 4_000_000;
+
+/// What the thread has made, for as long as the main one takes to come for it.
+static MADE: Mutex<Option<(Wanted, Option<Scaled>)>> = Mutex::new(None);
+
+/// Reaches the main thread however the other one ends, also if it never starts. Without an
+/// answer no other picture would ever be made.
+struct Answer(Wanted, Option<Scaled>);
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        *MADE.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.0, self.1.take()));
+        system::on_main(picture_made);
+    }
+}
+
+/// The preview, if it is of what is selected. Otherwise that is about to come, after the
+/// delay of the panel, and will ask for its own picture.
+fn on_show() -> Option<Rc<Preview>> {
+    let (selected, preview) = app().with_panel(|p| (p.selected(), p.preview()))?;
+    preview.filter(|p| p.clip() == selected)
+}
+
+fn answering(mut answer: Answer, make: impl FnOnce() -> Option<Scaled>) {
+    answer.1 = make();
+}
+
+/// The history belongs to the main thread, which reads a little at a time and does what
+/// else there is to do in between.
+extern "C" fn read_more(_: *mut c_void) {
+    let Some(mut m) = MAKING.take() else { return };
+    let Some(preview) = on_show() else { return };
+    if preview.wants() != Some(m.wanted) {
+        return preview.ask();
+    }
+    #[cfg(feature = "self-test")]
+    if !crate::selftest::next_piece() {
+        return go_on(m);
+    }
+    let Source { clip, copies, .. } = m.wanted.of;
+    let read = app().store().read_image(clip, copies, &mut m.read, PIECE);
+    match read {
+        Ok(Some(true)) => make(m),
+        Ok(Some(false)) => go_on(m),
+        // Copied again meanwhile. Shown as it is now, it asks by itself.
+        Ok(None) if preview.is_old() => {
+            app().with_panel(|p| p.update_preview());
+        }
+        _ => preview.receive(m.wanted, None),
+    }
+}
+
+fn go_on(m: Making) {
+    MAKING.set(Some(m));
+    system::on_main(read_more);
+}
+
+/// Has a thread make a picture for the screen, with no more pixels than it needs.
+fn make(mut m: Making) {
+    let (data, wanted) = (std::mem::take(&mut m.read.data), m.wanted);
+    let answer = Answer(wanted, None);
+    MAKING.set(Some(m));
+    // One that cannot start drops the answer.
+    let _ = std::thread::Builder::new().spawn(move || {
+        #[cfg(feature = "self-test")]
+        crate::selftest::hold_picture();
+        answering(answer, move || {
+            let made = images::scaled_from(data, wanted.side);
+            system::trim_memory();
+            made
+        });
+    });
+}
+
+extern "C" fn picture_made(_: *mut c_void) {
+    MAKING.take();
+    let Some((wanted, made)) = MADE.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    // Copied again meanwhile, it may be of what the clip was before. The panel can take long to
+    // know, as while a name is being written. Another clip on show has nothing to do with it.
+    if on_show().is_some_and(|p| p.wants() == Some(wanted) && p.is_old()) {
+        app().with_panel(|p| p.update_preview());
+    }
+    // With the panel closed, or another picture on show, it goes.
+    if let Some(preview) = on_show() {
+        preview.receive(wanted, made);
+    }
+}
+
+#[cfg(feature = "self-test")]
+pub fn is_making() -> bool {
+    MAKING.with_borrow(Option::is_some)
+}
+
+#[cfg(feature = "self-test")]
+pub fn nothing_made() -> bool {
+    MADE.lock().is_ok_and(|m| m.is_none())
 }
 
 /// How large everything is.
@@ -166,6 +324,14 @@ impl Drop for Growth {
     }
 }
 
+impl Picture {
+    /// Its size, if there is something to show.
+    fn room(&self) -> Option<(u32, u32)> {
+        let nothing = self.stage.get() == Stage::Refused && self.image.borrow().is_none();
+        self.pixels.get().filter(|_| !nothing)
+    }
+}
+
 impl Preview {
     /// `target` does what the buttons say and hears about the mouse. It outlives
     /// this window.
@@ -184,7 +350,10 @@ impl Preview {
         // SAFETY: the constant is AppKit's own.
         window.setAccessibilitySubrole(Some(unsafe { NSAccessibilityFloatingWindowSubrole }));
         views::track(&glass, target);
-        Preview { window, glass, shown: RefCell::new(None), growth: RefCell::new(None) }
+        let life = LIVES.get() + 1;
+        LIVES.set(life);
+        let (shown, growth, widths) = (RefCell::new(None), RefCell::new(None), RefCell::default());
+        Preview { life, window, glass, shown, growth, widths }
     }
 
     pub fn window(&self) -> &NSWindow {
@@ -217,11 +386,17 @@ impl Preview {
         let mtm = target.mtm();
         let panel = main.frame();
         let (facts, actions, pixels) = match &what {
-            Subject::One(clip) => (facts(clip), actions(clip, target), clip.size),
+            Subject::One(clip) => (facts(clip), actions(clip, target), self.pixels(clip)),
             Subject::Several(several) => (Vec::new(), several.actions(), None),
         };
         // The last fact leaves some room of its own, and the list of several clips does not.
-        let buttons = buttons(actions, &what.clips(), if facts.is_empty() { 0.0 } else { 6.0 }, target);
+        let actions = (actions, if facts.is_empty() { 0.0 } else { 6.0 });
+        // Making them is a large part of the work. For another clip they are always made: what
+        // is pressed, or what VoiceOver has found, must never act on the one that came after.
+        let clips = what.clips();
+        let same = |s: &&Shown| s.clips == clips && s.actions == actions;
+        let kept = self.shown.borrow().as_ref().filter(same).map(|s| s.buttons.clone());
+        let buttons = kept.unwrap_or_else(|| self.buttons(&actions.0, &clips, actions.1, target));
         // Under something this wide.
         let rows = |width: f64| facts.len().div_ceil(columns(width));
         let below = |width: f64| PAD + rows(width) as f64 * LINE + buttons.frame().size.height;
@@ -237,9 +412,15 @@ impl Preview {
         let grows = sizes.is_some_and(|[small, large]| small != large);
         let large = large && grows;
 
+        let mut picture = None;
         let content = match &what {
             Subject::One(clip) if clip.hidden.is_some() => hidden(mtm, clip, target.reveals(clip.id)),
-            Subject::One(clip) => content(mtm, clip, limits[usize::from(large)], main.backingScaleFactor()),
+            Subject::One(clip) if clip.kind == Kind::Image => {
+                let limit = limits[usize::from(large)];
+                let p = picture.insert(self.picture(mtm, clip, limit, main.backingScaleFactor()));
+                p.room().map(|pixels| (Retained::into_super(p.tile.clone()), images::fit(pixels, limit)))
+            }
+            Subject::One(clip) => content(mtm, clip),
             Subject::Several(several) => Some(several.list(mtm)),
         };
         let (content, size) = content.map_or((None, NSSize::ZERO), |(view, size)| (Some(view), size));
@@ -265,23 +446,25 @@ impl Preview {
         let moves = from != to && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
 
         self.growth.take();
-        for old in self.glass.subviews().iter() {
-            old.removeFromSuperview();
-        }
+        let old = self.glass.subviews();
         let page = Flipped::new(mtm, rect(0.0, 0.0, WIDTH, 100.0));
+        self.glass.addSubview(&page);
         if let Some(c) = &content {
             page.addSubview(c);
         }
         let columns: Vec<_> = facts.chunks(rows(size.width).max(1)).map(|f| column(mtm, f)).collect();
         columns.iter().for_each(|c| page.addSubview(c));
+        // From one page to the other without leaving the window, or they are drawn again.
         page.addSubview(&buttons);
+        old.iter().for_each(|o| o.removeFromSuperview());
         let extent = Cell::new(from);
         let clip = if let Subject::One(clip) = what { Some(clip) } else { None };
-        let shown = Shown { clip, grows, large, page, content, size, columns, buttons, extent };
+        let shown =
+            Shown { clip, grows, large, page, content, picture, size, columns, buttons, actions, clips, extent };
         self.arrange(&shown, if moves { from } else { to });
-        self.glass.addSubview(&shown.page);
         self.shown.replace(Some(shown));
         crate::app::present(&self.window, false);
+        self.ask();
         if moves {
             // SAFETY: the panel has this method. The window and the run loop belong to
             // this thread.
@@ -294,6 +477,138 @@ impl Preview {
             self.growth.replace(Some(Growth { from, to, start: Cell::new(None), link }));
         }
         moves
+    }
+
+    fn source(&self, clip: &Clip) -> Source {
+        Source { life: self.life, clip: clip.id, copies: clip.copies }
+    }
+
+    /// The size of a picture: the one it was found to have, if it is on show already.
+    fn pixels(&self, clip: &Clip) -> Option<(u32, u32)> {
+        let shown = self.shown.borrow();
+        let picture = shown.as_ref().and_then(|s| s.picture.as_ref()).filter(|p| p.wanted.of == self.source(clip));
+        picture.and_then(|p| p.pixels.get()).or(clip.size)
+    }
+
+    /// The picture of a clip, with what there already is to show: the one on show if it is of
+    /// the same clip, or the small one of the list. Copied again, a clip hardly ever has
+    /// anything else, and the small one would flash in between.
+    fn picture(&self, mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Picture {
+        let (of, pixels) = (self.source(clip), self.pixels(clip));
+        // Without knowing its size, as many pixels as it could ever need.
+        let most = limit.width.max(limit.height) * scale;
+        let side = pixels.map_or(most, |pixels| {
+            let size = images::fit(pixels, limit);
+            size.width.max(size.height) * scale
+        });
+        let (side, most) = (side.ceil() as u32, most.ceil() as u32);
+        let shown = self.shown.borrow();
+        let on_show = shown.as_ref().and_then(|s| s.picture.as_ref()).filter(|p| p.wanted.of.clip == clip.id);
+        let before = on_show.filter(|p| p.wanted.of == of);
+        // One that was made before its size was known may have a few more.
+        let there = |p: &Picture| p.stage.get() == Stage::There && (side..=most).contains(&p.wanted.side);
+        let ended = before.filter(|p| there(p) || p.stage.get() == Stage::Refused);
+        let (wanted, stage) = ended.map_or((Wanted { of, side }, Stage::Waiting), |p| (p.wanted, p.stage.get()));
+        let image = on_show.and_then(|p| p.image.borrow().clone()).or_else(|| small(clip.id));
+        // The same one, or VoiceOver would lose its place each time the clip is shown again.
+        let tile = on_show.map_or_else(|| Tile::new(mtm, 8.0), |p| p.tile.clone());
+        tile.show(Front::Preview(image.clone().unwrap_or_default()));
+        tile.setAccessibilityElement(true);
+        // SAFETY: the constant is AppKit's own.
+        tile.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
+        tile.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
+        Picture { tile, image: RefCell::new(image), wanted, stage: Cell::new(stage), pixels: Cell::new(pixels) }
+    }
+
+    /// The picture on show, if it still has to be made.
+    fn wants(&self) -> Option<Wanted> {
+        let shown = self.shown.borrow();
+        let picture = shown.as_ref().and_then(|s| s.picture.as_ref());
+        picture.filter(|p| p.stage.get() == Stage::Waiting).map(|p| p.wanted)
+    }
+
+    /// Has it made, unless another one is: then this is asked again at the end of that.
+    fn ask(&self) {
+        if let Some(wanted) = self.wants().filter(|_| MAKING.with_borrow(Option::is_none)) {
+            // Not right now: what is on show has just taken its time.
+            go_on(Making { wanted, read: Pieces::default() });
+        }
+    }
+
+    /// Takes a picture that was made, or could not be, if it is the one on show.
+    fn receive(&self, wanted: Wanted, made: Option<Scaled>) {
+        let shown = self.shown.borrow();
+        let picture = shown.as_ref().and_then(|s| s.picture.as_ref()).filter(|p| p.wanted == wanted);
+        let Some(p) = picture else {
+            drop(shown);
+            return self.ask();
+        };
+        let had = p.room();
+        let size = made.as_ref().map(|m| (m.width, m.height));
+        let image = made.and_then(|m| self::picture(&m.png));
+        if image.is_some() {
+            p.pixels.set(size);
+        }
+        // If the history was wrong about its size, so was how many pixels it needs: it still
+        // waits, and is asked for once more with the right one.
+        if image.is_none() || had.is_none() || had == size {
+            p.stage.set(if image.is_some() { Stage::There } else { Stage::Refused });
+            // The one on show may be of what the clip had before.
+            let image = image.or_else(|| small(wanted.of.clip));
+            p.tile.show(Front::Preview(image.clone().unwrap_or_default()));
+            p.image.replace(image);
+        }
+        let changes = p.room() != had;
+        drop(shown);
+        if changes {
+            // Only now it is known how much room it takes, or that there is nothing to show.
+            app().with_panel(|p| p.update_preview());
+        }
+    }
+
+    /// What can be done with the clips on show, this far from what comes before.
+    fn buttons(&self, actions: &[(String, Sel)], clips: &[i64], top: f64, target: &Panel) -> Retained<Flipped> {
+        let mtm = target.mtm();
+        let page = Flipped::new(mtm, NSRect::ZERO);
+        let (mut x, mut y) = (PAD, top);
+        let clips = numbers(clips);
+        let mut widths = self.widths.borrow_mut();
+        for (title, action) in actions {
+            let b = NSButton::initWithFrame(NSButton::alloc(mtm), rect(0.0, 0.0, 40.0, 20.0));
+            b.setButtonType(NSButtonType::MomentaryPushIn);
+            b.setBezelStyle(NSBezelStyle::Push);
+            b.setControlSize(NSControlSize::Small);
+            b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            b.setTitle(&NSString::from_str(title));
+            // SAFETY: the actions exist on Panel, which outlives this window.
+            unsafe {
+                b.setTarget(Some(target));
+                b.setAction(Some(*action));
+            }
+            // Another clip may be selected by the time it is pressed.
+            if let Some(cell) = b.cell() {
+                // As in every other button: one line.
+                cell.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                // SAFETY: it is only read back, in `Panel::given`.
+                unsafe { cell.setRepresentedObject(Some(&clips)) };
+            }
+            b.setToolTip(Some(&NSString::from_str(keys_of(*action))));
+            // Measuring takes as long as making, and there are only a few titles.
+            let w = *widths.entry(title.clone()).or_insert_with(|| {
+                b.sizeToFit();
+                b.frame().size.width
+            });
+            // In some languages three buttons are too many for one line.
+            if x > PAD && x + w > WIDTH - PAD {
+                x = PAD;
+                y += 20.0 + BETWEEN;
+            }
+            b.setFrame(rect(x, y, w, 20.0));
+            x += w + BETWEEN;
+            page.addSubview(&b);
+        }
+        page.setFrameSize(NSSize::new(WIDTH, y + 20.0 + PAD));
+        page
     }
 
     /// Puts every part in its place.
@@ -382,9 +697,25 @@ impl Preview {
     }
 
     /// The clip on show, when it is only one.
-    #[cfg(feature = "self-test")]
     pub fn clip(&self) -> Option<i64> {
         self.shown.borrow().as_ref().and_then(|s| s.id())
+    }
+
+    /// Whether nothing more will come for what is on show.
+    #[cfg(feature = "self-test")]
+    pub fn is_ready(&self) -> bool {
+        self.shown.borrow().is_some() && self.wants().is_none()
+    }
+
+    /// Whether the picture on show has all the pixels that it should, and not those of the
+    /// small one.
+    #[cfg(feature = "self-test")]
+    pub fn is_sharp(&self) -> bool {
+        self.shown.borrow().as_ref().and_then(|s| s.picture.as_ref()).is_some_and(|p| {
+            let side = |i: &NSImage| i.representations().iter().map(|r| r.pixelsWide().max(r.pixelsHigh())).max();
+            let most = p.pixels.get().map_or(0, |(w, h)| w.max(h)).min(p.wanted.side);
+            p.stage.get() == Stage::There && p.image.borrow().as_deref().and_then(side) == Some(most as isize)
+        })
     }
 
     /// Whether the picture is large. Nothing while it changes size.
@@ -409,6 +740,11 @@ impl Preview {
         let s = shown.as_ref()?;
         Some(s.page.convertRect_toView(s.content.as_ref()?.frame(), None))
     }
+}
+
+/// The small picture of the list.
+fn small(clip: i64) -> Option<Retained<NSImage>> {
+    app().store().thumbnail(clip).ok().flatten().and_then(|png| picture(&png))
 }
 
 /// Under a wide picture the facts go in two columns.
@@ -438,58 +774,13 @@ fn column(mtm: MainThreadMarker, facts: &[(&'static str, String)]) -> Retained<F
     page
 }
 
-/// What can be done with the clips on show, this far from what comes before.
-fn buttons(actions: Vec<(String, Sel)>, clips: &[i64], top: f64, target: &Panel) -> Retained<Flipped> {
-    let mtm = target.mtm();
-    let page = Flipped::new(mtm, NSRect::ZERO);
-    let (mut x, mut y) = (PAD, top);
-    let clips = numbers(clips);
-    for (title, action) in actions {
-        // SAFETY: the actions exist on Panel, which outlives this window.
-        let b = unsafe {
-            NSButton::buttonWithTitle_target_action(&NSString::from_str(&title), Some(target), Some(action), mtm)
-        };
-        // Another clip may be selected by the time it is pressed.
-        if let Some(cell) = b.cell() {
-            // SAFETY: it is only read back, in `Panel::given`.
-            unsafe { cell.setRepresentedObject(Some(&clips)) };
-        }
-        b.setBezelStyle(NSBezelStyle::Push);
-        b.setControlSize(NSControlSize::Small);
-        b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        b.setToolTip(Some(&NSString::from_str(keys_of(action))));
-        b.sizeToFit();
-        let w = b.frame().size.width;
-        // In some languages three buttons are too many for one line.
-        if x > PAD && x + w > WIDTH - PAD {
-            x = PAD;
-            y += 20.0 + BETWEEN;
-        }
-        b.setFrame(rect(x, y, w, 20.0));
-        x += w + BETWEEN;
-        page.addSubview(&b);
-    }
-    page.setFrameSize(NSSize::new(WIDTH, y + 20.0 + PAD));
-    page
-}
-
-/// The clip itself, and the room it takes. Only pictures go beyond `INNER`.
-fn content(mtm: MainThreadMarker, clip: &Clip, limit: NSSize, scale: f64) -> Option<(Retained<NSView>, NSSize)> {
+/// The clip itself, and the room it takes, when it is not a picture.
+fn content(mtm: MainThreadMarker, clip: &Clip) -> Option<(Retained<NSView>, NSSize)> {
     if let Some(color) = views::clip_color(clip) {
         return Some(color_view(mtm, color, &clip.title));
     }
     match clip.kind {
-        Kind::Image => {
-            let data = app().store().image(clip.id).ok().flatten()?.data;
-            let (png, size) = images::shown(&data, limit, scale)?;
-            let view = Tile::new(mtm, 8.0);
-            view.show(Front::Preview(picture(&png)?));
-            view.setAccessibilityElement(true);
-            // SAFETY: the constant is AppKit's own.
-            view.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
-            view.setAccessibilityLabel(Some(&NSString::from_str(&views::clip_title(clip))));
-            Some((Retained::into_super(view), size))
-        }
+        Kind::Image => None,
         Kind::File => {
             let paths = paths(clip.id);
             text_view(mtm, &paths.join("\n"))
@@ -699,5 +990,27 @@ impl Several {
         out.push((tr().one_by_one.into(), sel!(pasteOneByOne:)));
         out.push((if self.sum.all_pinned() { tr().unpin } else { tr().pin }.into(), sel!(pinClip:)));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In the app itself a panic ends the program, and this is for a thread that cannot start.
+    #[test]
+    fn there_is_an_answer_however_the_thread_ends() {
+        let taken = || MADE.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let made = || Some(Scaled { png: vec![1], width: 2, height: 3 });
+        let wanted = |clip| Wanted { of: Source { life: 1, clip, copies: 1 }, side: 100 };
+        answering(Answer(wanted(7), None), made);
+        assert!(matches!(taken(), Some((w, Some(m))) if w == wanted(7) && m.png == [1]));
+        // The same thing that `spawn` does with what it could not start.
+        let never = Answer(wanted(8), None);
+        drop(move || answering(never, made));
+        assert!(matches!(taken(), Some((w, None)) if w == wanted(8)));
+        let answer = Answer(wanted(9), None);
+        assert!(std::thread::spawn(move || answering(answer, || panic!("on purpose"))).join().is_err());
+        assert!(matches!(taken(), Some((w, None)) if w == wanted(9)));
     }
 }

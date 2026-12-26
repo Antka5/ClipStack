@@ -41,7 +41,7 @@ Bug reports, ideas and pull requests are welcome, in English or Italian. For any
 - Never load the whole history. The list holds identifiers and asks for a clip when its row becomes visible.
 - Never keep a full-size decoded image. Ask ImageIO for the size you need. Only the process that reads the text in images decodes them whole.
 - Windows are built when they open and dropped when they close.
-- Never read the contents of a copy on the main thread, nor with `NSPasteboard`, which keeps them. `incoming.rs` does it.
+- Never read what another app has copied on the main thread, nor with `NSPasteboard`, which keeps it. `incoming.rs` does it. From the history the main thread reads, a large picture 4 MB at a time.
 - No web views, and think twice before adding a dependency.
 
 ## Checks
@@ -91,7 +91,7 @@ What disturbs a measure only adds to it, so each step is repeated, at moments fa
 A change that makes something faster lowers its limits, so that it stays fast. Nobody raises one without saying why.
 
 1. Run `--speed` at least three times, each into a file.
-2. `target/release/copylatch --self-test --speed --limits a.txt b.txt c.txt` writes the table again. A limit is the highest of equal runs and 30% more. Where twice the lowest could pass, there is no limit: `None`, and the test says "not judged".
+2. `target/release/copylatch --self-test --speed --limits a.txt b.txt c.txt` writes the table again. A limit is the highest of equal runs and 30% more. Where twice the lowest could pass, there is no limit: `None`, and the test says "not judged". The few in `CEILINGS` are by hand, for a main thread that waits, and `--limits` leaves them alone: the lower of the two counts.
 3. Copy the lines of what you changed.
 
 The numbers for GitHub come from GitHub: push the commit to a branch called `speed/anything`, wait for its sixteen runs, then `gh run view <number> --log > github.txt` and `--limits github.txt`. CI only judges what is steady there, and that leaves out opening, searching, copies that arrive and previews, unless they make more rows or read more. So run `--speed` on your Mac when you touch the panel.
