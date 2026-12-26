@@ -52,6 +52,8 @@ pub fn find(s: &str, words: &[String]) -> Vec<Range<usize>> {
         }
         touch
     });
+    // The rows of the list keep them.
+    found.shrink_to_fit();
     found
 }
 
@@ -230,6 +232,20 @@ mod tests {
         assert_eq!(marked("Prima nota", "mail"), [""; 0]);
         assert_eq!(marked("Prima nota", ""), [""; 0]);
         assert_eq!(marked("", "nota"), [""; 0]);
+    }
+
+    #[test]
+    fn a_pasted_page_does_not_fill_the_memory_of_a_row() {
+        let title = "a".repeat(200);
+        let room = |search: &str| {
+            let found = find(&title, &crate::Query::parse(search).terms);
+            assert!(found.len() == 1 && found[0] == (0..200));
+            found.capacity()
+        };
+        assert!(room(&"a ".repeat(5_000)) <= 4);
+        // Words that are all different, and are in the title many times.
+        let words: Vec<String> = (1..=200).map(|n| "a".repeat(n)).collect();
+        assert!(room(&words.join(" ")) <= 4);
     }
 
     #[test]

@@ -1072,6 +1072,33 @@ fn damage_is_noticed_when_it_is_met() {
 }
 
 #[test]
+fn a_list_from_a_damaged_history_is_right_or_noticed() {
+    let dir = TempDir::new("noise-list");
+    let good = dir.0.join("good.sqlite");
+    filled(&good);
+    let right = ids(&Store::open(&good).unwrap(), "");
+    let pages = |name: &str| -> Vec<u64> {
+        let db = Connection::open(&good).unwrap();
+        let mut st = db.prepare("SELECT pageno - 1 FROM dbstat WHERE name = ?1").unwrap();
+        st.query_map([name], |r| r.get::<_, i64>(0)).unwrap().map(|n| n.unwrap() as u64).collect()
+    };
+    let path = dir.0.join("history.sqlite");
+    for name in ["clips", "clips_by_time", "clips_pinned"] {
+        for page in pages(name) {
+            std::fs::copy(&good, &path).unwrap();
+            ruin(&path, [page]);
+            let s = Store::open(&path).unwrap();
+            if let Ok(rows) = s.rows(&Query::default(), None) {
+                assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), right, "page {page} of {name}");
+                // Whoever looks at those clips meets it.
+                assert!(right.iter().any(|id| s.clip(*id).is_err()), "page {page} of {name}");
+            }
+            assert!(s.is_damaged(), "page {page} of {name}");
+        }
+    }
+}
+
+#[test]
 fn the_settings_of_a_damaged_history_do_not_stop_the_app() {
     let dir = TempDir::new("noticed-settings");
     let path = dir.0.join("history.sqlite");
