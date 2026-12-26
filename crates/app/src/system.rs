@@ -231,7 +231,7 @@ impl RegisteredHotkey {
         let status = unsafe {
             RegisterEventHotKey(hotkey.key_code, hotkey.modifiers, id, GetApplicationEventTarget(), 0, &mut out)
         };
-        (status == 0 && !out.is_null()).then_some(RegisteredHotkey(out))
+        (status == 0 && !out.is_null()).then(|| RegisteredHotkey(out))
     }
 }
 

@@ -27,6 +27,8 @@
 - **Condivisione** con AirDrop, Messaggi, Mail e le altre app del menu di condivisione del Mac: fai clic destro su un elemento e scegli **Condividi…**
 - **Nessun permesso.** Scegli un elemento e viene copiato, con o senza formattazione, pronto da incollare. Se lo attivi, può anche incollare da sola.
 
+<img src="images/demo.gif" width="800" alt="Scrivendo «platform» Copylatch trova l'immagine di un biglietto del treno, che viene incollata in una nota. Poi tre elementi vengono scelti insieme e incollati uno alla volta in un modulo">
+
 ## Conservare
 
 - **Vieni da Maccy?** Porta con te la sua cronologia, dal pannello vuoto o da **Impostazioni → Cronologia**: date, elementi fissati, i loro nomi e immagini. Quello che Copylatch non salverebbe resta fuori, e Maccy conserva tutto.

@@ -6,6 +6,7 @@
 //! language, and saves every window in DIR.
 //! `--self-test --memory` measures memory with a thousand clips. `--import` measures only an
 //! import.
+//! `--self-test --speed` measures how much work the panel is, and fails above the limits.
 //! `--self-test --demo DIR` saves the frames of the animation in the README.
 //! `scripts/make-demo.sh` turns them into a GIF.
 //! `--self-test --listing DIR` takes the pictures for the directories of apps, with the
@@ -22,6 +23,8 @@
 
 use crate::app::{App, app};
 use crate::maccy;
+use arrivals::arriving;
+use block2::RcBlock;
 use clips::{choosing, deleting, selecting, undoing};
 use copies::{behaviour, hiding, odd_copies, pausing, skipping, slow_apps};
 use editing::{dates, editing, in_the_search, leaving, naming, writing};
@@ -32,16 +35,21 @@ use history::{being_alone, clearing, failing, importing, old_name, recovering};
 use look::{aligning, buttons, colors, contrasts, looks, marking, recoloring};
 use memory::{measure, measure_import, measure_large, measure_reading, share_menu};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSWindow};
-use objc2_foundation::NSString;
+use objc2::runtime::{Bool, Imp, Sel};
+use objc2::{ClassType, MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification, NSPanel, NSPasteboard,
+    NSWindow, NSWindowDidBecomeKeyNotification,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use pasting::{aiming, in_turn, sharing};
-use preview::{arranging, pictures, pointing, previewing, reading};
-use rows::{folding, gliding, grouping, ordering};
+use preview::{arranging, decoding, pictures, pointing, previewing, reading};
+use rows::{folding, gliding, grouping, ordering, typing};
 use screenshots::{languages, screenshots};
 use settings::{commands, confirming, menu_bar, menus, notifying, other_keyboards, settings_pages, welcoming};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32};
@@ -57,6 +65,10 @@ pub static SUMS: AtomicU32 = AtomicU32::new(0);
 
 /// How many times one clip was looked up to know what its keys do.
 pub static TRAITS: AtomicU32 = AtomicU32::new(0);
+
+/// How many rows were made, and how many titles laid out to find the words of a search.
+pub static CELLS: AtomicU32 = AtomicU32::new(0);
+pub static TITLES: AtomicU32 = AtomicU32::new(0);
 
 /// Milliseconds that the clock of the hidden clips is ahead.
 pub static LATER: AtomicI64 = AtomicI64::new(0);
@@ -140,12 +152,14 @@ macro_rules! check {
 }
 
 // After `check!`, or they would not see it.
+mod arrivals;
 mod clips;
 mod copies;
 mod editing;
 mod footer;
 mod helpers;
 mod history;
+mod leftovers;
 mod look;
 mod memory;
 mod pasting;
@@ -153,6 +167,7 @@ mod preview;
 mod rows;
 mod screenshots;
 mod settings;
+mod speed;
 mod steering;
 mod updates;
 mod voice;
@@ -178,6 +193,43 @@ pub fn hide(window: &NSWindow) -> bool {
     hidden
 }
 
+/// Whether the windows are out of sight, while somebody may be using this Mac.
+pub fn is_hidden() -> bool {
+    HIDDEN.get()
+}
+
+/// Hidden windows refuse the keyboard, whoever offers it: `makeKeyWindow`, a click, or macOS
+/// when another one closes. What is typed goes to the window that has it, also while another
+/// app is in front, so whoever is using this Mac would lose letters. `KeyPanel` has an answer
+/// of its own, and gives the same. If one gets it all the same, the tests end there.
+fn refuse_the_keyboard() {
+    extern "C-unwind" fn never(_: &NSWindow, _: Sel) -> Bool {
+        Bool::NO
+    }
+    for class in [NSWindow::class(), NSPanel::class()] {
+        let method = class.instance_method(sel!(canBecomeKeyWindow)).expect("a method");
+        // SAFETY: `Imp` stands for a function of any type, and this one has the right type.
+        unsafe {
+            method.set_implementation(std::mem::transmute::<extern "C-unwind" fn(&NSWindow, Sel) -> Bool, Imp>(never))
+        };
+    }
+    let taken = RcBlock::new(|_: NonNull<NSNotification>| give_up("a hidden window took the keyboard"));
+    // SAFETY: the names are AppKit's own, and the block needs nothing. It stays until the end.
+    unsafe {
+        // Active is also who has the keyboard while another app is in front.
+        for news in [NSWindowDidBecomeKeyNotification, NSApplicationDidBecomeActiveNotification] {
+            let center = NSNotificationCenter::defaultCenter();
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(news), None, None, &taken));
+        }
+    }
+}
+
+/// Ends the tests at once: from here on they would harm somebody.
+fn give_up(why: &str) -> ! {
+    println!("FAIL {why}: the tests stop here");
+    std::process::exit(3);
+}
+
 /// Makes macOS refuse what is put on the pasteboard, as it may do.
 pub fn refuses() -> bool {
     let times = REFUSES.get();
@@ -199,6 +251,36 @@ pub fn hold_back(count: isize) {
     while HELD.load(Relaxed) == count {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// What is done for the pictures of the preview. Beyond so many the thread waits before it
+/// decodes, and so does the reading of a piece.
+pub struct Pictures {
+    pub decoded: AtomicU32,
+    pub most_decoded: AtomicU32,
+    pub pieces: AtomicU32,
+    pub most_pieces: AtomicU32,
+}
+
+pub static PICTURES: Pictures = Pictures {
+    decoded: AtomicU32::new(0),
+    most_decoded: AtomicU32::new(u32::MAX),
+    pieces: AtomicU32::new(0),
+    most_pieces: AtomicU32::new(u32::MAX),
+};
+
+pub fn hold_picture() {
+    let nth = PICTURES.decoded.fetch_add(1, Relaxed) + 1;
+    while nth > PICTURES.most_decoded.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Whether another piece may be read.
+pub fn next_piece() -> bool {
+    let may = PICTURES.pieces.load(Relaxed) < PICTURES.most_pieces.load(Relaxed);
+    PICTURES.pieces.fetch_add(u32::from(may), Relaxed);
+    may
 }
 
 /// How many steps of an import may go on, or it would be over before anyone looks.
@@ -274,17 +356,33 @@ pub fn rehearsal() -> [String; 2] {
     [flag.into(), seconds.to_string()]
 }
 
+/// The place of a name given by hand among those there are.
+fn place(names: &[&str], name: &str) -> usize {
+    names.iter().position(|n| *n == name).unwrap_or_else(|| {
+        println!("there is no step called {name}");
+        std::process::exit(2);
+    })
+}
+
 pub fn run(mtm: MainThreadMarker) {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (memory, keys, share) = (has("--memory"), has("--keys"), has("--share-menu"));
-    HIDDEN.with(|h| h.set(!keys && !share && !has("--demo") && !has("--listing") && !has("--visible")));
+    // The target of `--keys` has to get them.
+    let seen = ["--target", "--demo", "--listing", "--visible"].iter().any(|flag| has(flag));
+    HIDDEN.with(|h| h.set(!keys && !share && !seen));
     let ns = NSApplication::sharedApplication(mtm);
+    if is_hidden() {
+        refuse_the_keyboard();
+    }
     if has("--target") {
         return target(mtm);
     }
     if let Some(at) = args.iter().position(|a| a == GIVER) {
         return give(mtm, &args[at + 1..]);
+    }
+    if let Some(at) = args.iter().position(|a| a == "--limits") {
+        return speed::write_limits(&args[at + 1..]);
     }
     if has("--login") {
         return login_item(args.last().expect("what to do"));
@@ -298,15 +396,28 @@ pub fn run(mtm: MainThreadMarker) {
     });
     ns.finishLaunching();
 
-    let dir = std::env::temp_dir().join(format!("copylatch-self-test-{}", std::process::id()));
-    // Named after the process: "unique" names collide when tests run in parallel.
-    let board =
-        NSPasteboard::pasteboardWithName(&NSString::from_str(&format!("copylatch-self-test-{}", std::process::id())));
-    App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
-    let shots = args.last().filter(|a| !a.starts_with("--")).map(PathBuf::from);
-    if let Some(shots) = &shots {
-        std::fs::create_dir_all(shots).expect("screenshot folder");
+    let name = leftovers::new_name();
+    let dir = std::env::temp_dir().join(&name);
+    // A name of its own: "unique" names collide when tests run in parallel.
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+    let given = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    // The last word, unless it belongs to the one before.
+    let shots =
+        args.last().filter(|_| !["--only", "--from", "--until", "--again"].iter().any(|f| given(f) == args.last()));
+    let shots = shots.filter(|a| !a.starts_with("--")).map(PathBuf::from);
+    let start = || {
+        leftovers::clean_up(&std::env::temp_dir());
+        leftovers::make(&dir);
+        App::start(mtm, dir.clone(), board.clone(), keys).expect("the app starts");
+        if let Some(shots) = &shots {
+            std::fs::create_dir_all(shots).expect("screenshot folder");
+        }
+    };
+    // The others look first at the names given by hand, and make nothing if one is wrong.
+    if memory || keys || share || ["--demo", "--listing", "--languages"].iter().any(|f| has(f)) {
+        start();
     }
+    let mut slow = 0;
     if memory {
         if has("--import") {
             measure_import(mtm, &board, &dir);
@@ -328,6 +439,11 @@ pub fn run(mtm: MainThreadMarker) {
         share_menu(mtm, &board);
     } else if has("--languages") {
         languages(mtm, &dir, shots.as_deref());
+    } else if has("--speed") {
+        let only = given("--only").map(|names| names.split(',').map(|n| place(&speed::names(), n)).collect());
+        let again = given("--again").map_or(1, |n| n.parse().expect("how many times"));
+        start();
+        slow = speed::speed(speed::Speed::new(only, again, !has("--unjudged")), mtm, &board, &dir);
     } else {
         let steps: &[(&str, &dyn Fn())] = &[
             ("behaviour", &|| behaviour(mtm, &board, &dir)),
@@ -351,6 +467,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("pictures", &|| pictures(mtm, &board, &dir)),
             ("pointing", &|| pointing(mtm, &board)),
             ("previewing", &|| previewing(mtm, &board)),
+            ("decoding", &|| decoding(mtm, &board, &dir)),
             ("reading", &|| reading(mtm, &board)),
             ("arranging", &|| arranging(mtm, &board)),
             ("selecting", &|| selecting(mtm, &board)),
@@ -377,7 +494,9 @@ pub fn run(mtm: MainThreadMarker) {
             ("aligning", &|| aligning(mtm, &board)),
             ("grouping", &|| grouping(mtm, &board, &dir)),
             ("folding", &|| folding(mtm, &board, shots.as_deref())),
+            ("typing", &|| by_hand(|| typing(mtm, &board, &dir))),
             ("gliding", &|| gliding(mtm, &board)),
+            ("arriving", &|| arriving(mtm, &board, &dir)),
             ("moving", &|| moving(mtm, &dir)),
             ("colors", &|| colors(mtm, &board)),
             ("marking", &|| marking(mtm, &board)),
@@ -390,6 +509,8 @@ pub fn run(mtm: MainThreadMarker) {
             ("giving_back", &|| giving_back(mtm)),
             ("being_alone", &|| being_alone(mtm, &dir)),
             ("hiding", &|| hiding(mtm, &board, &dir, shots.as_deref())),
+            ("tidying", &|| leftovers::tidying(&dir)),
+            ("limits", &speed::limiting),
             ("clearing", &|| clearing(mtm, &board, &dir)),
             ("recovering", &|| recovering(mtm, &board, &dir)),
             // The last one: it takes the history away.
@@ -397,16 +518,15 @@ pub fn run(mtm: MainThreadMarker) {
         ];
         // `--only editing,naming` runs those and nothing else. `--from` begins at a step and
         // `--until` ends before one, so that two Macs can share all of them.
-        let given = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
-        let place = |name: &str| {
-            steps.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
-                println!("there is no step called {name}");
-                std::process::exit(2);
-            })
-        };
+        let names: Vec<&str> = steps.iter().map(|(n, _)| *n).collect();
+        if has("--steps") {
+            return names.iter().for_each(|n| println!("{n}"));
+        }
+        let place = |name: &str| place(&names, name);
         let only: Option<Vec<usize>> = given("--only").map(|names| names.split(',').map(place).collect());
         let (from, until) =
             (given("--from").map_or(0, |n| place(n)), given("--until").map_or(steps.len(), |n| place(n)));
+        start();
         for (i, (_, step)) in steps.iter().enumerate().take(until).skip(from) {
             if only.as_ref().is_none_or(|o| o.contains(&i)) {
                 step();
@@ -415,8 +535,8 @@ pub fn run(mtm: MainThreadMarker) {
     }
     // SAFETY: gives the private pasteboard back to the system.
     let _: () = unsafe { msg_send![&*board, releaseGlobally] };
-    let _ = std::fs::remove_dir_all(&dir);
+    leftovers::remove(&dir);
     let failed = FAILED.with(Cell::get);
     println!("{}", if failed == 0 { "all good".to_string() } else { format!("{failed} failed") });
-    std::process::exit(i32::from(failed > 0));
+    std::process::exit(speed::ending(failed, slow));
 }

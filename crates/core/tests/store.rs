@@ -1,6 +1,6 @@
 use copylatch_core::{
     Capture, Keep, Kind, Query, Recovered, Representation, Retention, Settings, Store, Together,
-    store::{Inserted, Thumbnail},
+    store::{Inserted, Pieces, Thumbnail},
     uti,
 };
 use rusqlite::{Connection, params};
@@ -1072,6 +1072,33 @@ fn damage_is_noticed_when_it_is_met() {
 }
 
 #[test]
+fn a_list_from_a_damaged_history_is_right_or_noticed() {
+    let dir = TempDir::new("noise-list");
+    let good = dir.0.join("good.sqlite");
+    filled(&good);
+    let right = ids(&Store::open(&good).unwrap(), "");
+    let pages = |name: &str| -> Vec<u64> {
+        let db = Connection::open(&good).unwrap();
+        let mut st = db.prepare("SELECT pageno - 1 FROM dbstat WHERE name = ?1").unwrap();
+        st.query_map([name], |r| r.get::<_, i64>(0)).unwrap().map(|n| n.unwrap() as u64).collect()
+    };
+    let path = dir.0.join("history.sqlite");
+    for name in ["clips", "clips_by_time", "clips_pinned"] {
+        for page in pages(name) {
+            std::fs::copy(&good, &path).unwrap();
+            ruin(&path, [page]);
+            let s = Store::open(&path).unwrap();
+            if let Ok(rows) = s.rows(&Query::default(), None) {
+                assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), right, "page {page} of {name}");
+                // Whoever looks at those clips meets it.
+                assert!(right.iter().any(|id| s.clip(*id).is_err()), "page {page} of {name}");
+            }
+            assert!(s.is_damaged(), "page {page} of {name}");
+        }
+    }
+}
+
+#[test]
 fn the_settings_of_a_damaged_history_do_not_stop_the_app() {
     let dir = TempDir::new("noticed-settings");
     let path = dir.0.join("history.sqlite");
@@ -1815,6 +1842,123 @@ fn a_recovery_keeps_a_written_text_like_the_code_of_a_format() {
 }
 
 #[test]
+fn contents_are_compared_also_without_the_rest_of_the_clip() {
+    let dir = TempDir::new("rescue-noise");
+    let good = dir.0.join("good.sqlite");
+    filled(&good);
+    let path = dir.0.join("history.sqlite");
+    // Every clip has lost its row, and one of them has noise in its text.
+    for (id, of) in [(126, "text"), (3, "short text"), (110, "image")] {
+        std::fs::copy(&good, &path).unwrap();
+        let spoil = "UPDATE reps SET data = CAST(substr(data, 1, 2) || 'x' || substr(data, 4) AS BLOB) WHERE clip = ?1";
+        Connection::open(&path).unwrap().execute(spoil, [id]).unwrap();
+        ruin(&path, [root(&path, "clips")]);
+        let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+        assert!(found.kept.is_some() && found.clips == 299 && s.clip(id).unwrap().is_none(), "{of}");
+    }
+}
+
+#[test]
+fn the_address_of_a_file_is_compared_too() {
+    let dir = TempDir::new("rescue-address");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let [good, wrong] = ["one", "two"].map(|name| {
+        let address = format!("file:///tmp/{name}.txt");
+        add(&mut s, uti::FILE_URL, address.as_bytes(), "Finder", 1)
+    });
+    drop(s);
+    let other = "UPDATE reps SET data = CAST('file:///tmp/six.txt' AS BLOB) WHERE clip = ?1";
+    assert_eq!(Connection::open(&path).unwrap().execute(other, [wrong]), Ok(1));
+    ruin(&path, [root(&path, "clips")]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert_eq!(found.clips, 1);
+    assert!(s.clip(good).unwrap().is_some() && s.clip(wrong).unwrap().is_none());
+}
+
+#[test]
+fn half_an_index_of_fingerprints_is_better_than_none() {
+    let dir = TempDir::new("rescue-prints");
+    let path = dir.0.join("history.sqlite");
+    filled(&path);
+    // The leaves of the index, in its order: one in the middle is lost.
+    let db = Connection::open(&path).unwrap();
+    let sql =
+        "SELECT pageno - 1 FROM dbstat WHERE name = 'sqlite_autoindex_clips_1' AND pagetype = 'leaf' ORDER BY path";
+    let leaves: Vec<i64> = db.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert!(leaves.len() >= 3, "{leaves:?}");
+    let prints = "SELECT id FROM clips ORDER BY fingerprint";
+    let order: Vec<i64> =
+        db.prepare(prints).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    // Texts at both ends of the index, with a letter changed.
+    let text = |id: &&i64| *id % 5 != 0;
+    let ends = [*order.iter().find(text).unwrap(), *order.iter().rfind(text).unwrap()];
+    for id in ends {
+        db.execute("UPDATE reps SET data = CAST('X' || substr(data, 2) AS BLOB) WHERE clip = ?1", [id]).unwrap();
+    }
+    drop(db);
+    ruin(&path, [root(&path, "clips"), leaves[1] as u64]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert_eq!(found.clips, 298);
+    assert!(ends.iter().all(|id| s.clip(*id).unwrap().is_none()));
+}
+
+#[test]
+fn a_written_text_and_the_format_with_that_code_are_both_recovered() {
+    let dir = TempDir::new("rescue-both");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let code = "<b>ciao</b>";
+    let format = add(&mut s, uti::HTML, code.as_bytes(), "Safari", 1);
+    let (c, k) = clip(uti::TEXT, code.as_bytes(), "Safari");
+    let written = s.insert_pinned(&c, k, "", 2).unwrap().id;
+    drop(s);
+    assert_ne!(format, written);
+    ruin(&path, [root(&path, "clips")]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    assert_eq!(found.clips, 2);
+    assert_eq!(s.representations(format).unwrap()[0].uti, uti::HTML);
+    assert_eq!(s.representations(written).unwrap()[0].uti, uti::TEXT);
+}
+
+#[test]
+fn a_format_that_is_left_alone_is_recovered() {
+    let dir = TempDir::new("rescue-format");
+    let path = dir.0.join("history.sqlite");
+    filled(&path);
+    // The fingerprint is still there, and is that of the text.
+    let lost = "DELETE FROM reps WHERE clip = 126 AND uti = 'public.utf8-plain-text'";
+    assert_eq!(Connection::open(&path).unwrap().execute(lost, []), Ok(1));
+    ruin(&path, [root(&path, "clips")]);
+    let (s, found) = Store::recover(&path, 1_000_000, None).unwrap();
+    let reps = s.representations(126).unwrap();
+    assert_eq!((found.clips, reps.len()), (300, 1));
+    assert_eq!(reps[0].data, contents(126)[1].1);
+}
+
+#[test]
+fn several_things_without_the_rest_of_the_clip_are_recovered_as_they_are() {
+    let dir = TempDir::new("rescue-several");
+    let path = dir.0.join("history.sqlite");
+    let mut s = Store::open(&path).unwrap();
+    let reps = ["one", "two"].iter().zip(0..);
+    let reps = reps.map(|(t, item)| Representation { item, uti: uti::TEXT.into(), data: t.as_bytes().to_vec() });
+    let (c, k) = Capture { reps: reps.collect(), ..Default::default() }.normalize().unwrap();
+    let id = s.insert(&c, k, None, 1).unwrap().id;
+    drop(s);
+    // Up to 0.2.0 only the first of them was in the fingerprint.
+    let (first, _) = clip(uti::TEXT, b"one", "Safari");
+    let old = "UPDATE clips SET fingerprint = ?1";
+    assert_eq!(Connection::open(&path).unwrap().execute(old, [first.fingerprint(k)]), Ok(1));
+    ruin(&path, [root(&path, "clips")]);
+    let (mut s, _) = Store::recover(&path, 9, None).unwrap();
+    assert_eq!(s.representations(id).unwrap(), c.reps);
+    // It has the fingerprint of both now: the first one copied by itself is another clip.
+    assert!(s.insert(&first, k, None, 10).unwrap().new);
+    assert_eq!(s.representations(id).unwrap(), c.reps);
+}
+
+#[test]
 fn a_hidden_text_that_is_written_by_hand_is_an_ordinary_one() {
     let mut s = Store::in_memory().unwrap();
     let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
@@ -1825,4 +1969,108 @@ fn a_hidden_text_that_is_written_by_hand_is_an_ordinary_one() {
     let new = s.insert_pinned(&c, k, "Mia", 2).unwrap().id;
     assert_eq!((ids(&s, ""), s.is_hidden(new).unwrap()), (vec![new], false));
     assert_eq!(s.text(new, 100).unwrap().as_deref(), Some(key));
+}
+
+/// Pictures copied together, one in each item.
+fn together(all: &[&[u8]]) -> Capture {
+    let rep =
+        |(item, data): (usize, &&[u8])| Representation { item: item as u32, uti: uti::PNG.into(), data: data.to_vec() };
+    Capture { reps: all.iter().enumerate().map(rep).collect(), ..Default::default() }
+}
+
+fn put(s: &mut Store, c: &Capture, at: i64) -> i64 {
+    s.insert(c, Kind::Image, None, at).unwrap().id
+}
+
+/// What comes out a piece of ten bytes at a time, and how many there were.
+fn in_pieces(s: &Store, id: i64) -> Option<(Vec<u8>, usize)> {
+    let copies = s.clip(id).unwrap()?.copies;
+    let mut read = Pieces::default();
+    for n in 1.. {
+        if s.read_image(id, copies, &mut read, 10).unwrap()? {
+            return Some((read.data, n));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_picture_read_in_pieces_is_whole() {
+    let mut s = Store::in_memory().unwrap();
+    for (length, pieces) in [(1, 1), (10, 1), (11, 2), (20, 2), (25, 3)] {
+        let data: Vec<u8> = (0..length).map(|i| i as u8 + length as u8).collect();
+        let id = put(&mut s, &together(&[&data]), length);
+        assert_eq!(in_pieces(&s, id), Some((data, pieces)));
+    }
+    let large: Vec<u8> = (0..1_000_000u32).flat_map(u32::to_le_bytes).collect();
+    let id = put(&mut s, &together(&[b"the first", &large]), 100);
+    assert_eq!(in_pieces(&s, id).unwrap().0, b"the first");
+    let id = put(&mut s, &together(&[&large]), 101);
+    let mut read = Pieces::default();
+    while s.read_image(id, 1, &mut read, 700_000).unwrap() == Some(false) {}
+    assert!(read.data == large);
+    let words = text(&mut s, "only words", 102);
+    assert_eq!((in_pieces(&s, words), in_pieces(&s, 9999)), (None, None));
+}
+
+#[test]
+fn a_picture_that_changes_halfway_is_given_up() {
+    let bytes: Vec<u8> = (0..60).collect();
+    // The same bytes, and so the same clip, but the first picture ends somewhere else.
+    let split = |at: usize| together(&[&bytes[..at], &bytes[at..]]);
+    for (before, after) in [(40, 5), (40, 30), (30, 40), (15, 55)] {
+        let mut s = Store::in_memory().unwrap();
+        let id = put(&mut s, &split(before), 1);
+        let mut read = Pieces::default();
+        assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+        assert_eq!(put(&mut s, &split(after), 2), id);
+        assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None, "{before} then {after}");
+        assert_eq!(in_pieces(&s, id).unwrap().0, bytes[..after]);
+    }
+    // Copied again just as it was: only whoever asks can know that it is the same.
+    let mut s = Store::in_memory().unwrap();
+    let id = put(&mut s, &split(15), 1);
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+    assert_eq!(put(&mut s, &split(15), 2), id);
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None);
+    // A pin or a name change nothing.
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 2, &mut read, 10).unwrap(), Some(false));
+    s.set_pinned(id, true).unwrap();
+    assert_eq!(s.read_image(id, 2, &mut read, 10).unwrap(), Some(true));
+    assert_eq!(read.data, bytes[..15]);
+}
+
+#[test]
+fn a_picture_that_goes_halfway_is_given_up() {
+    let dir = TempDir::new("in-pieces");
+    let mut s = Store::open(&dir.0.join("history.sqlite")).unwrap();
+    let [gone, pinned] = [1u8, 2].map(|n| put(&mut s, &together(&[&[n; 25]]), n.into()));
+    s.set_pinned(pinned, true).unwrap();
+    let (mut a, mut b) = (Pieces::default(), Pieces::default());
+    assert_eq!(s.read_image(gone, 1, &mut a, 10).unwrap(), Some(false));
+    assert_eq!(s.read_image(pinned, 1, &mut b, 10).unwrap(), Some(false));
+    s.start_clearing().unwrap();
+    // Nothing is erased yet, and for whoever looks it is already gone.
+    assert!(s.clip(gone).unwrap().is_none());
+    assert_eq!(s.read_image(gone, 1, &mut a, 10).unwrap(), None);
+    assert_eq!(s.read_image(pinned, 1, &mut b, 100).unwrap(), Some(true));
+    assert_eq!(b.data, [2; 25]);
+}
+
+#[test]
+fn two_pictures_are_never_read_as_one() {
+    let dir = TempDir::new("in-pieces-of-two");
+    let file = dir.0.join("history.sqlite");
+    let mut s = Store::open(&file).unwrap();
+    let id = put(&mut s, &together(&[&[1; 25]]), 1);
+    // Spoiled, it has another picture, as long as its own.
+    let data = vec![2u8; 25];
+    Connection::open(&file).unwrap().execute("UPDATE reps SET data = ?1", [&data]).unwrap();
+    let mut read = Pieces::default();
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), Some(false));
+    assert_eq!(put(&mut s, &together(&[&[1; 25]]), 2), id);
+    assert_eq!(s.read_image(id, 1, &mut read, 10).unwrap(), None);
+    assert_eq!(in_pieces(&s, id).unwrap().0, [1; 25]);
 }

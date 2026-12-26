@@ -1,30 +1,35 @@
 //! The rows of the list: their order, groups, folding and how they move.
 
 use super::helpers::{
-    Item, answer_setting, by_hand, clips, copy, delete_all, down_row, edge_width, fading, find, hold,
-    increase_contrast, keyboard, list, painting, press, preview, pull_row, reduce_motion, says, shoot, spin, titles,
-    unpin_all, wait, write,
+    Item, answer_setting, by_hand, clips, copy, delete_all, down_row, drawing, edge_width, fading, find, hold,
+    increase_contrast, items, keyboard, list, marks, meddle, name_field, painting, parts, press, preview, pull_row,
+    reduce_motion, says, see_preview, shoot, spin, titles, unpin_all, wait, write,
 };
 use super::{FAILED, MOTION};
 use crate::app::app;
 use crate::strings::{Language, tr};
-use crate::views::{ClipRow, FoldTitle};
+use crate::views::{ClipCell, ClipRow, FoldTitle};
 use crate::voice::heard;
-use crate::{strings, views, voice};
-use copylatch_core::{Look, PanelPosition, Query, Settings, Store, Tint, uti};
+use crate::{strings, system, views, voice};
+use block2::RcBlock;
+use copylatch_core::{Clip, Look, PanelPosition, Query, Settings, Store, Tint, uti};
 use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{ClassType, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSApplication, NSBitmapImageFileType, NSBitmapImageRep,
-    NSButton, NSColorSpace, NSDragOperation, NSDraggingContext, NSDraggingDestination, NSEvent, NSEventModifierFlags,
-    NSEventType, NSFont, NSFontWeightSemibold, NSPasteboard, NSScrollView, NSSearchField, NSTextField, NSView,
-    NSWindow,
+    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSApplication, NSBezierPath, NSBitmapImageFileType,
+    NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSDragOperation, NSDraggingContext, NSDraggingDestination,
+    NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSFontWeightSemibold, NSImage, NSPasteboard, NSScrollView,
+    NSSearchField, NSTextField, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSArray, NSData, NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSData, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer};
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
 
 // MARK: Order of the pinned clips
 
@@ -782,7 +787,7 @@ fn fold_shots(mtm: MainThreadMarker, dir: &Path) {
 
 /// How a view is getting to its place: for how long, and the curve. Nothing when it is
 /// there already.
-fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
+pub(super) fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
     let layer = view.layer()?;
     // SAFETY: methods of CALayer, CAAnimation and CAMediaTimingFunction, with their types.
     unsafe {
@@ -797,6 +802,433 @@ fn glide(view: &NSView) -> Option<(f64, [f32; 4])> {
         }
         Some((msg_send![&*animation, duration], points))
     }
+}
+
+/// The rows on show stay while one types, and say what is in their place now. What they have
+/// to say is worked out here, not asked of the list.
+pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let (none, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+    // The one that was copied last, wherever the pinned ones are.
+    let last =
+        || app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).max().expect("a clip");
+    let text = |from: &str, s: &str| {
+        copy(mtm, board, from, &[&[(uti::TEXT, s.as_bytes())]]);
+        last()
+    };
+    delete_all();
+    app().apply(Settings { position: PanelPosition::Center, ..Settings::default() });
+    // The clips from the oldest: what is found, and the title.
+    let mut all: Vec<(i64, String)> = Vec::new();
+    for (name, color) in [("rossa", NSColor::redColor()), ("blu", NSColor::blueColor())] {
+        let png = drawing(300, 300, NSBitmapImageFileType::PNG, || {
+            color.set();
+            NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(300.0, 300.0)));
+        });
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+        let name = format!("figura {name}");
+        app().store().set_name(last(), &name).expect("a name");
+        all.push((last(), name));
+    }
+    for i in 0..60 {
+        let title = format!("riga {i:02} {} {}", ["verde", "giallo", "viola"][i % 3], ["pari", "dispari"][i % 2]);
+        all.push((text("Notes", &title), title));
+    }
+    all.reverse();
+    let pinned = [all[7].0, all[20].0];
+    let all = RefCell::new(all);
+    // What is used is the newest again.
+    let used = |id: i64| {
+        let mut all = all.borrow_mut();
+        let at = all.iter().position(|c| c.0 == id).expect("a clip");
+        all[..=at].rotate_right(1);
+    };
+    pinned.iter().for_each(|id| app().toggle_pin(&[*id]));
+    // In the order they were pinned, and then from the newest.
+    let found = |q: &str| -> Vec<(i64, String)> {
+        let all = all.borrow();
+        let has = |title: &str| q.split_whitespace().all(|w| title.contains(w));
+        let first = pinned.iter().filter_map(|id| all.iter().find(|c| c.0 == *id));
+        let rest = all.iter().filter(|c| !pinned.contains(&c.0));
+        first.chain(rest).filter(|c| has(&c.1)).cloned().collect()
+    };
+
+    let type_in = |q: &str| app().with_panel(|p| p.type_text(q)).expect("the panel is open");
+    let draw = || {
+        list().layoutSubtreeIfNeeded();
+        spin(mtm, 0.01);
+    };
+    let is_clip = |row: isize| app().with_panel(|p| p.is_clip(row)) == Some(true);
+    let row_of = |nth: usize| (0..list().numberOfRows()).filter(|r| is_clip(*r)).nth(nth).expect("a row");
+    let cell_at =
+        |row: isize| list().viewAtColumn_row_makeIfNecessary(0, row, false).and_then(|c| c.downcast::<ClipCell>().ok());
+    let on_show = || clips(&list()).into_iter().filter(|c| list().rowForView(c) >= 0).collect::<Vec<_>>();
+    let chosen = || app().with_panel(|p| p.chosen()).unwrap_or_default();
+    let texts = |c: &ClipCell| find::<NSTextField>(c).iter().map(|f| f.stringValue().to_string()).collect::<Vec<_>>();
+    // Also before anything is drawn, and before the list is asked to read anything again. Then
+    // some rows may have no view yet, but none may say something else.
+    let right = |q: &str, drawn: bool| {
+        let (wanted, t, mut wrong) = (found(q), list(), Vec::new());
+        // A clip has its number, and a title has none. Midnight may have come meanwhile.
+        let (mut lines, mut section) = (Vec::new(), "");
+        let today = system::day_start(system::now(), 0);
+        for (i, (id, title)) in wanted.iter().enumerate() {
+            let at = || app().store().clip(*id).expect("the history").expect("a clip").last_at;
+            let its = if pinned.contains(id) {
+                tr().pinned
+            } else if at() >= today {
+                tr().today
+            } else {
+                tr().yesterday
+            };
+            if its != section {
+                lines.push((0, its));
+                section = its;
+            }
+            lines.push((i + 1, title.as_str()));
+        }
+        // The first line is always a title.
+        let first = (!q.is_empty() && !wanted.is_empty()).then_some(1);
+        let selected: Vec<isize> = (0..t.numberOfRows()).filter(|r| t.isRowSelected(*r)).collect();
+        if selected != first.as_slice() {
+            wrong.push(format!("rows {selected:?} are selected, not {first:?}"));
+        }
+        if chosen() != first.map(|_| wanted[0].0).as_slice() {
+            wrong.push(format!("{:?} are chosen", chosen()));
+        }
+        if t.numberOfRows() != lines.len() as isize {
+            wrong.push(format!("{} rows, not {}", t.numberOfRows(), lines.len()));
+        }
+        let seen = t.rowsInRect(t.visibleRect());
+        for (row, (nth, title)) in lines.into_iter().enumerate() {
+            let high = t.rectOfRow(row as isize).size.height;
+            let clip = nth > 0;
+            if high != if clip { 38.0 } else { [22.0, 28.0][row.min(1)] } {
+                wrong.push(format!("row {row} is {high} high"));
+            }
+            let Some(view) = t.viewAtColumn_row_makeIfNecessary(0, row as isize, false) else {
+                if drawn && (seen.location..seen.location + seen.length).contains(&row) {
+                    wrong.push(format!("row {row} is not there"));
+                }
+                continue;
+            };
+            let says: Vec<String> = find::<NSTextField>(&view).iter().map(|f| f.stringValue().to_string()).collect();
+            let good = if clip {
+                let key = match nth {
+                    1 if first.is_none() => "↩".into(),
+                    1..=9 => format!("⌘{nth}"),
+                    _ => String::new(),
+                };
+                let words: usize = q.split_whitespace().map(|w| title.matches(w).count()).sum();
+                let marked = view.downcast_ref::<ClipCell>().map(|c| marks(c).len());
+                says[0] == title && says.last() == Some(&key) && marked == Some(words)
+            } else {
+                // Only without a search the title of the pinned clips folds them.
+                let folds = view.downcast_ref::<FoldTitle>().is_some();
+                says.iter().any(|s| s == title) && folds == (row == 0 && q.is_empty())
+            };
+            if !good {
+                wrong.push(format!("row {row} says {says:?}, not {title:?}"));
+            }
+        }
+        wrong.iter().take(3).for_each(|w| println!("     {q:?}: {w}"));
+        wrong.is_empty()
+    };
+
+    app().open_panel(false);
+    draw();
+    let (mut stayed, mut some) = (Vec::new(), 0);
+    let all_right =
+        ["r", "ri", "riga", "riga v", "riga ve", "viola", "viola 5", "zz", "", "gia", "riga p", "blu", "riga"].map(
+            |q| {
+                draw();
+                let cells = || (0..list().numberOfRows()).map(&cell_at).collect::<Vec<_>>();
+                let before = cells();
+                type_in(q);
+                let at_once = right(q, false);
+                draw();
+                let right = at_once && right(q, true);
+                // A clip where a clip was: a title is another view.
+                let mut both =
+                    before.iter().zip(&cells()).filter_map(|(a, b)| a.clone().zip(b.clone())).collect::<Vec<_>>();
+                some += both.len();
+                both.retain(|(a, b)| Retained::as_ptr(a) != Retained::as_ptr(b));
+                stayed.push(both.is_empty());
+                right
+            },
+        );
+    check!("each letter lists what it finds, and selects the first one", all_right == [true; 13]);
+    check!("the rows on show stay", some > 80 && stayed.iter().all(|s| *s));
+
+    // Two pictures, one after the other in the same row.
+    let picture = |c: &ClipCell| {
+        let tile = find::<views::Tile>(c).pop()?;
+        tile.displayIfNeeded();
+        // SAFETY: a property of CALayer, whose contents are an image of AppKit.
+        let image: Option<Retained<NSImage>> = unsafe { msg_send![&*tile.layer()?, contents] };
+        image
+    };
+    // Whether it is still somewhere.
+    let watch = |c: &ClipCell| autoreleasepool(|_| Weak::from_retained(&picture(c).expect("a picture")));
+    let color_of = |q: &str| {
+        type_in(q);
+        draw();
+        let image = picture(&*cell_at(row_of(0))?)?;
+        let rep =
+            NSBitmapImageRep::imageRepWithData(&*image.TIFFRepresentation()?)?.downcast::<NSBitmapImageRep>().ok()?;
+        parts(&*rep.colorAtX_y(rep.pixelsWide() / 2, rep.pixelsHigh() / 2)?)
+    };
+    let mostly = |c: Option<[i32; 3]>, n: usize| c.is_some_and(|c| c[n] > 200 && c.iter().sum::<i32>() - c[n] < 200);
+    let (red, blue, again) = (color_of("figura ro"), color_of("figura bl"), color_of("figura ros"));
+    check!("a picture takes the place of another one", mostly(red, 0) && mostly(blue, 2) && red == again);
+    let cell = cell_at(row_of(0)).expect("a row");
+    let image = watch(&cell);
+    type_in("viola");
+    draw();
+    let same = known(&[cell_at(row_of(0)).expect("a row")], &cell);
+    let icon = find::<views::Tile>(&cell).iter().all(|t| t.isHidden());
+    check!("and is not kept behind an icon", same && icon && picture(&cell).is_none() && image.load().is_none());
+
+    // What is done with a row is for the clip that is there now.
+    let pasted = || board.stringForType(&NSString::from_str(uti::TEXT)).map(|s| s.to_string());
+    let reach = |a: &str, b: &str| {
+        if app().with_panel(|_| ()).is_none() {
+            app().open_panel(false);
+        }
+        type_in(a);
+        draw();
+        type_in(b);
+        found(b)
+    };
+    let says = |nth: usize, clip: &(i64, String)| cell_at(row_of(nth)).is_some_and(|c| texts(&c)[0] == clip.1);
+    let now = reach("verde", "giallo 1");
+    let there = says(0, &now[0]);
+    press(mtm, 36, "\r", none);
+    check!("return uses the first one", there && pasted().as_ref() == Some(&now[0].1));
+    used(now[0].0);
+    let now = reach("verde", "viola 5");
+    let there = says(2, &now[2]);
+    app().with_panel(|p| p.click(row_of(2), none));
+    spin(mtm, 0.1);
+    check!("a click uses the one under the mouse", there && pasted().as_ref() == Some(&now[2].1));
+    used(now[2].0);
+    let now = reach("viola", "giallo 2");
+    let there = says(1, &now[1]);
+    press(mtm, 19, "2", command);
+    check!("a number uses its own", there && pasted().as_ref() == Some(&now[1].1));
+    used(now[1].0);
+    let now = reach("giallo", "verde");
+    let there = says(3, &now[3]);
+    let hand = pull_row(mtm, row_of(3), 12.0);
+    let given = hand.map(|h| h.gives()).unwrap_or_default();
+    check!("a drag gives it", there && given.iter().flatten().any(|(_, data)| data == now[3].1.as_bytes()));
+    let now = reach("viola", "verde pari");
+    let there = says(1, &now[1]);
+    let menu = app().with_panel(|p| p.clip_menu(row_of(1))).expect("the panel is open");
+    let copies = items(&menu).iter().position(|i| i.0 == tr().copy || i.0 == tr().paste).expect("the item");
+    menu.performActionForItemAtIndex(copies as isize);
+    spin(mtm, 0.1);
+    check!("so does the menu", there && pasted().as_ref() == Some(&now[1].1));
+    used(now[1].0);
+    let actions = |c: &ClipCell| c.accessibilityCustomActions().map_or(0, |a| a.len());
+    let now = reach("viola", "verde");
+    draw();
+    let spoken = cell_at(row_of(2)).and_then(|c| c.accessibilityLabel()).map(|l| l.to_string()).unwrap_or_default();
+    check!("and voiceover reads it", spoken.contains(&now[2].1));
+
+    // The preview: never of a clip that is not selected.
+    let side = || app().with_panel(|p| p.preview()).flatten();
+    reach("viola", "verde");
+    see_preview(mtm);
+    let now = reach("verde", "giallo");
+    let follows = wait(mtm, &|| side().is_some_and(|p| p.clip() == Some(now[0].0)));
+    check!("the preview follows another clip in the same row", follows);
+    // Asked of a timer, which comes after what is due at once and before what waits for a
+    // rest, however slow the computer is.
+    let closed_at_once = || {
+        let closed = Rc::new(Cell::new(None));
+        let answer = closed.clone();
+        let look = RcBlock::new(move |_: NonNull<NSTimer>| {
+            answer.set(Some(app().with_panel(|p| p.preview()).flatten().is_none()));
+        });
+        // SAFETY: the block runs on this thread, the only one of this run loop.
+        let _timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.06, false, &look) };
+        wait(mtm, &|| closed.get().is_some()) && closed.get() == Some(true)
+    };
+    let gone = ["zz", "zzz", "zzzz", "zzzzz", "zzzzzz"].map(|q| {
+        type_in(q);
+        closed_at_once()
+    });
+    check!("with nothing found it goes at once, and does not come back", gone == [true; 5]);
+    reach("viola", "verde");
+    see_preview(mtm);
+    type_in("");
+    check!("so it does when the search is cleared", closed_at_once());
+
+    // In two pieces, so that nobody takes this file for one with a key in it.
+    let key = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P67d1c");
+    let secret = text("Terminal", &key);
+    let seen = || {
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView());
+        page.is_some_and(|p| find::<NSTextView>(&p).iter().any(|t| t.string().to_string() == key))
+    };
+    let reveal = || {
+        see_preview(mtm);
+        let page = app().with_panel(|p| p.windows().1).flatten().and_then(|w| w.contentView()).expect("a preview");
+        let show = find::<NSButton>(&page).into_iter().find(|b| b.title().to_string() == tr().show).expect("show");
+        // SAFETY: nothing is passed on.
+        unsafe { show.performClick(None) };
+        seen() && app().with_panel(|p| p.reveals(secret)) == Some(true)
+    };
+    let revealed = || app().with_panel(|p| p.reveals(secret)) == Some(true);
+    type_in("app:terminal");
+    let shown = reveal();
+    type_in("app:terminal ");
+    spin(mtm, 0.2);
+    check!(
+        "what was revealed stays so while it is the first one",
+        shown && chosen() == [secret] && revealed() && seen()
+    );
+    type_in("riga");
+    // Also on the screen, where the next preview only comes once the typing stops.
+    check!("another clip in its row hides it at once", !revealed() && !seen());
+    // Further down, in a row that goes.
+    let above = text("Termius", "sopra");
+    type_in("app:term");
+    app().with_panel(|p| p.step(1));
+    let shown = reveal();
+    type_in("app:termina");
+    let at_once = seen();
+    spin(mtm, 0.2);
+    check!(
+        "it stays so also when it becomes the first one",
+        shown && at_once && chosen() == [secret] && revealed() && seen()
+    );
+    let gone = ["zz", "zzz", "zzzz", "zzzzz"].map(|q| {
+        type_in(q);
+        let at_once = !seen();
+        spin(mtm, 0.03);
+        at_once && !seen()
+    });
+    check!("and one that finds nothing takes it away at once", gone == [true; 4]);
+    type_in("app:termina");
+    let shown = reveal();
+    type_in("zz");
+    let hidden = !revealed() && !seen();
+    type_in("app:termina");
+    check!("it can be revealed again", shown);
+    check!("with nothing selected it is hidden at once", hidden);
+    check!("the next letter selects it", chosen() == [secret]);
+    check!("and does not reveal it", !revealed() && !seen());
+    spin(mtm, 0.2);
+    check!("nor does its preview", !revealed() && !seen());
+    let shown = reveal();
+    app().delete(&[secret]);
+    check!("deleted with nothing after it, it is off the screen at once", shown && !revealed() && !seen());
+    app().delete(&[above]);
+
+    // A title that was away for a name is written again.
+    reach("viola", "verde");
+    press(mtm, 15, "r", command);
+    let naming = name_field().is_some();
+    type_in("verde");
+    check!("typing ends the writing of a name", naming && name_field().is_none() && right("verde", false));
+    draw();
+    cell_at(row_of(1)).expect("a row").make_room();
+    type_in("verde ");
+    check!("a title that is away comes back with the next letter", right("verde ", false));
+
+    // Rows on their way somewhere, or a list that is not at its top, begin again.
+    let real = reduce_motion(false);
+    let begin = |wait: f64| {
+        type_in("");
+        draw();
+        app().with_panel(|p| p.select_first());
+        MOTION.set(true);
+        let one = text("Notes", "riga 59 dispari viola");
+        let moved = find::<ClipRow>(&list()).iter().any(|r| glide(r).is_some());
+        let since = Instant::now();
+        app().delete(&[one]);
+        MOTION.set(false);
+        spin(mtm, wait);
+        let before = on_show();
+        type_in("viola");
+        // For as long as the app takes them to be moving.
+        let in_time = since.elapsed().as_secs_f64() < 2.0 * views::MOVE;
+        let good = right("viola", false);
+        let new = on_show().iter().all(|c| !known(&before, c));
+        draw();
+        in_time.then(|| moved && good && new && wait_still(mtm) && right("viola", true))
+    };
+    // On a slow computer they may have arrived before the letter: then it says nothing.
+    let rest = |wait: f64| (0..5).find_map(|_| begin(wait)) == Some(true);
+    check!("rows that were moving are the right ones, and still", [0.0, 0.03, 0.08].map(rest) == [true; 3]);
+    answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
+    // Nothing moves from here on, and nobody thinks so.
+    spin(mtm, 0.4);
+    let scrolled = ["viola", "", "zz"].map(|q| {
+        type_in("");
+        app().with_panel(|p| p.select_first());
+        (0..4).for_each(|_| _ = app().with_panel(|p| p.step(9)));
+        draw();
+        let before = on_show();
+        let far = list().visibleRect().origin.y > 100.0;
+        type_in(q);
+        let good = right(q, false);
+        draw();
+        let new = on_show().iter().all(|c| !known(&before, c));
+        far && good && new && right(q, true) && list().visibleRect().origin.y == 0.0
+    });
+    check!("from further down, the list goes back to its top", scrolled == [true; 3]);
+
+    // One that cannot be read any more leaves nothing of the clip that was in its row.
+    type_in("figura");
+    draw();
+    let now = found("viola");
+    let (old, row) = (cell_at(row_of(1)).expect("a row"), row_of(1));
+    let image = watch(&old);
+    meddle(dir, &format!("UPDATE clips SET copies = 'x' WHERE id = {}", now[1].0));
+    let was = actions(&old) > 0;
+    type_in("viola");
+    let empty = texts(&old).iter().all(String::is_empty) && marks(&old).is_empty();
+    check!("a clip that cannot be read leaves its row empty", was && empty && cell_at(row).is_none());
+    check!("also for voiceover", actions(&old) == 0 && old.accessibilityLabel().is_none());
+    draw();
+    check!("and the picture that was there is not kept", picture(&old).is_none() && image.load().is_none());
+    let others = [0, 2].map(|n| cell_at(row_of(n)).and_then(|c| texts(&c).first().cloned()) == Some(now[n].1.clone()));
+    check!("while the others are there", others == [true; 2]);
+    meddle(dir, "UPDATE clips SET copies = 1 WHERE copies = 'x'");
+    app().close_panel();
+    app().open_history_again();
+
+    // The same clip in the same row, as the time goes on.
+    let clip = app().store().clip(now[0].0).expect("a clip").expect("the same");
+    let cell = ClipCell::new(mtm, views::Sizes::chosen());
+    let goes_on = [0, 59_999, 60_000, 3_600_000, 200_000_000].map(|later| {
+        let now = clip.last_at + later;
+        cell.show(300.0, clip.clone(), None, &[], now);
+        texts(&cell)[1] == views::clip_subtitle(&clip, now)
+    });
+    check!("a clip that stays says how long ago it was", goes_on == [true; 5]);
+    // A clip of the day before, around midnight and in the same minute since it was copied.
+    let midnight = system::day_start(clip.last_at, 0);
+    let clip = Clip { last_at: midnight - 36 * 3_600_000 + 30_000, ..clip };
+    let [before, after] = [midnight - 1, midnight].map(|now| {
+        cell.show(300.0, clip.clone(), None, &[], now);
+        (texts(&cell)[1].clone(), views::clip_subtitle(&clip, now))
+    });
+    check!("and its day from midnight on", before.0 == before.1 && after.0 == after.1 && before != after);
+    delete_all();
+    app().apply(Settings::default());
+    check!("the history is a good one for the steps that follow", !app().store().is_damaged());
+}
+
+pub(super) fn known(before: &[Retained<ClipCell>], cell: &Retained<ClipCell>) -> bool {
+    before.iter().any(|c| Retained::as_ptr(c) == Retained::as_ptr(cell))
+}
+
+/// The rows get where they were going.
+fn wait_still(mtm: MainThreadMarker) -> bool {
+    wait(mtm, &|| find::<ClipRow>(&list()).iter().all(|r| glide(r).is_none()))
 }
 
 /// What moves in the list, and what does not. For the keys and the mouse, all of it is

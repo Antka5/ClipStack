@@ -3,7 +3,7 @@
 use super::FAILED;
 use super::helpers::{
     arranged, clips, copy, find, items, key_event, keyboard, look_at_board, name_field, painting, press, preview, says,
-    send, spin, titles, wait,
+    see_preview, send, spin, titles, wait,
 };
 use crate::app::app;
 use crate::strings::tr;
@@ -583,6 +583,23 @@ pub(super) fn undoing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let pictures = app().store().rows(&Query::default(), Some(Kind::Image)).expect("rows");
     check!("so does a picture, with its contents", {
         pictures.len() == 1 && app().store().image(pictures[0].id).expect("image").is_some_and(|i| i.data == png)
+    });
+
+    // The clip that comes back takes the row of the one that was selected.
+    start();
+    picture();
+    open();
+    down(none);
+    delete();
+    app().with_panel(|p| p.set_filter(1));
+    app().with_panel(|p| p.select_first());
+    see_preview(mtm);
+    undo();
+    let selected = app().with_panel(|p| p.selected()).flatten();
+    let side = || app().with_panel(|p| p.preview()).flatten().and_then(|p| p.clip());
+    check!("undone from another filter, the preview is of the clip that came back", {
+        selected == app().store().rows(&Query::default(), None).expect("rows").first().map(|r| r.id)
+            && wait(mtm, &|| side() == selected)
     });
 
     // 2. No way out forgets to erase.

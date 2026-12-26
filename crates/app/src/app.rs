@@ -1515,6 +1515,15 @@ impl App {
         self.ivars().store.borrow()
     }
 
+    /// Damage is remembered for as long as the history is open. For the tests that make some
+    /// and mend it.
+    #[cfg(feature = "self-test")]
+    pub fn open_history_again(&self) {
+        let v = self.ivars();
+        drop(v.store.replace(Store::in_memory().expect("a history")));
+        v.store.replace(Store::open(&v.dir.join(HISTORY)).expect("the history"));
+    }
+
     // MARK: Actions on a clip
 
     /// Whether choosing a clip pastes it. Whoever asks for it without giving the

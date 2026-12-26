@@ -46,16 +46,64 @@ pub fn spin(mtm: MainThreadMarker, seconds: f64) {
     let start = std::time::Instant::now();
     let mut turns = (seconds / TURN).ceil().min(4.0) as i32;
     while start.elapsed().as_secs_f64() < seconds || turns > 0 && start.elapsed().as_secs_f64() < seconds + 0.4 {
-        autoreleasepool(|_| {
-            let until = NSDate::dateWithTimeIntervalSinceNow(TURN);
-            // SAFETY: standard manual event loop.
-            let mode = unsafe { NSDefaultRunLoopMode };
-            match ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
-                Some(e) => ns.sendEvent(&e),
-                None => turns -= 1,
-            }
+        autoreleasepool(|_| match next_event(&ns, TURN) {
+            Some(e) => ns.sendEvent(&e),
+            None => turns -= 1,
         });
     }
+}
+
+/// What there is to handle, or nothing after so many seconds.
+fn next_event(ns: &NSApplication, seconds: f64) -> Option<Retained<NSEvent>> {
+    let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
+    // SAFETY: standard manual event loop.
+    let mode = unsafe { NSDefaultRunLoopMode };
+    let event = ns.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)?;
+    // Those of the tests go straight to their window, without waiting here.
+    if super::is_hidden() && is_of_a_key(&event) {
+        super::give_up("a real key came here");
+    }
+    Some(event)
+}
+
+/// Waits in line behind all that the app has to handle, and says whether its turn came. What
+/// waits is not a key, which could be taken for one of whoever is using this Mac.
+pub(super) fn take_a_turn(mtm: MainThreadMarker) -> bool {
+    const MINE: isize = 0x0c09_71a7;
+    let ns = NSApplication::sharedApplication(mtm);
+    let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined,
+        NSPoint::ZERO,
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        MINE,
+        0,
+    );
+    ns.postEvent_atStart(&event.expect("an event"), false);
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 10 {
+        let mine = autoreleasepool(|_| {
+            let event = next_event(&ns, 0.01)?;
+            let mine = event.r#type() == NSEventType::ApplicationDefined && event.data1() == MINE;
+            // Nobody else has to see it.
+            if !mine {
+                ns.sendEvent(&event);
+            }
+            Some(mine)
+        });
+        if mine == Some(true) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Without looking at which one.
+fn is_of_a_key(e: &NSEvent) -> bool {
+    matches!(e.r#type(), NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged)
 }
 
 /// Waits for something to happen, and not for a fixed time that a busy computer may
@@ -779,7 +827,7 @@ fn settled_preview(mtm: MainThreadMarker, large: Option<bool>) -> Option<NSRect>
     let ready = || {
         let (selected, preview) = app().with_panel(|p| (p.selected(), p.preview()))?;
         let size = preview.as_ref()?.is_large()?;
-        preview.filter(|p| p.clip() == selected && large.is_none_or(|l| l == size))
+        preview.filter(|p| p.clip() == selected && p.is_ready() && large.is_none_or(|l| l == size))
     };
     wait(mtm, &|| ready().is_some());
     Some(ready()?.window().frame())

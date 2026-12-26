@@ -468,7 +468,13 @@ define_class!(
     impl KeyPanel {
         /// Borderless windows refuse the keyboard unless told otherwise.
         #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool { true }
+        fn can_become_key(&self) -> bool {
+            #[cfg(feature = "self-test")]
+            let can = !crate::selftest::is_hidden();
+            #[cfg(not(feature = "self-test"))]
+            let can = true;
+            can
+        }
 
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
@@ -584,6 +590,8 @@ pub struct Ivars {
     preview_left: Cell<bool>,
     /// The hidden clip whose text the preview shows, until another one is selected.
     revealed: Cell<Option<i64>>,
+    /// The selected clip, if it has no preview only because it could not be read.
+    unread: Cell<Option<i64>>,
     /// The clip under the mouse, in the list or in the preview. Its picture is large.
     pointed: Cell<Option<i64>>,
     /// Where the mouse was when it stopped counting, for example at the last key. None
@@ -596,6 +604,8 @@ pub struct Ivars {
     wheel: Cell<Wheel>,
     /// The last clip that came under a mouse that stood still, and when.
     landed: Cell<Option<(i64, f64)>>,
+    /// Until when the rows are on their way to their places.
+    moving: Cell<f64>,
     by: Cell<By>,
     /// When the key being handled went down.
     pressed: Cell<Option<f64>>,
@@ -773,6 +783,7 @@ define_class!(
             self.ivars().window.invalidateShadow();
             // It steps aside, instead of running after the edge.
             self.close_preview();
+            self.ivars().unread.set(None);
             self.lay_notice();
             self.soon(sel!(settle:), SETTLE_AFTER);
         }
@@ -1169,12 +1180,14 @@ impl Panel {
             preview: RefCell::new(None),
             preview_left: Cell::new(false),
             revealed: Cell::new(None),
+            unread: Cell::new(None),
             pointed: Cell::new(None),
             resting: Cell::default(),
             trail: Cell::default(),
             passing: Cell::default(),
             wheel: Cell::default(),
             landed: Cell::default(),
+            moving: Cell::default(),
             by: Cell::new(By::Mouse),
             pressed: Cell::default(),
             #[cfg(feature = "self-test")]
@@ -1609,13 +1622,90 @@ impl Panel {
         self.show_keys();
     }
 
+    /// Lists what a search finds. The rows on show stay, and say what is in their place now:
+    /// `reloadData` throws them all away and never uses them again.
+    fn swap_rows(&self) {
+        let v = self.ivars();
+        let t = &v.table;
+        let could_fold = v.can_fold.get();
+        let before = self.load();
+        // Not in the middle of a movement, and only from the top, where a search goes.
+        if uptime() < v.moving.get() || t.visibleRect().origin.y > 0.5 {
+            return t.reloadData();
+        }
+        let beyond = |from: usize, to: usize| NSIndexSet::indexSetWithIndexesInRange(NSRange::new(from, to - from));
+        let (now, both, again) = {
+            let after = v.entries.borrow();
+            let both = before.len().min(after.len());
+            let title =
+                |r: &usize| before[*r] != after[*r] && [before[*r], after[*r]].iter().any(|e| e.clip().is_none());
+            let titles = NSMutableIndexSet::new();
+            (0..both).filter(title).for_each(|r| titles.addIndex(r));
+            (after.len(), both, titles)
+        };
+        views::animate(0.0, || {
+            t.beginUpdates();
+            if before.len() > both {
+                t.removeRowsAtIndexes_withAnimation(
+                    &beyond(both, before.len()),
+                    NSTableViewAnimationOptions::EffectNone,
+                );
+            }
+            if now > both {
+                t.insertRowsAtIndexes_withAnimation(&beyond(both, now), NSTableViewAnimationOptions::EffectNone);
+            }
+            if again.count() > 0 {
+                t.noteHeightOfRowsWithIndexesChanged(&again);
+            }
+            t.endUpdates();
+        });
+        // As high as before, but another view when it can be folded.
+        if could_fold != v.can_fold.get() && self.entry(0).is_some_and(|e| e.clip().is_none()) {
+            again.addIndex(0);
+        }
+        self.fill_rows(&again, |_| true);
+    }
+
+    /// Writes the rows on show again, those with a clip that is `wanted`. One that cannot be
+    /// read has its row made again, like the rows that are already in `again`.
+    fn fill_rows(&self, again: &NSMutableIndexSet, wanted: impl Fn(i64) -> bool) {
+        let t = &self.ivars().table;
+        let fill = RcBlock::new(|view: NonNull<NSTableRowView>, row: NSInteger| {
+            let Some(Entry::Clip { id, nth }) = self.entry(row).filter(|e| e.clip().is_some_and(&wanted)) else {
+                return;
+            };
+            // SAFETY: AppKit passes a valid view.
+            let cell = unsafe { view.as_ref() }.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
+            if !cell.is_some_and(|c| self.fill(&c, id, nth)) {
+                again.addIndex(row as usize);
+            }
+        });
+        t.enumerateAvailableRowViewsUsingBlock(&fill);
+        if again.count() > 0 {
+            t.reloadDataForRowIndexes_columnIndexes(again, &NSIndexSet::indexSetWithIndex(0));
+        }
+    }
+
     /// Lists what is wanted now, from the top.
     fn search(&self) {
         self.stop_naming(true);
         self.end_notice();
-        self.refill();
-        self.start_over();
         let v = self.ivars();
+        // A row that goes takes the selection with it, but its clip may be the first one now.
+        let revealed = v.revealed.take();
+        self.swap_rows();
+        v.revealed.set(revealed);
+        self.update_empty();
+        let row = v.table.selectedRow();
+        self.start_over();
+        // Another clip may be in the same row, and the table does not say so.
+        if row == v.table.selectedRow() {
+            self.hide_again();
+            if row >= 0 {
+                self.schedule_preview(self.rest());
+            }
+            self.show_keys();
+        }
         v.found.set(!v.search.stringValue().is_empty());
         if voice::on() {
             self.forget_opening();
@@ -1637,7 +1727,7 @@ impl Panel {
         }
         let on_title = self.is_on_title();
         let (row, id, chosen) = (v.table.selectedRow(), self.selected(), v.chosen.take());
-        let found = v.found.get();
+        let (found, revealed) = (v.found.get(), v.revealed.take());
         self.catch_up();
         let before = self.load();
         if !chosen.is_empty() {
@@ -1649,11 +1739,14 @@ impl Panel {
                 let one = if let [id] = left[..] { Some(id) } else { None };
                 let row = one.and_then(|id| self.row_of(id));
                 self.move_rows(before, why, one, row.as_slice());
-                self.set_chosen(left);
+                self.put_chosen(left);
                 if let Some(row) = row.filter(|_| why == Change::Done) {
                     self.bring_in_sight(row);
                 }
-                return self.schedule_preview(0.0);
+                if !self.is_as_before(id, revealed, why) {
+                    self.schedule_preview(0.0);
+                }
+                return;
             }
         }
         // The selected clip is gone: stay on the same line. It may have gone under a title
@@ -1668,6 +1761,8 @@ impl Panel {
         let next = id.and_then(|id| self.row_of(id).or_else(near)).or((on_title && is_folded).then_some(0));
         self.move_rows(before, why, id, next.as_slice());
         let Some(row) = next else {
+            v.revealed.set(revealed);
+            self.hide_again();
             if on_title {
                 self.select_none();
             }
@@ -1683,14 +1778,24 @@ impl Panel {
         self.show_keys();
         v.found.set(found);
         // It is the same clip, but there may be something else to say about it.
-        let about_it = match why {
-            Change::Any => false,
-            Change::Done => true,
-            Change::Arrived(new) => id == Some(new),
-        };
-        if about_it && self.selected() == id {
+        let as_before = self.is_as_before(id, revealed, why);
+        if why != Change::Any && !as_before && self.selected() == id {
             self.schedule_preview(0.0);
         }
+    }
+
+    /// Whether a copy has left the only selected clip as it was, and so its preview. What was
+    /// `revealed` stays so for as long as its clip is selected.
+    fn is_as_before(&self, id: Option<i64>, revealed: Option<i64>, why: Change) -> bool {
+        let v = self.ivars();
+        // Its row may have gone and come back, which takes the selection away for a moment.
+        v.revealed.set(revealed);
+        self.hide_again();
+        id.is_some()
+            && self.selected() == id
+            && matches!(why, Change::Arrived(new) if id != Some(new))
+            && v.unread.get() != id
+            && !v.preview.borrow().as_ref().is_some_and(|p| p.is_old())
     }
 
     /// Has the table put its rows in their places, if it has not yet, before they change. It
@@ -1793,7 +1898,15 @@ impl Panel {
             seconds = 0.0;
         }
 
-        match steps.filter(|_| seconds > 0.0) {
+        // A copy keeps the rows also when nothing is seen to move: `reloadData` throws them all
+        // away. But only that ends a movement at once. And nobody tells what an import has changed
+        // in the others, nor how many it has brought.
+        let arrived = if let Change::Arrived(id) = why { Some(id) } else { None };
+        let importing = arrived.is_some() && app().imports().is_running();
+        let keeps = seconds > 0.0 || arrived.is_some() && uptime() >= v.moving.get();
+        let steps = steps.filter(|_| keeps && !importing);
+        let kept = steps.is_some();
+        match steps {
             Some(steps) => self.play(&steps, seconds, &before, &after),
             None => t.reloadData(),
         }
@@ -1801,12 +1914,10 @@ impl Panel {
             t.reloadData();
         }
         self.number_rows();
-        if let Change::Arrived(id) = why
-            && let Some(row) = row_in(&after, id).filter(|_| seconds > 0.0)
-        {
-            // It has a new date.
-            let (row, column) = (NSIndexSet::indexSetWithIndex(row), NSIndexSet::indexSetWithIndex(0));
-            t.reloadDataForRowIndexes_columnIndexes(&row, &column);
+        if let Some(new) = arrived.filter(|_| kept) {
+            // It has a new date. The others say again how long ago they were copied, unless they
+            // are on their way.
+            self.fill_rows(&NSMutableIndexSet::new(), |id| id == new || seconds == 0.0);
         }
         if let Some(to) = scroll_to {
             clip.scrollToPoint(NSPoint::new(clip.bounds().origin.x, to));
@@ -1829,17 +1940,20 @@ impl Panel {
             let first = list.first().filter(|e| matches!(e, Entry::Header(_)))?;
             other.iter().position(|e| e == first).filter(|row| *row > 0)
         };
+        self.ivars().moving.set(uptime() + 2.0 * seconds);
         let resized = title(before, after).into_iter().chain(title(after, before).map(|_| 0));
+        let effects = |shown| if seconds > 0.0 { shown } else { NSTableViewAnimationOptions::EffectNone };
         views::animate(seconds, || {
             t.beginUpdates();
             if !steps.gone.is_empty() {
-                t.removeRowsAtIndexes_withAnimation(&rows(&steps.gone), NSTableViewAnimationOptions::EffectFade);
+                let effects = effects(NSTableViewAnimationOptions::EffectFade);
+                t.removeRowsAtIndexes_withAnimation(&rows(&steps.gone), effects);
             }
             if let Some((from, to)) = steps.moved {
                 t.moveRowAtIndex_toIndex(from as NSInteger, to as NSInteger);
             }
-            let effects = NSTableViewAnimationOptions::EffectFade | NSTableViewAnimationOptions::SlideDown;
             if !steps.new.is_empty() {
+                let effects = effects(NSTableViewAnimationOptions::EffectFade | NSTableViewAnimationOptions::SlideDown);
                 t.insertRowsAtIndexes_withAnimation(&rows(&steps.new), effects);
             }
             let resized: Vec<usize> = resized.collect();
@@ -1848,6 +1962,18 @@ impl Panel {
             }
             t.endUpdates();
         });
+        if seconds == 0.0 {
+            // AppKit guesses the height of a new row out of sight, and leaves those below it where
+            // the guess puts them. Once it is asked for that row, it knows.
+            steps.new.iter().for_each(|row| _ = t.rectOfRow(*row as NSInteger));
+            let put = RcBlock::new(|view: NonNull<NSTableRowView>, row: NSInteger| {
+                if row >= 0 {
+                    // SAFETY: AppKit passes a valid view.
+                    unsafe { view.as_ref() }.setFrame(t.rectOfRow(row));
+                }
+            });
+            t.enumerateAvailableRowViewsUsingBlock(&put);
+        }
     }
 
     /// An image turned out to have a text in it. Only a search can list it now, and only
@@ -2212,7 +2338,6 @@ impl Panel {
             )))),
             Entry::Header(s) => Some(views::section_title(mtm, s.title(), &v.sizes, width, row == 0)),
             Entry::Clip { id, nth } => {
-                let clip = app().store().clip(id).ok().flatten()?;
                 // SAFETY: only ClipCells are created with this identifier.
                 let reused = unsafe { v.table.makeViewWithIdentifier_owner(ns_string!("clip"), None) };
                 let cell = reused.and_then(|c| c.downcast::<ClipCell>().ok()).unwrap_or_else(|| {
@@ -2220,25 +2345,32 @@ impl Panel {
                     c.setIdentifier(Some(ns_string!("clip")));
                     c
                 });
-                let thumb = if clip.kind == Kind::Image {
-                    app()
-                        .store()
-                        .thumbnail(id)
-                        .ok()
-                        .flatten()
-                        .and_then(|png| views::square(&*picture(&png)?, v.sizes.tile))
-                } else {
-                    None
-                };
-                let front = thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture);
-                let nth = (nth <= 9).then_some(nth as usize);
-                cell.show(width, &clip, front, nth, system::now());
-                cell.set_order(self.order(id));
-                cell.set_next(nth == Some(1) && self.nothing_selected());
-                cell.mark(&v.words.borrow());
-                Some(Retained::into_super(Retained::into_super(cell)))
+                self.fill(&cell, id, nth).then(|| Retained::into_super(Retained::into_super(cell)))
             }
         }
+    }
+
+    /// Shows a clip in a row, whatever was there. False if it cannot be read.
+    fn fill(&self, cell: &ClipCell, id: i64, nth: u32) -> bool {
+        let v = self.ivars();
+        let Some(clip) = app().store().clip(id).ok().flatten() else {
+            cell.empty();
+            return false;
+        };
+        let front = (!cell.shows(&clip)).then(|| {
+            let thumb = || {
+                let png = app().store().thumbnail(id).ok().flatten()?;
+                views::square(&*picture(&png)?, v.sizes.tile)
+            };
+            let thumb = if clip.kind == Kind::Image { thumb() } else { None };
+            thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture)
+        });
+        let nth = (nth <= 9).then_some(nth as usize);
+        cell.show(v.table.frame().size.width, clip, front, &v.words.borrow(), system::now());
+        cell.set_nth(nth);
+        cell.set_order(self.order(id));
+        cell.set_next(nth == Some(1) && self.nothing_selected());
+        true
     }
 
     /// Icon of the source app, or of the file type for files.
@@ -2395,6 +2527,11 @@ impl Panel {
     }
 
     fn set_chosen(&self, chosen: Vec<i64>) {
+        self.put_chosen(chosen);
+        self.schedule_preview(self.rest());
+    }
+
+    fn put_chosen(&self, chosen: Vec<i64>) {
         let v = self.ivars();
         let rows = NSMutableIndexSet::new();
         let wanted: HashSet<i64> = chosen.iter().copied().collect();
@@ -2408,7 +2545,6 @@ impl Panel {
         v.table.selectRowIndexes_byExtendingSelection(&rows, false);
         self.number_rows();
         self.show_keys();
-        self.schedule_preview(self.rest());
     }
 
     /// From here on there is only one selected clip again, or none.
@@ -3734,6 +3870,7 @@ impl Panel {
     // MARK: Preview
 
     fn schedule_preview(&self, delay: f64) {
+        self.ivars().unread.set(None);
         self.soon(sel!(updatePreview:), delay);
     }
 
@@ -3783,16 +3920,32 @@ impl Panel {
         self.ivars().revealed.get() == Some(id)
     }
 
+    /// Nothing stays revealed once it is not the selected clip.
     fn hide_again(&self) {
-        if self.selected().is_none_or(|id| !self.reveals(id)) {
-            self.ivars().revealed.set(None);
+        let v = self.ivars();
+        let Some(id) = v.revealed.get().filter(|id| self.selected() != Some(*id)) else { return };
+        v.revealed.set(None);
+        // At once: the next preview waits for as long as one goes on typing.
+        let Some(preview) = v.preview.borrow().clone().filter(|p| p.clip() == Some(id)) else { return };
+        match self.subject(&[id]) {
+            // The same clip, which does not grow.
+            Some(dots) => _ = preview.show(dots, self, &v.window, v.preview_left.get(), false),
+            None => self.close_preview(),
         }
+    }
+
+    /// What the preview can show of these clips. Nothing without a screen to lay it out on: the
+    /// page of before would stay, with a key on it.
+    fn subject(&self, ids: &[i64]) -> Option<Subject> {
+        Subject::of(ids).filter(|_| self.ivars().window.screen().is_some())
     }
 
     pub fn update_preview(&self) {
         let v = self.ivars();
         self.hide_again();
-        let Some(subject) = Subject::of(&self.chosen()) else { return self.close_preview() };
+        let subject = self.subject(&self.chosen());
+        v.unread.set(self.selected().filter(|_| subject.is_none()));
+        let Some(subject) = subject else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
         let open = v.preview.borrow().clone();
         // The first one comes by itself, while one is reading the list.
@@ -3808,7 +3961,7 @@ impl Panel {
             p
         });
         let large = self.selected().is_some_and(|id| self.points_at(id));
-        if preview.show(&subject, self, &v.window, v.preview_left.get(), large) {
+        if preview.show(subject, self, &v.window, v.preview_left.get(), large) {
             self.soon(sel!(growPreview:), GROWN_AFTER);
         }
         if fades > 0.0 {
@@ -3825,6 +3978,10 @@ impl Panel {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn select_clip(&self, id: i64) {
+        self.select(self.row_of(id).expect("it is in the list"));
+    }
+
     pub fn preview(&self) -> Option<Rc<Preview>> {
         self.ivars().preview.borrow().clone()
     }
@@ -3908,8 +4065,8 @@ impl Panel {
             )
             .expect("an event")
         };
-        // As when it is open for somebody. Without the keyboard, which a hidden one never gets
-        // by itself, the first click may do nothing else than give it.
+        // As when it is open for somebody. Without the keyboard, the first click may do nothing
+        // else than give it. A hidden one refuses it, and then every click counts.
         window.makeKeyWindow();
         // Queued first: from the press on, the list waits for the button to come up.
         window.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);

@@ -1,10 +1,11 @@
 //! The side preview, the text in images, and the place and size of the panel.
 
-use super::FAILED;
 use super::helpers::{
-    Item, arranged, beside, clips, contrast, copy, cut, drawing, edge, find, frame, hold, inside, items, lined_up,
-    look_at_board, newest, on_screen, painting, press, preview, resized, spin, titles, wait, wait_long, written,
+    Item, arranged, beside, clips, contrast, copy, cut, drawing, edge, find, frame, hold, inside, items, key_event,
+    lined_up, look_at_board, meddle, name_field, newest, on_screen, painting, press, preview, resized, spin,
+    take_a_turn, titles, wait, wait_long, written,
 };
+use super::{FAILED, PICTURES, Pictures};
 use crate::app::app;
 use crate::strings::tr;
 use crate::views::Tile;
@@ -12,12 +13,14 @@ use copylatch_core::{Arrangement, Kind, Look, PanelPosition, Query, Settings, Th
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityImageRole, NSBezierPath, NSBitmapImageFileType, NSButton, NSColor,
-    NSEventModifierFlags, NSMenu, NSMenuDelegate, NSPasteboard, NSScrollView, NSTextField, NSTextSelectionDataSource,
-    NSTextView, NSView, NSWorkspace,
+    NSAccessibility, NSAccessibilityImageRole, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton,
+    NSColor, NSColorSpace, NSEventModifierFlags, NSImage, NSMenu, NSMenuDelegate, NSPasteboard, NSScrollView,
+    NSTextField, NSTextSelectionDataSource, NSTextView, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::cell::Cell;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 // MARK: Pictures
 
@@ -548,6 +551,511 @@ pub(super) fn previewing(mtm: MainThreadMarker, board: &NSPasteboard) {
     app().close_panel();
     spin(mtm, 0.1);
     app().apply(Settings::default());
+}
+
+/// Pictures come from a thread. Whatever happens while they are made, what is on show is of
+/// the clip on show, and nothing moves.
+pub(super) fn decoding(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let Pictures { decoded, most_decoded, pieces, most_pieces } = &PICTURES;
+    app().store().clear().expect("cleared");
+    app().apply(Settings { position: PanelPosition::Center, read_images: false, ..Settings::default() });
+    // The last one takes eight pieces: noise after its end changes nothing of a picture.
+    let mut longest = Vec::new();
+    for seed in 0..12 {
+        let mut png = painting(2400, 1500, seed, NSBitmapImageFileType::PNG);
+        png.extend(
+            (0..if seed == 11 { 30_000_000u32 } else { seed }).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8),
+        );
+        copy(mtm, board, "Safari", &[&[(uti::PNG, &png)]]);
+        longest = png;
+    }
+    let ids: Vec<i64> = app().store().rows(&Query::default(), None).expect("rows").iter().map(|r| r.id).collect();
+    let side = || app().with_panel(|p| p.preview()).flatten().expect("the preview is open");
+    let page = || side().window().contentView().expect("a page");
+    let now = || app().with_panel(|p| p.update_preview()).unwrap_or_default();
+    // By its place in the list, from 1.
+    let go = |nth: usize| {
+        app().with_panel(|p| p.select_clip(ids[nth - 1]));
+        now();
+    };
+    let ready = || wait(mtm, &|| side().is_ready());
+    let count = |of: &AtomicU32| of.swap(0, Relaxed);
+    let idle = || wait(mtm, &|| !crate::preview::is_making());
+    let begun = |n: u32| wait(mtm, &|| decoded.load(Relaxed) == n);
+    // One is on show and is being made, and stays so.
+    let hold_back = |nth: usize| {
+        count(decoded);
+        most_decoded.store(0, Relaxed);
+        go(nth);
+        begun(1)
+    };
+    let small = || picture_of(&page()).picture().is_some_and(|p| longer_side(&p) == 128);
+    app().open_panel(false);
+    go(2);
+    check!("a picture gets there", ready() && side().is_sharp() && side().clip() == Some(ids[1]));
+
+    // Held back, one is on show with what there is.
+    check!("one is being made", hold_back(3));
+    let (tile, place) = (picture_of(&page()), side().window().frame());
+    let seen = tile.picture().expect("the small one of the list");
+    check!("meanwhile there is the small one", small() && !side().is_ready() && side().clip() == Some(ids[2]));
+    check!("VoiceOver has its name already", tile.accessibilityLabel().is_some_and(|l| !l.is_empty()));
+    let room = tile.frame();
+    most_decoded.store(u32::MAX, Relaxed);
+    check!("then the whole one", ready() && side().is_sharp());
+    let same = Retained::as_ptr(&picture_of(&page())) == Retained::as_ptr(&tile)
+        && tile.frame() == room
+        && side().window().frame() == place;
+    check!("in the same place, and in the same view", same && tile.picture().is_some_and(|p| p != seen));
+
+    // Many arrows while one is made.
+    check!("the first one is being made", hold_back(4));
+    for nth in 5..=11 {
+        go(nth);
+        spin(mtm, 0.01);
+    }
+    check!("one at a time", decoded.load(Relaxed) == 1);
+    let before = picture_of(&page()).picture();
+    most_decoded.store(1, Relaxed);
+    check!("an answer for another clip is not taken", {
+        begun(2) && small() && picture_of(&page()).picture() == before && !side().is_ready()
+    });
+    most_decoded.store(u32::MAX, Relaxed);
+    check!("then only the last one is made", ready() && side().is_sharp() && count(decoded) == 2);
+    check!("which is the one on show", side().clip() == Some(ids[10]));
+    now();
+    now();
+    let tile = picture_of(&page());
+    now();
+    let same = Retained::as_ptr(&picture_of(&page())) == Retained::as_ptr(&tile);
+    check!("shown again, VoiceOver finds the same picture", same && tile.window().is_some());
+    check!("shown again, it is not made again", side().is_sharp() && idle() && count(decoded) == 0);
+
+    // Closed, and open again on another one.
+    check!("one is being made when the panel closes", hold_back(3));
+    for row in [4, 5, 6] {
+        app().close_panel();
+        spin(mtm, 0.02);
+        app().open_panel(false);
+        go(row);
+        spin(mtm, 0.02);
+    }
+    check!("closing and opening never makes two at once", count(decoded) == 1);
+    most_decoded.store(u32::MAX, Relaxed);
+    check!("and the last one gets there", ready() && side().is_sharp() && side().clip() == Some(ids[5]));
+    check!("again", hold_back(7));
+    app().close_panel();
+    most_decoded.store(u32::MAX, Relaxed);
+    check!("with the panel closed nothing is left", idle() && crate::preview::nothing_made());
+
+    // A large file, and a key while it is read.
+    app().open_panel(false);
+    go(3);
+    ready();
+    count(pieces);
+    go(1);
+    most_pieces.store(2, Relaxed);
+    wait(mtm, &|| pieces.load(Relaxed) == 2);
+    most_pieces.store(u32::MAX, Relaxed);
+    // Whatever waits in line behind the pieces, as a key would.
+    let after = take_a_turn(mtm).then(|| pieces.load(Relaxed));
+    let window = app().with_panel(|p| p.windows().0).expect("the panel is open");
+    let key = key_event(&window, 125, "\u{F701}", NSEventModifierFlags::empty(), false).expect("a key");
+    autoreleasepool(|_| window.sendEvent(&key));
+    let moved = app().with_panel(|p| p.selected()).flatten() == Some(ids[1]);
+    now();
+    check!(format!("a key gets its turn after {after:?} pieces of 8"), moved && after.is_some_and(|n| n < 8));
+    check!("and the rest is not read", ready() && side().is_sharp() && count(pieces) < 8);
+    go(1);
+    check!("a large file is read in pieces", ready() && side().is_sharp() && count(pieces) == 8);
+
+    // Copied again halfway: the pieces of before are of no use.
+    let large = ids[0];
+    let again = |times: u32| {
+        go(3);
+        ready();
+        count(pieces);
+        count(decoded);
+        most_pieces.store(1, Relaxed);
+        go(1);
+        for n in 1..=times {
+            wait(mtm, &|| pieces.load(Relaxed) == n);
+            copy(mtm, board, "Safari", &[&[(uti::PNG, &longest)]]);
+            // The preview hears of it a little later.
+            wait(mtm, &|| !side().is_old());
+            most_pieces.store(n + 1, Relaxed);
+        }
+        most_pieces.store(u32::MAX, Relaxed);
+        ready() && side().is_sharp() && idle() && (count(pieces), count(decoded)) == (8 + times, 1)
+    };
+    for times in [1, 3] {
+        check!(format!("copied again {times} times halfway, it is read from the beginning"), again(times));
+    }
+    check!("and it is still the same clip", newest() == large && side().clip() == Some(large));
+    // The same, before the panel knows. And then only shorter, which is damage.
+    for (copied, gets) in [(", copies = copies + 1", true), ("", false)] {
+        go(3);
+        ready();
+        count(pieces);
+        count(decoded);
+        most_pieces.store(1, Relaxed);
+        go(1);
+        check!("it is being read", wait(mtm, &|| pieces.load(Relaxed) == 1));
+        meddle(
+            dir,
+            &format!(
+                "UPDATE reps SET data = substr(data, 1, length(data) - 1) WHERE clip = {large};
+                 UPDATE clips SET bytes = bytes{copied} WHERE id = {large}"
+            ),
+        );
+        most_pieces.store(u32::MAX, Relaxed);
+        check!(format!("something else halfway, it gets there: {gets}"), ready() && side().is_sharp() == gets);
+        check!("without going on for ever", idle() && count(decoded) == u32::from(gets));
+    }
+    check!("the small one stays", small());
+
+    // Recovered without its size and the small one.
+    go(3);
+    ready();
+    meddle(
+        dir,
+        &format!(
+            "UPDATE clips SET width = NULL, height = NULL WHERE id = {large}; DELETE FROM thumbs WHERE clip = {large}"
+        ),
+    );
+    count(pieces);
+    count(decoded);
+    go(1);
+    check!("without its size there is no picture yet", find::<Tile>(&page()).is_empty());
+    check!("it is read in pieces all the same", ready() && count(pieces) == 8 && side().is_sharp());
+    let NSSize { width, height } = picture_of(&page()).frame().size;
+    check!(format!("and gets its size, {width} × {height}"), (width / height - 1.6).abs() < 0.02 && width == 248.0);
+    (0..3).for_each(|_| now());
+    check!(
+        "shown again, it is not read again",
+        idle() && side().is_sharp() && (count(pieces), count(decoded)) == (0, 1)
+    );
+
+    // Too many pixels, and a large file. It has no size either.
+    let mut tiff = crate::images::huge_tiff();
+    tiff.resize(11_000_000, 0);
+    copy(mtm, board, "Safari", &[&[(uti::TIFF, &tiff)]]);
+    let refused = app().store().rows(&Query::default(), None).expect("rows")[0].id;
+    count(pieces);
+    count(decoded);
+    app().with_panel(|p| p.select_first());
+    now();
+    check!("a refused picture is read in pieces", ready() && side().clip() == Some(refused) && count(pieces) == 3);
+    check!("and there is none", idle() && find::<Tile>(&page()).is_empty() && count(decoded) == 1);
+    (0..3).for_each(|_| now());
+    check!("nobody tries again while it is there", idle() && (count(pieces), count(decoded)) == (0, 0));
+
+    // Damaged since it was copied.
+    let damaged = ids[4];
+    meddle(dir, &format!("UPDATE reps SET data = zeroblob(length(data)) WHERE clip = {damaged}"));
+    count(decoded);
+    go(5);
+    check!("a damaged one keeps the small one", { ready() && !side().is_sharp() && small() && count(decoded) == 1 });
+    app().with_panel(|p| p.point_at(Some(damaged)));
+    resized(mtm, true);
+    now();
+    check!("nor is it tried again larger", idle() && count(decoded) == 0);
+
+    // The buttons are for the clip they were made for.
+    let buttons = || find::<NSButton>(&page());
+    let pinned = |id: i64| app().store().clip(id).expect("clip").expect("exists").pinned;
+    let (a, b) = (ids[6], ids[7]);
+    go(7);
+    let kept = buttons();
+    now();
+    check!("shown again, a clip keeps its buttons", buttons() == kept);
+    go(8);
+    check!("another one has its own", side().clip() == Some(b) && buttons().iter().all(|n| !kept.contains(n)));
+    // As VoiceOver does with what it has found, and AppKit with what is pressed.
+    kept[0].accessibilityPerformPress();
+    check!("a button found before acts on its clip", wait(mtm, &|| pinned(a)) && !pinned(b));
+    app().close_panel();
+    check!("nothing is being made at the end", idle());
+    // Pinned, it would stay for the next step.
+    app().store().set_pinned(a, false).expect("unpinned");
+    replaced(mtm, board, dir);
+    left_behind(mtm, board, dir);
+    app().store().clear().expect("cleared");
+    app().apply(Settings::default());
+}
+
+/// The contents of a clip change under the same name: what is on show is what there is now.
+fn replaced(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let Pictures { decoded, most_decoded, .. } = &PICTURES;
+    let side = || app().with_panel(|p| p.preview()).flatten().expect("the preview is open");
+    let now = || app().with_panel(|p| p.update_preview()).unwrap_or_default();
+    let show = |id: i64| {
+        app().with_panel(|p| p.select_clip(id));
+        now();
+    };
+    let idle = || wait(mtm, &|| !crate::preview::is_making());
+    // The preview hears of a copy a little later. Until then it is still the one of before.
+    let heard = || wait(mtm, &|| !side().is_old());
+    let flat = |color: &NSColor| {
+        drawing(1200, 750, NSBitmapImageFileType::PNG, || {
+            color.set();
+            NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(1200.0, 750.0)));
+        })
+    };
+    let (red, blue) = (flat(&NSColor::redColor()), flat(&NSColor::blueColor()));
+    let is = |red: bool| {
+        let page = side().window().contentView().expect("a page");
+        let (r, b) = picture_of(&page).picture().map_or((0.0, 0.0), |p| middle(&p));
+        if red { r > 0.8 && b < 0.4 } else { b > 0.8 && r < 0.4 }
+    };
+    for (name, ours, other, reds) in [("red", &red, &blue, true), ("blue", &blue, &red, false)] {
+        // The history keeps the fingerprint of what was copied, whatever is in its place.
+        let spoil = |id: i64, png: &[u8]| {
+            let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+            meddle(dir, &format!("UPDATE reps SET data = X'{hex}' WHERE clip = {id}"));
+        };
+        let recopy = || copy(mtm, board, "Safari", &[&[(uti::PNG, ours)]]);
+        for held in [true, false] {
+            app().store().clear().expect("cleared");
+            recopy();
+            let id = newest();
+            spoil(id, other);
+            decoded.store(0, Relaxed);
+            most_decoded.store(if held { 0 } else { u32::MAX }, Relaxed);
+            app().open_panel(false);
+            show(id);
+            let begun = wait(mtm, &|| decoded.load(Relaxed) == 1) && (held || wait(mtm, &|| side().is_ready()));
+            check!(format!("the other picture is there, {held}"), begun && (held || is(!reds)));
+            recopy();
+            check!("copied again it is the same clip", newest() == id && heard() && side().clip() == Some(id));
+            most_decoded.store(u32::MAX, Relaxed);
+            let sharp = idle() && wait(mtm, &|| side().is_ready() && side().is_sharp());
+            check!(format!("{name} copied again is {name}, the other one still being made: {held}"), sharp && is(reds));
+            now();
+            check!("and stays so", idle() && side().is_sharp() && is(reds));
+            app().close_panel();
+        }
+        // Between a preview and the next one, with nothing that says so.
+        let id = newest();
+        spoil(id, other);
+        decoded.store(0, Relaxed);
+        most_decoded.store(0, Relaxed);
+        app().open_panel(false);
+        show(id);
+        check!("it is being made", wait(mtm, &|| decoded.load(Relaxed) == 1));
+        app().close_panel();
+        spoil(id, ours);
+        app().open_panel(false);
+        show(id);
+        most_decoded.store(u32::MAX, Relaxed);
+        let sharp = idle() && wait(mtm, &|| side().is_ready() && side().is_sharp());
+        check!(format!("{name} is {name} in the next preview"), sharp && is(reds));
+        app().close_panel();
+        // While a name is being written the list stands still, and nobody tells the preview.
+        spoil(id, other);
+        decoded.store(0, Relaxed);
+        most_decoded.store(0, Relaxed);
+        app().open_panel(false);
+        show(id);
+        check!("it is being made once more", wait(mtm, &|| decoded.load(Relaxed) == 1) && is(reds));
+        press(mtm, 15, "r", NSEventModifierFlags::Command);
+        forget_requests();
+        recopy();
+        check!("copied again while its name is written", name_field().is_some() && side().is_old() && is(reds));
+        most_decoded.store(u32::MAX, Relaxed);
+        let sharp = idle() && wait(mtm, &|| side().is_ready() && side().is_sharp());
+        check!(format!("{name} stays {name}"), sharp && is(reds) && name_field().is_some());
+        check!("made again only once", decoded.load(Relaxed) == 2);
+        app().close_panel();
+    }
+
+    // Copied again as it is, which is what happens nearly always.
+    let Pictures { pieces, most_pieces, .. } = &PICTURES;
+    let recopy = || copy(mtm, board, "Safari", &[&[(uti::PNG, &red)]]);
+    app().store().clear().expect("cleared");
+    recopy();
+    let id = newest();
+    app().open_panel(false);
+    show(id);
+    check!("the whole picture is there", wait(mtm, &|| side().is_ready()) && side().is_sharp());
+    let picture = || picture_of(&side().window().contentView().expect("a page")).picture();
+    let whole = picture().map_or(0, |p| longer_side(&p));
+    let old = picture();
+    let always = Cell::new(whole > 128);
+    // Looks at every turn, until something happens.
+    let until = |what: &dyn Fn() -> bool| {
+        wait(mtm, &|| {
+            always.set(always.get() && picture().is_some_and(|p| longer_side(&p) == whole));
+            what()
+        })
+    };
+    decoded.store(0, Relaxed);
+    most_decoded.store(0, Relaxed);
+    recopy();
+    let held = until(&|| decoded.load(Relaxed) == 1) && !side().is_ready() && picture() == old;
+    check!("copied again, it stays while it is made again", held);
+    most_decoded.store(u32::MAX, Relaxed);
+    let made = until(&|| side().is_ready()) && side().is_sharp() && picture() != old;
+    check!("then the new one takes its place, and the small one never shows", made && always.get());
+    // The new one cannot be read.
+    let old = picture();
+    pieces.store(0, Relaxed);
+    most_pieces.store(0, Relaxed);
+    recopy();
+    check!("copied once more, it stays while it is read", heard() && !side().is_ready() && picture() == old);
+    meddle(dir, &format!("UPDATE reps SET data = zeroblob(length(data)) WHERE clip = {id}"));
+    most_pieces.store(u32::MAX, Relaxed);
+    let small = || picture().is_some_and(|p| longer_side(&p) == 128);
+    check!("refused, there is the small one", wait(mtm, &|| side().is_ready()) && !side().is_sharp() && small());
+    now();
+    check!("and it stays", idle() && side().is_ready() && small());
+    app().close_panel();
+}
+
+/// The selection has gone somewhere else, and its preview has not come yet. And a history
+/// that is wrong about the size of a picture.
+fn left_behind(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
+    let Pictures { decoded, most_decoded, pieces, most_pieces } = &PICTURES;
+    app().store().clear().expect("cleared");
+    let mut large = painting(2400, 1500, 1, NSBitmapImageFileType::PNG);
+    large.resize(30_000_000, 7);
+    let shot = painting(2400, 1500, 2, NSBitmapImageFileType::PNG);
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &large)]]);
+    let large = newest();
+    copy(mtm, board, "Safari", &[&[(uti::PNG, &shot)]]);
+    let shot = newest();
+    copy(mtm, board, "Notes", &[&[(uti::TEXT, b"some words")]]);
+    let words = newest();
+    let side = || app().with_panel(|p| p.preview()).flatten().expect("the preview is open");
+    let page = || side().window().contentView().expect("a page");
+    let now = || app().with_panel(|p| p.update_preview()).unwrap_or_default();
+    let select = |id: i64| app().with_panel(|p| p.select_clip(id)).unwrap_or_default();
+    let idle = || wait(mtm, &|| !crate::preview::is_making());
+    let ready = || wait(mtm, &|| side().is_ready());
+    let count = |of: &AtomicU32| of.swap(0, Relaxed);
+    // The preview of the words, which is still to come, never comes.
+    let leave = || {
+        select(words);
+        forget_requests();
+    };
+    app().open_panel(false);
+    let scale = app().with_panel(|p| p.windows().0.backingScaleFactor()).unwrap_or(1.0) as isize;
+    let sizes = |id: i64, to: &str| meddle(dir, &format!("UPDATE clips SET {to} WHERE id = {id}"));
+    for known in [true, false] {
+        if !known {
+            sizes(shot, "width = NULL, height = NULL");
+        }
+        select(words);
+        now();
+        count(decoded);
+        most_decoded.store(0, Relaxed);
+        select(shot);
+        now();
+        check!("it is being made", wait(mtm, &|| decoded.load(Relaxed) == 1));
+        let tile = find::<Tile>(&page()).pop();
+        let before = tile.as_ref().and_then(|t| t.picture());
+        leave();
+        most_decoded.store(u32::MAX, Relaxed);
+        let same = idle() && tile.as_ref().and_then(|t| t.picture()) == before;
+        check!(format!("its answer is not taken once another one is selected, size known: {known}"), same);
+        let waits = side().clip() == Some(shot) && find::<Tile>(&page()).len() == usize::from(known);
+        check!("nor does it bring the other preview before its time", waits);
+        now();
+        check!("which comes when it has to", side().clip() == Some(words));
+    }
+    count(pieces);
+    most_pieces.store(1, Relaxed);
+    select(large);
+    now();
+    check!("a large one is being read", wait(mtm, &|| pieces.load(Relaxed) == 1));
+    leave();
+    most_pieces.store(u32::MAX, Relaxed);
+    check!("the rest is not read once another one is selected", idle() && count(pieces) == 1);
+    select(shot);
+    now();
+    check!("the next one gets there all the same", ready() && side().is_sharp());
+
+    // Another clip is on show by then, and is not as it was either.
+    let text = (0..200).map(|i| format!("parola {i}\n")).collect::<String>();
+    let write = || copy(mtm, board, "Notes", &[&[(uti::TEXT, text.as_bytes())]]);
+    write();
+    let long = newest();
+    select(words);
+    now();
+    sizes(shot, "copies = copies + 1");
+    count(decoded);
+    most_decoded.store(0, Relaxed);
+    select(shot);
+    now();
+    check!("it is being made again", wait(mtm, &|| decoded.load(Relaxed) == 1));
+    select(long);
+    now();
+    let view = || find::<NSTextView>(&page()).pop().expect("a text");
+    let top = || view().enclosingScrollView().expect("it scrolls").contentView();
+    press(mtm, 15, "r", NSEventModifierFlags::Command);
+    forget_requests();
+    top().scrollToPoint(NSPoint::new(0.0, 100.0));
+    let before = view();
+    write();
+    check!("a text is copied again while its name is written", name_field().is_some() && side().is_old());
+    most_decoded.store(u32::MAX, Relaxed);
+    check!("the answer for a picture leaves it where it was read", {
+        idle() && side().is_old() && view() == before && top().bounds().origin.y == 100.0
+    });
+    app().with_panel(|p| p.stop_naming(false));
+
+    // Before now the size is what the history says, if it says anything.
+    for (wrong, times) in [("1, height = 1", 2), ("1500, height = 2400", 2), ("NULL, height = NULL", 1)] {
+        select(words);
+        now();
+        sizes(shot, &format!("width = {wrong}"));
+        count(decoded);
+        select(shot);
+        now();
+        let right = |inner: f64| {
+            let NSSize { width, height } = picture_of(&page()).frame().size;
+            (width / height - 1.6).abs() < 0.02 && width >= inner
+        };
+        check!(format!("width = {wrong}: the size is that of the picture"), ready() && right(248.0));
+        let sharp = || picture_of(&page()).picture().is_some_and(|p| longer_side(&p) >= 248 * scale);
+        check!("and so are its pixels", side().is_sharp() && sharp());
+        (0..3).for_each(|_| now());
+        let made = count(decoded);
+        check!(format!("they stay, made {made} times"), idle() && right(248.0) && sharp() && made == times);
+        // How large depends on the room next to the panel.
+        app().with_panel(|p| p.point_at(Some(shot)));
+        check!("the mouse makes it larger", resized(mtm, true).is_some() && right(249.0) && side().is_sharp());
+        app().with_panel(|p| p.point_at(None));
+        resized(mtm, false);
+        now();
+        check!("and small again", ready() && right(248.0) && side().is_sharp());
+    }
+    app().close_panel();
+    idle();
+}
+
+/// What the panel was about to do in a while, as showing the preview of what was selected.
+fn forget_requests() {
+    app().with_panel(|p| {
+        // SAFETY: a method of every object.
+        let _: () = unsafe { msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: p] };
+    });
+}
+
+/// In pixels.
+fn longer_side(picture: &NSImage) -> isize {
+    autoreleasepool(|_| picture.representations().iter().map(|r| r.pixelsWide().max(r.pixelsHigh())).max())
+        .unwrap_or_default()
+}
+
+/// How much red and how much blue there is in the middle of a picture.
+fn middle(picture: &NSImage) -> (f64, f64) {
+    autoreleasepool(|_| {
+        let rep = picture.representations().firstObject().and_then(|r| r.downcast::<NSBitmapImageRep>().ok());
+        let color = rep.and_then(|r| r.colorAtX_y(r.pixelsWide() / 2, r.pixelsHigh() / 2));
+        let color = color.and_then(|c| c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()));
+        color.map_or((0.0, 0.0), |c| (c.redComponent(), c.blueComponent()))
+    })
 }
 
 fn picture_of(side: &NSView) -> Retained<Tile> {

@@ -82,7 +82,8 @@ struct Owned(Ref);
 
 impl Owned {
     fn new(r: Ref) -> Option<Owned> {
-        (!r.is_null()).then_some(Owned(r))
+        // Not `then_some`: it would make one of nothing, and releasing nothing ends the app.
+        (!r.is_null()).then(|| Owned(r))
     }
 }
 
@@ -101,11 +102,19 @@ pub struct Scaled {
 }
 
 /// A PNG no larger than `max` pixels per side. `None` if this is not an image.
+///
+/// PNG matters. When an image holds plain pixels, Core Graphics caches a copy of
+/// them that stays in memory after the image is gone.
 pub fn scaled(data: &[u8], max: u32) -> Option<Scaled> {
+    autoreleasepool(|_| shrink(source(data)?, max))
+}
+
+/// The same, for a file that nobody needs any more: it is never in memory twice.
+pub fn scaled_from(data: Vec<u8>, max: u32) -> Option<Scaled> {
     autoreleasepool(|_| {
-        let source = source(data)?;
-        let (width, height) = size(&source)?;
-        Some(Scaled { png: shrink(&source, max)?, width, height })
+        let tiff = is_tiff(&data);
+        let source = is_known(&data).then(|| source_of(NSData::from_vec(data), tiff))??;
+        shrink(source, max)
     })
 }
 
@@ -116,25 +125,15 @@ pub fn fit((width, height): (u32, u32), limit: NSSize) -> NSSize {
     NSSize::new((width * fit).round().max(1.0), (height * fit).round().max(1.0))
 }
 
-/// A PNG for the screen and its size there. It has `scale` pixels per point: more
-/// would only take memory.
-///
-/// PNG matters. When an image holds plain pixels, Core Graphics caches a copy of
-/// them that stays in memory after the image is gone.
-pub fn shown(data: &[u8], limit: NSSize, scale: f64) -> Option<(Vec<u8>, NSSize)> {
-    autoreleasepool(|_| {
-        let source = source(data)?;
-        let size = fit(size(&source)?, limit);
-        let png = shrink(&source, (size.width.max(size.height) * scale).ceil() as u32)?;
-        Some((png, size))
-    })
-}
-
 /// The picture upright, as a PNG with at most `max` pixels per side.
-fn shrink(source: &Owned, max: u32) -> Option<Vec<u8>> {
-    let image = decode(source, max)?;
+fn shrink(source: Owned, max: u32) -> Option<Scaled> {
+    let (width, height) = size(&source)?;
+    let image = decode(&source, max)?;
+    // The file is not needed to write the small one.
+    drop(source);
     // SAFETY: the image is valid until the end of this call.
-    encode(|d| unsafe { CGImageDestinationAddImage(d, image.0, std::ptr::null()) })
+    let png = encode(|d| unsafe { CGImageDestinationAddImage(d, image.0, std::ptr::null()) })?;
+    Some(Scaled { png, width, height })
 }
 
 /// The same, as plain pixels.
@@ -250,11 +249,10 @@ pub fn is_known(data: &[u8]) -> bool {
 
 /// Every decoding starts here.
 fn source(data: &[u8]) -> Option<Owned> {
-    if !is_known(data) {
-        return None;
-    }
-    let tiff = is_tiff(data);
-    let data = NSData::with_bytes(data);
+    is_known(data).then(|| source_of(NSData::with_bytes(data), is_tiff(data)))?
+}
+
+fn source_of(data: Retained<NSData>, tiff: bool) -> Option<Owned> {
     // SAFETY: NSData is toll-free bridged to CFData and retained by the source.
     let source = Owned::new(unsafe { CGImageSourceCreateWithData(&data, std::ptr::null()) })?;
     let small = |(width, height)| u64::from(width) * u64::from(height) <= MOST_TIFF_PIXELS;
@@ -369,8 +367,9 @@ mod tests {
     fn a_turned_photo_is_seen_upright() {
         let s = scaled(&turned_tiff(6), 64).unwrap();
         assert_eq!((s.width, s.height), (1, 2));
-        let (_, size) = shown(&turned_tiff(6), NSSize::new(100.0, 100.0), 2.0).unwrap();
-        assert_eq!((size.width, size.height), (1.0, 2.0));
+        // Given away or not, the file makes the same picture.
+        let same = scaled_from(turned_tiff(6), 64).unwrap();
+        assert!((same.width, same.height) == (1, 2) && same.png == s.png);
     }
 
     #[test]
@@ -378,7 +377,7 @@ mod tests {
         let huge = huge_tiff();
         assert!(to_png(&huge).is_none());
         assert!(scaled(&huge, 64).is_none());
-        assert!(shown(&huge, NSSize::new(100.0, 100.0), 2.0).is_none());
+        assert!(scaled_from(huge.clone(), 64).is_none());
         assert!(with_pixels(&huge, 1e6, |_, _| ()).is_none());
     }
 
@@ -403,9 +402,14 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_not_released() {
+        assert!(Owned::new(std::ptr::null_mut()).is_none());
+    }
+
+    #[test]
     fn rubbish_is_refused() {
-        assert!(shown(b"not an image", NSSize::new(100.0, 100.0), 2.0).is_none());
         assert!(scaled(b"not an image", 64).is_none());
+        assert!(scaled_from(b"not an image".to_vec(), 64).is_none());
         assert!(to_png(b"").is_none());
         assert!(scaled(&tiff()[..20], 64).is_none());
     }

@@ -6,7 +6,8 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="800" alt="Typing “platform” in Copylatch finds a picture of a train ticket, which is pasted into a note. Then three clips are chosen together and pasted one by one into a form">
+  <a href="https://copylatch.antoniocogo.com/#film"><img src="docs/images/trailer-en.webp" width="800" alt="The trailer: a screenshot is found by typing “platform” and pasted into a chat, three clips fill in a form one by one, API keys stay hidden, a deleted clip comes back, and 999 clips take 28 MB of memory"></a>
+  <br><a href="https://copylatch.antoniocogo.com/#film">Watch it with sound</a>
 </p>
 
 Press ⇧⌘C, find what you copied, paste it.

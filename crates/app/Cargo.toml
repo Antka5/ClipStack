@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 # Adds `--self-test`, which drives the real app on a private pasteboard.
-self-test = []
+self-test = ["copylatch-core/self-test"]
 
 [dependencies]
 block2 = "0.6.2"
