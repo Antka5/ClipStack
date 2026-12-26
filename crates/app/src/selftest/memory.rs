@@ -384,7 +384,9 @@ pub(super) fn measure(mtm: MainThreadMarker, board: &NSPasteboard) {
         });
         autoreleasepool(|_| app().with_panel(|p| p.point_at(p.selected())));
         let shown = resized(mtm, true);
-        pictures.set(pictures.get() && shown.is_some_and(|f| f.size.width > crate::preview::WIDTH));
+        // In a pool of its own: asked how large it is, AppKit would keep every picture to the end.
+        let sharp = autoreleasepool(|_| app().with_panel(|p| p.preview()).flatten().is_some_and(|p| p.is_sharp()));
+        pictures.set(pictures.get() && sharp && shown.is_some_and(|f| f.size.width > crate::preview::WIDTH));
         spin(mtm, 0.15);
         let open = footprint();
         autoreleasepool(|_| app().close_panel());

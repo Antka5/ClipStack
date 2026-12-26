@@ -11,7 +11,7 @@ use crate::{
     secrets::{Secret, Sort},
     text,
 };
-use rusqlite::{Connection, OptionalExtension, Result, TransactionBehavior, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Result, TransactionBehavior, params};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{OpenOptions, Permissions};
@@ -112,6 +112,15 @@ pub struct Thumbnail {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+/// A picture that is read a piece at a time: all together, a photo of 30 MB takes more
+/// than 10 ms.
+#[derive(Default)]
+pub struct Pieces {
+    pub data: Vec<u8>,
+    /// Of all of it, as it was for the first piece.
+    length: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -581,6 +590,39 @@ impl Store {
     /// The original picture, in the format it was copied.
     pub fn image(&self, id: i64) -> Result<Option<Representation>> {
         Ok(self.representations(id)?.into_iter().find(|r| is_image(&r.uti)))
+    }
+
+    /// Reads what follows of the same picture, up to `most` bytes. True when that was the
+    /// end, and nothing when it is not there any more, or was copied again: with as many
+    /// `copies` its contents are the same.
+    pub fn read_image(&self, id: i64, copies: u32, read: &mut Pieces, most: usize) -> Result<Option<bool>> {
+        let r = self.read_piece(id, copies, read, most);
+        self.noting(r)
+    }
+
+    fn read_piece(&self, id: i64, copies: u32, read: &mut Pieces, most: usize) -> Result<Option<bool>> {
+        // Asked every time, since the last piece was a while ago.
+        let now = |r: &rusqlite::Row| r.get::<_, u32>(0);
+        if !self.has(id)?
+            || self.db.prepare_cached("SELECT copies FROM clips WHERE id = ?1")?.query_row([id], now)? != copies
+        {
+            return Ok(None);
+        }
+        let mut found = self.db.prepare_cached("SELECT rowid, uti FROM reps WHERE clip = ?1 ORDER BY item, seq")?;
+        let mut found = found.query_map([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let found = found.find(|r| r.as_ref().map_or(true, |(_, uti)| is_image(uti))).transpose()?;
+        let Some((rep, _)) = found else { return Ok(None) };
+        let blob = self.db.blob_open(MAIN_DB, "reps", "data", rep, true)?;
+        // Another length is damage, and what was read is of no use.
+        let (from, all) = (read.data.len(), *read.length.get_or_insert(blob.len()));
+        if all != blob.len() {
+            return Ok(None);
+        }
+        let to = all.min(from + most);
+        read.data.reserve_exact(all - from);
+        read.data.resize(to, 0);
+        blob.read_at_exact(&mut read.data[from..], from)?;
+        Ok(Some(to == all))
     }
 
     /// The next image to read: the last one copied, and after all the others those that

@@ -3957,6 +3957,10 @@ impl Panel {
     }
 
     #[cfg(feature = "self-test")]
+    pub fn select_clip(&self, id: i64) {
+        self.select(self.row_of(id).expect("it is in the list"));
+    }
+
     pub fn preview(&self) -> Option<Rc<Preview>> {
         self.ivars().preview.borrow().clone()
     }
