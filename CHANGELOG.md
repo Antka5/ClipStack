@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.0
+
+- The panel opens faster, and searches take less time.
+- You can keep moving with the arrows while the preview of a picture loads.
+- A key you have shown is hidden as soon as you select another clip.
+- The menu of the pause button stays in sight with a second screen.
+
+### Details
+
+**Speed**
+
+- Opening and closing the panel takes about 30% less work.
+- With 20,000 clips the list is read about six times faster.
+- While a picture loads, the preview can show the small one of the list.
+- Large pictures take less memory while their preview is made.
+- New copies usually leave a long text in the preview where you were reading.
+
+**Fixes**
+
+- A key that was shown stayed readable for as long as you went on typing, and for a moment with the arrows or the mouse.
+- A picture that macOS could not decode could close the app.
+- When clips are recovered from a damaged history, more of the damaged ones are left out.
+
 ## 0.8.1
 
 - The bottom of the panel says what has just happened, what ⌘Z can still undo, and only the keys that do something.

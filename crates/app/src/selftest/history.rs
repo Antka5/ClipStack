@@ -157,13 +157,21 @@ pub(super) fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path,
     }
     check!("the panel stays closed", app().with_panel(|_| ()).is_none());
 
+    // The first 100 are stored, and the next wait. What was deleted goes a little at a time: what
+    // is left of it would look like a first step, and those clips would not be new.
+    let first_step = || {
+        let holds = |some: bool| wait(mtm, &|| app().store().usage().is_ok_and(|u| (u.0 > 0) == some));
+        let empty = holds(false);
+        STEPS.store(1, Relaxed);
+        app().imports().start(false);
+        empty && holds(true)
+    };
+
     // What is copied meanwhile, and who clears the history.
     unpin_all();
     delete_all();
     app().finish_deleting();
-    STEPS.store(1, Relaxed);
-    app().imports().start(false);
-    let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+    let some = first_step();
     copy(mtm, board, "Notes", &[&[(uti::TEXT, b"nel frattempo")]]);
     let some = some && app().imports().is_running();
     STEPS.store(u32::MAX, Relaxed);
@@ -172,9 +180,7 @@ pub(super) fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path,
     unpin_all();
     delete_all();
     app().finish_deleting();
-    STEPS.store(1, Relaxed);
-    app().imports().start(false);
-    let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+    let some = first_step();
     let some = some && app().imports().is_running();
     app().clear();
     let stopped = !app().imports().is_running();
@@ -198,9 +204,7 @@ pub(super) fn importing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path,
     // Settings that change halfway count from there on. The first 100 are stored, and the next
     // are ready already.
     let left = |change: &dyn Fn()| {
-        STEPS.store(1, Relaxed);
-        app().imports().start(false);
-        let some = wait(mtm, &|| app().store().usage().is_ok_and(|u| u.0 > 0));
+        let some = first_step();
         let ready = wait(mtm, &|| STEPS.load(Relaxed) == 0) && app().imports().is_running();
         change();
         STEPS.store(u32::MAX, Relaxed);
