@@ -1241,12 +1241,13 @@ impl Front {
         if let Some(hidden) = &clip.hidden {
             return Front::Symbol(if hidden.secret.sort == Sort::Card { "creditcard" } else { "key" });
         }
-        let elsewhere = || clip.app_name.as_deref().is_some_and(strings::is_another_device);
-        match icon {
-            Some(icon) => Front::Icon(icon),
-            None if elsewhere() => Front::Symbol("laptopcomputer.and.iphone"),
-            None => Front::Symbol("app.dashed"),
-        }
+        icon.map_or_else(|| Front::Symbol(Front::missing(clip)), Front::Icon)
+    }
+
+    /// The symbol of a clip whose icon is not there.
+    pub fn missing(clip: &Clip) -> &'static str {
+        let elsewhere = clip.app_name.as_deref().is_some_and(strings::is_another_device);
+        if elsewhere { "laptopcomputer.and.iphone" } else { "app.dashed" }
     }
 }
 
@@ -1426,7 +1427,7 @@ pub struct CellIvars {
     look: Cell<u32>,
     /// As the row says it. By now the clip may have another one, if it was copied again while
     /// a name is being written.
-    icon_of: RefCell<Option<IconOf>>,
+    icon_of: RefCell<Option<(IconOf, &'static str)>>,
     tile: OnceCell<Retained<Tile>>,
     title: Retained<NSTextField>,
     /// The words of the search in the title, in UTF-16 units.
@@ -1634,7 +1635,7 @@ impl ClipCell {
     /// changes with the look, also in a row that was out of sight by then.
     pub fn shows(&self, clip: &Clip) -> bool {
         let v = self.ivars();
-        let old = v.icon.get().is_some_and(|i| !i.isHidden()) && v.look.get() != icons::look();
+        let old = v.icon_of.borrow().is_some() && v.look.get() != icons::look();
         !old && v.shown.borrow().as_ref().is_some_and(|(shown, _)| shown == clip)
     }
 
@@ -1645,16 +1646,7 @@ impl ClipCell {
         v.id.set(clip.id);
         v.expires.set(clip.hidden.is_some());
         if let Some(front) = front {
-            let front = clip_color(&clip).map_or(front, Front::Color);
-            if let Front::Icon(icon) = &front {
-                self.set_icon(icon);
-                self.icon().setHidden(false);
-                self.leave_tile();
-            } else {
-                self.tile().show(front);
-                self.tile().setHidden(false);
-                self.leave_icon();
-            }
+            self.set_front(clip_color(&clip).map_or(front, Front::Color));
         }
         // The time of the day, for the days, and how long ago it was.
         let minutes = [now / 60_000, (now - clip.last_at) / 60_000];
@@ -1684,20 +1676,33 @@ impl ClipCell {
         }
     }
 
-    /// As the Mac looks now.
-    pub fn set_icon(&self, icon: &NSImage) {
-        self.icon().setImage(Some(icon));
+    fn set_front(&self, front: Front) {
+        if let Front::Icon(icon) = &front {
+            self.icon().setImage(Some(icon));
+            self.icon().setHidden(false);
+            self.leave_tile();
+        } else {
+            self.tile().show(front);
+            self.tile().setHidden(false);
+            self.leave_icon();
+        }
+    }
+
+    /// The icon as the Mac looks now, or the symbol in its place.
+    pub fn renew_icon(&self, front: Front) {
+        self.set_front(front);
         self.ivars().look.set(icons::look());
     }
 
-    /// What the icon here is of, if there is one.
-    pub fn icon_of(&self) -> Option<IconOf> {
-        let v = self.ivars();
-        v.icon.get().filter(|i| !i.isHidden()).and_then(|_| v.icon_of.borrow().clone())
+    /// What the icon here is of, and the symbol for when there is none.
+    pub fn icon_of(&self) -> Option<(IconOf, &'static str)> {
+        self.ivars().icon_of.borrow().clone()
     }
 
-    pub fn set_icon_of(&self, of: Option<IconOf>) {
+    /// Nothing for a picture, a color or a hidden clip, which have no icon to renew.
+    pub fn set_icon_of(&self, of: Option<(IconOf, &'static str)>) {
         self.ivars().icon_of.replace(of);
+        self.ivars().look.set(icons::look());
     }
 
     fn leave_icon(&self) {
@@ -1705,7 +1710,6 @@ impl ClipCell {
             icon.setImage(None);
             icon.setHidden(true);
         }
-        self.set_icon_of(None);
     }
 
     /// Hides it, and keeps nothing of what it had.
@@ -1722,6 +1726,7 @@ impl ClipCell {
         v.id.set(0);
         v.expires.set(false);
         self.leave_icon();
+        self.set_icon_of(None);
         self.leave_tile();
         v.subtitle.setStringValue(ns_string!(""));
         self.set_nth(None);
