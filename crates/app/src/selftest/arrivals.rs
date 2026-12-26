@@ -256,9 +256,9 @@ pub(super) fn arriving(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) 
     text("fuori un'altra volta");
     let gone = wait(mtm, &|| side().is_none());
     spoil("1");
-    press(mtm, 125, "\u{F701}", none);
+    // Both at once: with the preview of the one below already open, the next comes without a wait.
     let since = Instant::now();
-    press(mtm, 126, "\u{F700}", none);
+    app().with_panel(|p| [1, -1].map(|by| p.step(by)));
     text("fuori anche questo");
     let came = wait_until(&|| side().is_some());
     check!("but not sooner than any other, once it is selected again", {
@@ -468,25 +468,86 @@ pub(super) fn arriving(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) 
     // The title above it is cut, so its row goes and comes back.
     scroll_to(10.0);
     secret();
+    let at_once = legible();
     spin(mtm, 0.3);
     check!(
         "a clip on show that is copied again stays legible",
-        was && selected() == Some(id) && reveals() && legible()
+        was && at_once && selected() == Some(id) && reveals() && legible()
     );
     text("altro");
     spin(mtm, 0.3);
     check!("also when something else is", selected() == Some(id) && reveals() && legible());
     app().delete(&[id]);
-    let gone = selected() != Some(id) && !reveals();
+    let gone = selected() != Some(id) && !reveals() && !legible();
     press(mtm, 6, "z", command);
     check!("deleted and undone, it is hidden", gone && selected() == Some(id) && !reveals());
     press(mtm, 125, "\u{F701}", none);
     secret();
-    let hidden = !reveals();
-    check!("not once another one is selected", hidden && wait(mtm, &|| side().is_some() && !legible()));
+    check!("not once another one is selected", !reveals() && !legible());
     app().with_panel(|p| p.select_first());
     spin(mtm, 0.3);
     check!("nor when it is selected again", selected() == Some(id) && !reveals() && !legible());
+    // Whatever selects something else, without waiting for the next preview.
+    let point = |row: isize| _ = app().with_panel(|p| p.point_at_row(row));
+    // What an arrow does, without the time that a key gives the preview to come.
+    let down = || _ = app().with_panel(|p| p.step(1));
+    let pick = |row: isize| _ = app().with_panel(|p| p.pick(row, command));
+    let leaves: [(&str, &dyn Fn()); 5] = [
+        ("an arrow", &down),
+        ("the mouse", &|| point(row_of("nota 3"))),
+        ("one more chosen with a click", &|| pick(row_of("nota 3"))),
+        ("an arrow and then a copy", &|| {
+            down();
+            text("altro ancora");
+        }),
+        ("closing the panel", &|| app().close_panel()),
+    ];
+    for (what, leave) in leaves {
+        app().close_panel();
+        secret();
+        open();
+        app().with_panel(|p| p.select_first());
+        let was = reveal();
+        leave();
+        check!(format!("{what} takes it off the screen at once"), was && !reveals() && !legible());
+    }
+    open();
+    app().with_panel(|p| p.select_first());
+    see_preview(mtm);
+    check!("opened again, it is hidden", selected() == Some(id) && !reveals() && !legible());
+    // Something else comes back to its very row, which the table does not tell.
+    app().close_panel();
+    text("da cancellare");
+    open();
+    app().with_panel(|p| p.select_first());
+    let other = selected().expect("a clip");
+    app().delete(&[other]);
+    let was = selected() == Some(id) && reveal();
+    let row = list().selectedRow();
+    // Not with the keyboard, which gives the preview the time to come.
+    app().undo();
+    let same = selected() == Some(other) && list().selectedRow() == row;
+    check!("what comes back to its row takes it off the screen at once", was && same && !reveals() && !legible());
+    check!("and has its own preview", wait(mtm, &|| side().and_then(|p| p.clip()) == Some(other)));
+    // Nowhere to lay out a page: the window goes instead.
+    app().delete(&[other]);
+    let window = app().with_panel(|p| p.windows().0).expect("a panel");
+    let at = window.frame().origin;
+    let hide = || {
+        let button = find::<NSButton>(&page().expect("a preview"));
+        let button = button.into_iter().find(|b| b.action() == Some(sel!(hideHidden:)));
+        // SAFETY: a click with no sender is allowed.
+        unsafe { button.expect("hide").performClick(None) };
+    };
+    for (what, leave) in [("another clip", &(|| point(row_of("nota 3"))) as &dyn Fn()), ("hiding it", &hide)] {
+        app().with_panel(|p| p.select_first());
+        let was = selected() == Some(id) && reveal();
+        window.setFrameOrigin(NSPoint::new(-90_000.0, -90_000.0));
+        let nowhere = window.screen().is_none();
+        leave();
+        check!(format!("with the panel off every screen, so does {what}"), was && nowhere && !reveals() && !legible());
+        window.setFrameOrigin(at);
+    }
 
     // While the rows are still on their way.
     let real = reduce_motion(false);

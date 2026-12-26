@@ -382,7 +382,6 @@ impl Preview {
     }
 
     /// The clip on show, when it is only one.
-    #[cfg(feature = "self-test")]
     pub fn clip(&self) -> Option<i64> {
         self.shown.borrow().as_ref().and_then(|s| s.id())
     }

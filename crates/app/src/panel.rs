@@ -1686,9 +1686,9 @@ impl Panel {
         self.stop_naming(true);
         self.end_notice();
         let v = self.ivars();
-        let revealed = v.revealed.get();
-        self.swap_rows();
         // A row that goes takes the selection with it, but its clip may be the first one now.
+        let revealed = v.revealed.take();
+        self.swap_rows();
         v.revealed.set(revealed);
         self.update_empty();
         let row = v.table.selectedRow();
@@ -1722,7 +1722,7 @@ impl Panel {
         }
         let on_title = self.is_on_title();
         let (row, id, chosen) = (v.table.selectedRow(), self.selected(), v.chosen.take());
-        let (found, revealed) = (v.found.get(), v.revealed.get());
+        let (found, revealed) = (v.found.get(), v.revealed.take());
         self.catch_up();
         let before = self.load();
         if !chosen.is_empty() {
@@ -1756,6 +1756,8 @@ impl Panel {
         let next = id.and_then(|id| self.row_of(id).or_else(near)).or((on_title && is_folded).then_some(0));
         self.move_rows(before, why, id, next.as_slice());
         let Some(row) = next else {
+            v.revealed.set(revealed);
+            self.hide_again();
             if on_title {
                 self.select_none();
             }
@@ -3913,16 +3915,30 @@ impl Panel {
         self.ivars().revealed.get() == Some(id)
     }
 
+    /// Nothing stays revealed once it is not the selected clip.
     fn hide_again(&self) {
-        if self.selected().is_none_or(|id| !self.reveals(id)) {
-            self.ivars().revealed.set(None);
+        let v = self.ivars();
+        let Some(id) = v.revealed.get().filter(|id| self.selected() != Some(*id)) else { return };
+        v.revealed.set(None);
+        // At once: the next preview waits for as long as one goes on typing.
+        let Some(preview) = v.preview.borrow().clone().filter(|p| p.clip() == Some(id)) else { return };
+        match self.subject(&[id]) {
+            // The same clip, which does not grow.
+            Some(dots) => _ = preview.show(dots, self, &v.window, v.preview_left.get(), false),
+            None => self.close_preview(),
         }
+    }
+
+    /// What the preview can show of these clips. Nothing without a screen to lay it out on: the
+    /// page of before would stay, with a key on it.
+    fn subject(&self, ids: &[i64]) -> Option<Subject> {
+        Subject::of(ids).filter(|_| self.ivars().window.screen().is_some())
     }
 
     pub fn update_preview(&self) {
         let v = self.ivars();
         self.hide_again();
-        let subject = Subject::of(&self.chosen());
+        let subject = self.subject(&self.chosen());
         v.unread.set(self.selected().filter(|_| subject.is_none()));
         let Some(subject) = subject else { return self.close_preview() };
         // Not borrowed from here on: the mouse may be where its window comes.
