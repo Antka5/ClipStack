@@ -1334,6 +1334,13 @@ impl Tile {
         self.setNeedsDisplay(true);
     }
 
+    /// Of the preview it shows.
+    #[cfg(feature = "self-test")]
+    pub fn pixels(&self) -> Option<(isize, isize)> {
+        let Front::Preview(image) = &*self.ivars().front.borrow() else { return None };
+        image.representations().iter().map(|r| (r.pixelsWide(), r.pixelsHigh())).max()
+    }
+
     #[cfg(feature = "self-test")]
     pub fn symbol(&self) -> Option<&'static str> {
         if let Front::Symbol(name) = &*self.ivars().front.borrow() { Some(name) } else { None }
@@ -1449,6 +1456,8 @@ fn title_font(sizes: &Sizes) -> Retained<NSFont> {
 
 impl ClipCell {
     pub fn new(mtm: MainThreadMarker, sizes: Sizes) -> Retained<ClipCell> {
+        #[cfg(feature = "self-test")]
+        crate::selftest::CELLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let icon = NSImageView::new(mtm);
         icon.setImageScaling(NSImageScaling::ScaleNone);
         let title = label(mtm, "", 0.0, &title_text());
@@ -1804,6 +1813,8 @@ pub fn writer(field: &NSTextField) -> Option<Retained<NSTextView>> {
 /// Where some parts of a label are, from its top left corner. What is cut at the end
 /// is nowhere.
 fn places(label: &NSTextField, parts: &[Range<usize>]) -> Vec<NSRect> {
+    #[cfg(feature = "self-test")]
+    crate::selftest::TITLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let text = NSTextStorage::new();
     text.setAttributedString(&label.attributedStringValue());
     let layout = NSLayoutManager::new();

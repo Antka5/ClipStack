@@ -73,6 +73,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p copylatch --features self-test
+      # On a sharp screen, as when the limits were set. Another program on the same machine may
+      # slow it down for a while: what is really twice as slow fails both times. It ends with 4
+      # when only milliseconds were too many, and only then there is a second try.
+      - name: Speed
+        if: matrix.screenshots == 'screenshots-first'
+        run: |
+          clang -fobjc-arc -framework AppKit scripts/retina-screen.m -o "$RUNNER_TEMP/retina-screen"
+          speed() { "$RUNNER_TEMP/retina-screen" target/release/copylatch --self-test --speed; }
+          code=0
+          speed || code=$?
+          if [ $code = 4 ]; then
+            echo "::warning title=Speed::The first try was too slow. This is the result of a second one."
+            echo "===== SECOND TRY: the first one, above, was too slow ====="
+            speed
+          else
+            exit $code
+          fi
       - name: Behaviour
         run: target/release/copylatch --self-test --visible ${{ matrix.steps }} screenshots
       - name: Languages

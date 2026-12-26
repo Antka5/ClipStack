@@ -19,6 +19,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// How many times the list was read.
+#[cfg(feature = "self-test")]
+pub static READS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// What an error says when there is no room left on the disk.
 pub const FULL: rusqlite::ErrorCode = rusqlite::ErrorCode::DiskFull;
 pub(crate) const DAY_MS: i64 = 86_400_000;
@@ -469,6 +473,8 @@ impl Store {
     /// Clips matching the search, pinned first, then most recent. `kind` is the
     /// filter chosen with the mouse and wins over the one typed in the query.
     pub fn rows(&self, q: &Query, kind: Option<Kind>) -> Result<Vec<Row>> {
+        #[cfg(feature = "self-test")]
+        READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let r = self.read_rows(q, kind, || ());
         self.noting(r)
     }

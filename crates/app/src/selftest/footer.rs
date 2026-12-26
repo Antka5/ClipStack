@@ -59,14 +59,16 @@ fn secret() -> String {
     format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P63f9a")
 }
 
-/// What the app does all the time by itself. Here there is no timer.
-fn tick() {
-    // SAFETY: the target has the action, which takes a timer. Nobody ever starts this one.
-    unsafe {
-        let timer =
-            NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0, app(), sel!(tick:), None, false);
-        let _: () = msg_send![app(), tick: &*timer];
-    }
+/// Nobody ever starts it.
+pub(super) fn timer() -> Retained<NSTimer> {
+    // SAFETY: the target has the action, which takes a timer.
+    unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0, app(), sel!(tick:), None, false) }
+}
+
+/// What the app does all the time by itself. Here nothing does it.
+pub(super) fn tick(timer: &NSTimer) {
+    // SAFETY: the app has this method.
+    let _: () = unsafe { msg_send![app(), tick: timer] };
 }
 
 /// The panel is open on these copies, the first at the top.
@@ -337,7 +339,7 @@ fn counting_down(mtm: MainThreadMarker, board: &NSPasteboard) {
     let selected = chosen();
     LATER.store(4 * MINUTE + 1000, Relaxed);
     check!("the row of a hidden clip follows the time", {
-        tick();
+        tick(&timer());
         row(&left(6)).is_some()
     });
     check!(
@@ -361,7 +363,7 @@ fn counting_down(mtm: MainThreadMarker, board: &NSPasteboard) {
     let parts = find::<NSButton>(&side());
     LATER.store(7 * MINUTE + 1000, Relaxed);
     check!("so does the preview", {
-        tick();
+        tick(&timer());
         fact().is_some()
     });
     check!("which still shows the text, with the same buttons", {
