@@ -72,8 +72,8 @@ impl Limit {
 /// Written by `--speed --limits`.
 #[rustfmt::skip]
 const LIMITS: &[Limit] = &[
-    limit("first", [Some(993.261), Some(145.03)], [None, None], [13, 0, 1]),
-    limit("open", [Some(369.671), Some(41.537)], [None, None], [13, 0, 1]),
+    limit("first", [Some(901.669), Some(136.607)], [None, None], [13, 0, 1]),
+    limit("open", [Some(270.666), Some(31.738)], [None, None], [13, 0, 1]),
     limit("tick", [Some(6.386), None], [Some(0.592), None], [0, 0, 0]),
     limit("arrows", [Some(9.318), None], [None, None], [0, 0, 0]),
     limit("search", [Some(40.463), None], [None, None], [0, 111, 14]),

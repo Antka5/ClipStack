@@ -78,6 +78,12 @@ All the files of the history can be read only by the user, whatever happens to t
 
 **Windows are temporary.** Panel, preview and settings are created when they open and released when they close, then SQLite and `malloc` are asked to give memory back. Opening the panel takes about 30 ms. The colors that change with light and dark are the exception: each is made once and kept. AppKit remembers the size of every text it has measured, together with its color, so new colors at each opening left 20 KB behind every time.
 
+**What is the same at every opening is not worked out again.** Building the window again each time is cheap, and most of the rest had the same result as the time before.
+
+- **The widths of the texts are kept with the texts they are about.** Another language, or a Return that copies and does not paste, changes what the footer says, and then they are measured again.
+- **The icons of the last 16 apps stay, as pixels**, 256 KB at most. To draw one takes macOS longer than a whole row. It is drawn again when the app or the look of the window changes, and after an hour in any case, because macOS does not say when it draws an icon in another way.
+- **A thread makes the small pictures of the first rows** while the main one builds the window. It gets what the history has, never a hidden clip, and gives back bytes: AppKit stays on the main thread. Each row takes its own by clip, not by place, and makes it if there is none.
+
 **The settings are one table with several pages.** Names on the left, controls on the right, and the line between them is in the same place on every page: when each page was centered on its own, it jumped by up to 96 points from one to the next. So the names take the room of the longest one among all the pages, in the language in use, and the controls have a fixed width. What belongs together is close, and a wider gap divides the groups. The toolbar stays, instead of the boxes of System Settings: these are few and short pages, mostly of check boxes, and drawing those boxes means SwiftUI in memory or a lot of code to keep like the system's. The window opens on the page seen last, until the app quits. About does not count when it was chosen from a menu: nobody was looking for a setting there.
 
 **The shortcut is a button that looks like a field.** Drawn like the buttons around it, nothing said that one can click it and type. It is still a button for VoiceOver and for the space bar. A key that cannot be a shortcut by itself gets an answer, because silence looks like a fault.
