@@ -6,12 +6,12 @@ use crate::hidden::{self, Hidden};
 use crate::{
     Capture, Kind, Query, Representation, Settings, Sum,
     classify::is_image,
-    query::Days,
+    finding,
     rescue::{Rescued, rescue},
     secrets::{Secret, Sort},
     text,
 };
-use rusqlite::{Connection, OptionalExtension, Result, ToSql, TransactionBehavior, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Result, TransactionBehavior, params};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{OpenOptions, Permissions};
@@ -301,6 +301,7 @@ impl Store {
              PRAGMA journal_size_limit = 1000000;",
         )?;
         upgrade(&mut db)?;
+        finding::index(&db);
         db.execute_batch(hidden::TABLES)?;
         db.set_prepared_statement_cache_capacity(12);
         let store = Store {
@@ -468,55 +469,16 @@ impl Store {
     /// Clips matching the search, pinned first, then most recent. `kind` is the
     /// filter chosen with the mouse and wins over the one typed in the query.
     pub fn rows(&self, q: &Query, kind: Option<Kind>) -> Result<Vec<Row>> {
-        let r = self.read_rows(q, kind);
+        let r = self.read_rows(q, kind, || ());
         self.noting(r)
-    }
-
-    fn read_rows(&self, q: &Query, kind: Option<Kind>) -> Result<Vec<Row>> {
-        let mut sql = String::from("SELECT c.id, c.last_at, c.pin IS NOT NULL FROM clips c");
-        let mut args: Vec<Box<dyn ToSql>> = Vec::new();
-        if !q.terms.is_empty() {
-            sql.push_str(" JOIN search s ON s.clip = c.id LEFT JOIN texts t ON t.clip = c.id");
-        }
-        sql.push_str(" WHERE ");
-        sql.push_str(&self.there("c"));
-        for t in &q.terms {
-            args.push(Box::new(t.clone()));
-            let n = args.len();
-            let places = ["s.folded", "c.name_folded", "t.folded"].map(|p| format!("instr({p}, ?{n}) > 0"));
-            sql.push_str(&format!(" AND ({})", places.join(" OR ")));
-        }
-        if let Some(app) = &q.app {
-            sql.push_str(" AND instr(c.app_folded, ?) > 0");
-            args.push(Box::new(app.clone()));
-        }
-        if let Some(k) = kind.or(q.kind) {
-            sql.push_str(" AND c.kind = ?");
-            args.push(Box::new(k as i64));
-        }
-        if let Some(days) = &q.days {
-            // SQLite knows the time zone of the Mac, daylight saving included.
-            let (test, value) = match days {
-                Days::Ago(n) => ("= date('now', 'localtime', ?)", format!("-{n} days")),
-                Days::Last(n) => (">= date('now', 'localtime', ?)", format!("-{n} days")),
-                Days::On(date) => ("LIKE ?", date.clone()),
-            };
-            // A clip copied yesterday and used again today belongs to both days.
-            let day = |at: &str| format!("date(c.{at} / 1000, 'unixepoch', 'localtime') {test}");
-            sql.push_str(&format!(" AND ({} OR {})", day("first_at"), day("last_at")));
-            args.push(Box::new(value.clone()));
-            args.push(Box::new(value));
-        }
-        sql.push_str(" ORDER BY c.pin IS NULL, c.pin, c.last_at DESC, c.id DESC");
-        self.db
-            .prepare(&sql)?
-            .query_map(params_from_iter(args), |r| Ok(Row { id: r.get(0)?, last_at: r.get(1)?, pinned: r.get(2)? }))?
-            .collect()
     }
 
     pub fn clip(&self, id: i64) -> Result<Option<Clip>> {
-        let r = self.read_clip(id);
-        self.noting(r)
+        match self.read_clip(id) {
+            // Only a damaged list can still have one that is not there.
+            Ok(None) => self.has(id).map(|_| None),
+            r => self.noting(r),
+        }
     }
 
     fn read_clip(&self, id: i64) -> Result<Option<Clip>> {
@@ -574,6 +536,9 @@ impl Store {
     }
 
     pub fn thumbnail(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        if !self.has(id)? {
+            return Ok(None);
+        }
         self.db.prepare_cached("SELECT png FROM thumbs WHERE clip = ?1")?.query_row([id], |r| r.get(0)).optional()
     }
 
@@ -584,7 +549,7 @@ impl Store {
     }
 
     fn read_representations(&self, id: i64) -> Result<Vec<Representation>> {
-        if id == self.leaving.get() {
+        if !self.has(id)? {
             return Ok(Vec::new());
         }
         self.db
@@ -598,7 +563,7 @@ impl Store {
 
     /// The address of the first file, as the pasteboard gave it.
     pub fn first_file(&self, id: i64) -> Result<Option<String>> {
-        if id == self.leaving.get() {
+        if !self.has(id)? {
             return Ok(None);
         }
         self.db
@@ -647,6 +612,9 @@ impl Store {
 
     /// The text inside an image, if there is any.
     pub fn image_text(&self, id: i64) -> Result<Option<String>> {
+        if !self.has(id)? {
+            return Ok(None);
+        }
         self.db
             .prepare_cached("SELECT text FROM texts WHERE clip = ?1 AND text <> ''")?
             .query_row([id], |r| r.get(0))
@@ -655,6 +623,9 @@ impl Store {
 
     /// The same question, without reading it.
     pub fn has_image_text(&self, id: i64) -> Result<bool> {
+        if !self.has(id)? {
+            return Ok(false);
+        }
         self.db
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM texts WHERE clip = ?1 AND text <> '')")?
             .query_row([id], |r| r.get(0))
@@ -667,7 +638,7 @@ impl Store {
 
     /// The beginning of the text, so previews never load a whole book.
     pub fn text(&self, id: i64, max_bytes: u32) -> Result<Option<String>> {
-        if id == self.leaving.get() {
+        if !self.has(id)? {
             return Ok(None);
         }
         let mut texts = self.db.prepare_cached(&format!(
@@ -691,6 +662,9 @@ impl Store {
 
     /// How long the text is, in bytes, without reading it. Zero when there is none.
     pub fn text_bytes(&self, id: i64) -> Result<u64> {
+        if !self.has(id)? {
+            return Ok(0);
+        }
         self.db
             .prepare_cached(&format!(
                 "SELECT COALESCE(SUM(length(data)), 0) FROM {} WHERE clip = ?1 AND uti = 'public.utf8-plain-text'",
@@ -701,6 +675,9 @@ impl Store {
 
     /// Whether there is more than plain text, without reading it: it may be large.
     pub fn is_formatted(&self, id: i64) -> Result<bool> {
+        if !self.has(id)? {
+            return Ok(false);
+        }
         self.db
             .prepare_cached(&format!(
                 "SELECT EXISTS(SELECT 1 FROM {} WHERE clip = ?1 AND uti IN ('public.html', 'public.rtf'))",
