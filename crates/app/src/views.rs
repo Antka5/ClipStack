@@ -1316,6 +1316,19 @@ impl Tile {
         self.setNeedsDisplay(true);
     }
 
+    /// Lets go of the picture, also of what was drawn: nothing draws a hidden view again.
+    fn empty(&self) {
+        self.show(Front::Color([0; 4]));
+        let Some(layer) = self.layer() else { return };
+        // SAFETY: a property of CALayer, which is an object or nothing.
+        unsafe {
+            let drawn: Option<Retained<AnyObject>> = msg_send![&*layer, contents];
+            if drawn.is_some() {
+                let _: () = msg_send![&*layer, setContents: None::<&AnyObject>];
+            }
+        }
+    }
+
     fn select(&self, on: bool) {
         self.ivars().selected.set(on);
         self.setNeedsDisplay(true);
@@ -1335,8 +1348,9 @@ const MAX_DRAWN: f64 = 36_000.0;
 
 pub struct CellIvars {
     sizes: Sizes,
-    /// The clip on show.
+    /// The clip on show, all that was known of it, and the minutes its second line depends on.
     id: Cell<i64>,
+    shown: RefCell<Option<(Clip, [i64; 2])>>,
     /// It has a time to live, which its second line says.
     expires: Cell<bool>,
     /// Its place in the list, for the first nine.
@@ -1454,6 +1468,7 @@ impl ClipCell {
         let this = Self::alloc(mtm).set_ivars(CellIvars {
             sizes,
             id: Cell::new(0),
+            shown: RefCell::default(),
             expires: Cell::new(false),
             nth: Cell::new(None),
             next: Cell::new(false),
@@ -1502,26 +1517,66 @@ impl ClipCell {
         v.tile.select(selected);
     }
 
-    /// A color takes the place of whatever comes with its code.
-    pub fn show(&self, width: f64, clip: &Clip, front: Front, nth: Option<usize>, now: i64) {
+    /// Whether this very clip is on show already, and nothing about it has changed.
+    pub fn shows(&self, clip: &Clip) -> bool {
+        self.ivars().shown.borrow().as_ref().is_some_and(|(shown, _)| shown == clip)
+    }
+
+    /// Writes only what is not there yet, because the row may already be about this clip.
+    /// `front` is for another one, and a color takes its place.
+    pub fn show(&self, width: f64, clip: Clip, front: Option<Front>, words: &[String], now: i64) {
         let v = self.ivars();
         v.id.set(clip.id);
         v.expires.set(clip.hidden.is_some());
-        let front = clip_color(clip).map_or(front, Front::Color);
-        let icon = if let Front::Icon(icon) = &front { Some(&**icon) } else { None };
-        v.icon.setImage(icon);
-        v.icon.setHidden(icon.is_none());
-        v.tile.setHidden(icon.is_some());
-        v.tile.show(front);
-        v.found.take();
-        v.title.setStringValue(&NSString::from_str(&clip_title(clip)));
-        v.subtitle.setStringValue(&NSString::from_str(&clip_subtitle(clip, now)));
-        v.nth.set(nth);
-        v.next.set(false);
-        v.order.set(None);
-        self.write_key();
-        self.setFrameSize(NSSize::new(width, v.sizes.row));
-        self.arrange();
+        if let Some(front) = front {
+            let front = clip_color(&clip).map_or(front, Front::Color);
+            let icon = if let Front::Icon(icon) = &front { Some(&**icon) } else { None };
+            v.icon.setImage(icon);
+            v.icon.setHidden(icon.is_none());
+            v.tile.setHidden(icon.is_some());
+            if icon.is_some() { v.tile.empty() } else { v.tile.show(front) }
+        }
+        // The time of the day, for the days, and how long ago it was.
+        let minutes = [now / 60_000, (now - clip.last_at) / 60_000];
+        let same = clip.hidden.is_none() && v.shown.borrow().as_ref().is_some_and(|(c, m)| *c == clip && *m == minutes);
+        let title = clip_title(&clip);
+        let marked = v.found.replace(text::find(&title, words));
+        let mut other = false;
+        if !same {
+            let title = NSString::from_str(&title);
+            other = v.title.stringValue() != title;
+            if other {
+                v.title.setStringValue(&title);
+            }
+            let subtitle = NSString::from_str(&clip_subtitle(&clip, now));
+            if v.subtitle.stringValue() != subtitle {
+                v.subtitle.setStringValue(&subtitle);
+            }
+            v.shown.replace(Some((clip, minutes)));
+        }
+        if self.frame().size.width != width {
+            // Which puts every part in its place.
+            self.setFrameSize(NSSize::new(width, v.sizes.row));
+        } else if other {
+            self.arrange();
+        } else if marked != *v.found.borrow() {
+            self.place_marks();
+        }
+    }
+
+    /// Nothing of the clip that was here stays, also for VoiceOver.
+    pub fn empty(&self) {
+        let v = self.ivars();
+        v.id.set(0);
+        v.expires.set(false);
+        v.icon.setImage(None);
+        v.tile.setHidden(true);
+        v.tile.empty();
+        v.subtitle.setStringValue(ns_string!(""));
+        self.set_nth(None);
+        self.set_order(None);
+        self.set_next(false);
+        self.make_room();
     }
 
     /// Writes how long a hidden clip still has. The rest of the row stays as it is.
@@ -1568,6 +1623,7 @@ impl ClipCell {
     pub fn make_room(&self) -> NSRect {
         // The marks of a search are places in the title, and go with it.
         self.ivars().found.take();
+        self.ivars().shown.take();
         self.ivars().title.setStringValue(ns_string!(""));
         self.arrange();
         self.ivars().title.frame()
@@ -1625,28 +1681,26 @@ impl ClipCell {
         self.setNeedsDisplay(true);
     }
 
-    /// Makes the words of a search stand out in the title, until the cell shows
-    /// something else.
-    pub fn mark(&self, words: &[String]) {
-        *self.ivars().found.borrow_mut() = text::find(&self.ivars().title.stringValue().to_string(), words);
-        self.place_marks();
-    }
-
     /// Colored layers behind the title, which is drawn as always. With a background
     /// in the text itself, macOS gives all of it another shade and four times the
     /// memory.
     fn place_marks(&self) {
         let v = self.ivars();
-        v.marks.setSubviews(&NSArray::new());
-        let found = v.found.borrow();
+        let (found, there) = (v.found.borrow(), v.marks.subviews());
         if found.is_empty() {
-            return;
+            return v.marks.setSubviews(&NSArray::new());
         }
         v.marks.setFrame(v.title.frame());
+        let mut there = there.iter();
         for r in places(&v.title, &found) {
             // A little wider than the word, and apart from the one on the next line.
-            v.marks.addSubview(&Flipped::new(self.mtm(), NSInsetRect(r, -1.0, 0.5)));
+            let r = NSInsetRect(r, -1.0, 0.5);
+            match there.next() {
+                Some(mark) => mark.setFrame(r),
+                None => v.marks.addSubview(&Flipped::new(self.mtm(), r)),
+            }
         }
+        there.for_each(|mark| mark.removeFromSuperview());
         // They take their color together with the row.
         self.setNeedsDisplay(true);
     }

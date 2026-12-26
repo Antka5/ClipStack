@@ -597,6 +597,8 @@ pub struct Ivars {
     wheel: Cell<Wheel>,
     /// The last clip that came under a mouse that stood still, and when.
     landed: Cell<Option<(i64, f64)>>,
+    /// Until when the rows are on their way to their places.
+    moving: Cell<f64>,
     by: Cell<By>,
     /// When the key being handled went down.
     pressed: Cell<Option<f64>>,
@@ -1176,6 +1178,7 @@ impl Panel {
             passing: Cell::default(),
             wheel: Cell::default(),
             landed: Cell::default(),
+            moving: Cell::default(),
             by: Cell::new(By::Mouse),
             pressed: Cell::default(),
             #[cfg(feature = "self-test")]
@@ -1610,13 +1613,81 @@ impl Panel {
         self.show_keys();
     }
 
+    /// Lists what a search finds. The rows on show stay, and say what is in their place now:
+    /// `reloadData` throws them all away and never uses them again.
+    fn swap_rows(&self) {
+        let v = self.ivars();
+        let t = &v.table;
+        let could_fold = v.can_fold.get();
+        let before = self.load();
+        // Not in the middle of a movement, and only from the top, where a search goes.
+        if uptime() < v.moving.get() || t.visibleRect().origin.y > 0.5 {
+            return t.reloadData();
+        }
+        let beyond = |from: usize, to: usize| NSIndexSet::indexSetWithIndexesInRange(NSRange::new(from, to - from));
+        let (now, both, again) = {
+            let after = v.entries.borrow();
+            let both = before.len().min(after.len());
+            let title =
+                |r: &usize| before[*r] != after[*r] && [before[*r], after[*r]].iter().any(|e| e.clip().is_none());
+            let titles = NSMutableIndexSet::new();
+            (0..both).filter(title).for_each(|r| titles.addIndex(r));
+            (after.len(), both, titles)
+        };
+        views::animate(0.0, || {
+            t.beginUpdates();
+            if before.len() > both {
+                t.removeRowsAtIndexes_withAnimation(
+                    &beyond(both, before.len()),
+                    NSTableViewAnimationOptions::EffectNone,
+                );
+            }
+            if now > both {
+                t.insertRowsAtIndexes_withAnimation(&beyond(both, now), NSTableViewAnimationOptions::EffectNone);
+            }
+            if again.count() > 0 {
+                t.noteHeightOfRowsWithIndexesChanged(&again);
+            }
+            t.endUpdates();
+        });
+        // As high as before, but another view when it can be folded.
+        if could_fold != v.can_fold.get() && self.entry(0).is_some_and(|e| e.clip().is_none()) {
+            again.addIndex(0);
+        }
+        let fill = RcBlock::new(|view: NonNull<NSTableRowView>, row: NSInteger| {
+            let Some(Entry::Clip { id, nth }) = self.entry(row) else { return };
+            // SAFETY: AppKit passes a valid view.
+            let cell = unsafe { view.as_ref() }.viewAtColumn(0).and_then(|c| c.downcast::<ClipCell>().ok());
+            if !cell.is_some_and(|c| self.fill(&c, id, nth)) {
+                again.addIndex(row as usize);
+            }
+        });
+        t.enumerateAvailableRowViewsUsingBlock(&fill);
+        if again.count() > 0 {
+            t.reloadDataForRowIndexes_columnIndexes(&again, &NSIndexSet::indexSetWithIndex(0));
+        }
+    }
+
     /// Lists what is wanted now, from the top.
     fn search(&self) {
         self.stop_naming(true);
         self.end_notice();
-        self.refill();
-        self.start_over();
         let v = self.ivars();
+        let revealed = v.revealed.get();
+        self.swap_rows();
+        // A row that goes takes the selection with it, but its clip may be the first one now.
+        v.revealed.set(revealed);
+        self.update_empty();
+        let row = v.table.selectedRow();
+        self.start_over();
+        // Another clip may be in the same row, and the table does not say so.
+        if row == v.table.selectedRow() {
+            self.hide_again();
+            if row >= 0 {
+                self.schedule_preview(self.rest());
+            }
+            self.show_keys();
+        }
         v.found.set(!v.search.stringValue().is_empty());
         if voice::on() {
             self.forget_opening();
@@ -1830,6 +1901,7 @@ impl Panel {
             let first = list.first().filter(|e| matches!(e, Entry::Header(_)))?;
             other.iter().position(|e| e == first).filter(|row| *row > 0)
         };
+        self.ivars().moving.set(uptime() + 2.0 * seconds);
         let resized = title(before, after).into_iter().chain(title(after, before).map(|_| 0));
         views::animate(seconds, || {
             t.beginUpdates();
@@ -2213,7 +2285,6 @@ impl Panel {
             )))),
             Entry::Header(s) => Some(views::section_title(mtm, s.title(), &v.sizes, width, row == 0)),
             Entry::Clip { id, nth } => {
-                let clip = app().store().clip(id).ok().flatten()?;
                 // SAFETY: only ClipCells are created with this identifier.
                 let reused = unsafe { v.table.makeViewWithIdentifier_owner(ns_string!("clip"), None) };
                 let cell = reused.and_then(|c| c.downcast::<ClipCell>().ok()).unwrap_or_else(|| {
@@ -2221,25 +2292,32 @@ impl Panel {
                     c.setIdentifier(Some(ns_string!("clip")));
                     c
                 });
-                let thumb = if clip.kind == Kind::Image {
-                    app()
-                        .store()
-                        .thumbnail(id)
-                        .ok()
-                        .flatten()
-                        .and_then(|png| views::square(&*picture(&png)?, v.sizes.tile))
-                } else {
-                    None
-                };
-                let front = thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture);
-                let nth = (nth <= 9).then_some(nth as usize);
-                cell.show(width, &clip, front, nth, system::now());
-                cell.set_order(self.order(id));
-                cell.set_next(nth == Some(1) && self.nothing_selected());
-                cell.mark(&v.words.borrow());
-                Some(Retained::into_super(Retained::into_super(cell)))
+                self.fill(&cell, id, nth).then(|| Retained::into_super(Retained::into_super(cell)))
             }
         }
+    }
+
+    /// Shows a clip in a row, whatever was there. False if it cannot be read.
+    fn fill(&self, cell: &ClipCell, id: i64, nth: u32) -> bool {
+        let v = self.ivars();
+        let Some(clip) = app().store().clip(id).ok().flatten() else {
+            cell.empty();
+            return false;
+        };
+        let front = (!cell.shows(&clip)).then(|| {
+            let thumb = || {
+                let png = app().store().thumbnail(id).ok().flatten()?;
+                views::square(&*picture(&png)?, v.sizes.tile)
+            };
+            let thumb = if clip.kind == Kind::Image { thumb() } else { None };
+            thumb.map_or_else(|| Front::of(&clip, self.icon(&clip)), Front::Picture)
+        });
+        let nth = (nth <= 9).then_some(nth as usize);
+        cell.show(v.table.frame().size.width, clip, front, &v.words.borrow(), system::now());
+        cell.set_nth(nth);
+        cell.set_order(self.order(id));
+        cell.set_next(nth == Some(1) && self.nothing_selected());
+        true
     }
 
     /// Icon of the source app, or of the file type for files.
