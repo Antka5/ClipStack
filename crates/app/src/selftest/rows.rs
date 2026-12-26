@@ -11,6 +11,7 @@ use crate::strings::{Language, tr};
 use crate::views::{ClipCell, ClipRow, FoldTitle};
 use crate::voice::heard;
 use crate::{strings, system, views, voice};
+use block2::RcBlock;
 use copylatch_core::{Clip, Look, PanelPosition, Query, Settings, Store, Tint, uti};
 use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
@@ -21,11 +22,14 @@ use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSFontWeightSemibold, NSImage, NSPasteboard, NSScrollView,
     NSSearchField, NSTextField, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSArray, NSData, NSPoint, NSRange, NSRect, NSSize, NSString};
-use std::cell::RefCell;
+use objc2_foundation::{NSArray, NSData, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer};
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
 
 // MARK: Order of the pinned clips
 
@@ -1038,17 +1042,27 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
     let now = reach("verde", "giallo");
     let follows = wait(mtm, &|| side().is_some_and(|p| p.clip() == Some(now[0].0)));
     check!("the preview follows another clip in the same row", follows);
+    // Asked of a timer, which comes after what is due at once and before what waits for a
+    // rest, however slow the computer is.
+    let closed_at_once = || {
+        let closed = Rc::new(Cell::new(None));
+        let answer = closed.clone();
+        let look = RcBlock::new(move |_: NonNull<NSTimer>| {
+            answer.set(Some(app().with_panel(|p| p.preview()).flatten().is_none()));
+        });
+        // SAFETY: the block runs on this thread, the only one of this run loop.
+        let _timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.06, false, &look) };
+        wait(mtm, &|| closed.get().is_some()) && closed.get() == Some(true)
+    };
     let gone = ["zz", "zzz", "zzzz", "zzzzz", "zzzzzz"].map(|q| {
         type_in(q);
-        spin(mtm, 0.03);
-        side().is_none()
+        closed_at_once()
     });
     check!("with nothing found it goes at once, and does not come back", gone == [true; 5]);
     reach("viola", "verde");
     see_preview(mtm);
     type_in("");
-    spin(mtm, 0.03);
-    check!("so it does when the search is cleared", side().is_none());
+    check!("so it does when the search is cleared", closed_at_once());
 
     // In two pieces, so that nobody takes this file for one with a key in it.
     let key = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P67d1c");
@@ -1075,30 +1089,42 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
         shown && chosen() == [secret] && revealed() && seen()
     );
     type_in("riga");
-    let hidden = !revealed();
-    check!("another clip in its row hides it", hidden && wait(mtm, &|| side().is_some() && !seen()));
+    // Also on the screen, where the next preview only comes once the typing stops.
+    check!("another clip in its row hides it at once", !revealed() && !seen());
     // Further down, in a row that goes.
     let above = text("Termius", "sopra");
     type_in("app:term");
     app().with_panel(|p| p.step(1));
     let shown = reveal();
     type_in("app:termina");
+    let at_once = seen();
     spin(mtm, 0.2);
-    check!("it stays so also when it becomes the first one", shown && chosen() == [secret] && revealed() && seen());
+    check!(
+        "it stays so also when it becomes the first one",
+        shown && at_once && chosen() == [secret] && revealed() && seen()
+    );
     let gone = ["zz", "zzz", "zzzz", "zzzzz"].map(|q| {
         type_in(q);
+        let at_once = !seen();
         spin(mtm, 0.03);
-        !seen()
+        at_once && !seen()
     });
     check!("and one that finds nothing takes it away at once", gone == [true; 4]);
     type_in("app:termina");
     let shown = reveal();
     type_in("zz");
-    let hidden = !revealed();
+    let hidden = !revealed() && !seen();
     type_in("app:termina");
+    check!("it can be revealed again", shown);
+    check!("with nothing selected it is hidden at once", hidden);
+    check!("the next letter selects it", chosen() == [secret]);
+    check!("and does not reveal it", !revealed() && !seen());
     spin(mtm, 0.2);
-    check!("nor is it back with the next letter", shown && hidden && chosen() == [secret] && !revealed() && !seen());
-    app().delete(&[secret, above]);
+    check!("nor does its preview", !revealed() && !seen());
+    let shown = reveal();
+    app().delete(&[secret]);
+    check!("deleted with nothing after it, it is off the screen at once", shown && !revealed() && !seen());
+    app().delete(&[above]);
 
     // A title that was away for a name is written again.
     reach("viola", "verde");
@@ -1113,23 +1139,28 @@ pub(super) fn typing(mtm: MainThreadMarker, board: &NSPasteboard, dir: &Path) {
 
     // Rows on their way somewhere, or a list that is not at its top, begin again.
     let real = reduce_motion(false);
-    let rest = |wait: f64| {
+    let begin = |wait: f64| {
         type_in("");
         draw();
         app().with_panel(|p| p.select_first());
         MOTION.set(true);
         let one = text("Notes", "riga 59 dispari viola");
         let moved = find::<ClipRow>(&list()).iter().any(|r| glide(r).is_some());
+        let since = Instant::now();
         app().delete(&[one]);
         MOTION.set(false);
         spin(mtm, wait);
         let before = on_show();
         type_in("viola");
+        // For as long as the app takes them to be moving.
+        let in_time = since.elapsed().as_secs_f64() < 2.0 * views::MOVE;
         let good = right("viola", false);
         let new = on_show().iter().all(|c| !known(&before, c));
         draw();
-        moved && good && new && wait_still(mtm) && right("viola", true)
+        in_time.then(|| moved && good && new && wait_still(mtm) && right("viola", true))
     };
+    // On a slow computer they may have arrived before the letter: then it says nothing.
+    let rest = |wait: f64| (0..5).find_map(|_| begin(wait)) == Some(true);
     check!("rows that were moving are the right ones, and still", [0.0, 0.03, 0.08].map(rest) == [true; 3]);
     answer_setting(sel!(accessibilityDisplayShouldReduceMotion), real);
     // Nothing moves from here on, and nobody thinks so.
