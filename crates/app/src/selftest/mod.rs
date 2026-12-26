@@ -22,6 +22,7 @@
 
 use crate::app::{App, app};
 use crate::maccy;
+use arrivals::arriving;
 use block2::RcBlock;
 use clips::{choosing, deleting, selecting, undoing};
 use copies::{behaviour, hiding, odd_copies, pausing, skipping, slow_apps};
@@ -146,6 +147,7 @@ macro_rules! check {
 }
 
 // After `check!`, or they would not see it.
+mod arrivals;
 mod clips;
 mod copies;
 mod editing;
@@ -427,6 +429,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("folding", &|| folding(mtm, &board, shots.as_deref())),
             ("typing", &|| by_hand(|| typing(mtm, &board, &dir))),
             ("gliding", &|| gliding(mtm, &board)),
+            ("arriving", &|| arriving(mtm, &board, &dir)),
             ("moving", &|| moving(mtm, &dir)),
             ("colors", &|| colors(mtm, &board)),
             ("marking", &|| marking(mtm, &board)),
