@@ -42,7 +42,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use pasting::{aiming, in_turn, sharing};
 use preview::{arranging, pictures, pointing, previewing, reading};
-use rows::{folding, gliding, grouping, ordering};
+use rows::{folding, gliding, grouping, ordering, typing};
 use screenshots::{languages, screenshots};
 use settings::{commands, confirming, menu_bar, menus, notifying, other_keyboards, settings_pages, welcoming};
 use std::cell::{Cell, RefCell};
@@ -425,6 +425,7 @@ pub fn run(mtm: MainThreadMarker) {
             ("aligning", &|| aligning(mtm, &board)),
             ("grouping", &|| grouping(mtm, &board, &dir)),
             ("folding", &|| folding(mtm, &board, shots.as_deref())),
+            ("typing", &|| by_hand(|| typing(mtm, &board, &dir))),
             ("gliding", &|| gliding(mtm, &board)),
             ("moving", &|| moving(mtm, &dir)),
             ("colors", &|| colors(mtm, &board)),

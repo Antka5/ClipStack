@@ -692,7 +692,9 @@ impl Prefs {
         let count = clips.len();
         for (i, (clip, icon)) in clips.into_iter().enumerate() {
             let cell = ClipCell::new(mtm, sizes);
-            cell.show(WIDTH - 2.0 * MARGIN, &clip, Front::of(&clip, icon), Some(count - i), now);
+            let front = Front::of(&clip, icon);
+            cell.show(WIDTH - 2.0 * MARGIN, clip, Some(front), &[], now);
+            cell.set_nth(Some(count - i));
             cell.setFrameOrigin(NSPoint::new(MARGIN, MARGIN + i as f64 * sizes.row));
             let selected = i + 1 == count;
             cell.setBackgroundStyle(if selected { NSBackgroundStyle::Emphasized } else { NSBackgroundStyle::Normal });
